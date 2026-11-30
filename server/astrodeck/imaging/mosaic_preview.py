@@ -29,8 +29,25 @@ stamps and ``coverage`` calls standard) runs x west and y north. So at a panel
 angle of 0 a grid's columns run toward the picture's right and its first row is
 the picture's BOTTOM edge; the angle turns the panel the way
 ``panel_footprint`` turns its rectangle. A rig whose solutions have the
-opposite parity (a mirrored optical train) is not read here: that parity is in
-the stamped WCS, which this does not consult.
+opposite parity (a mirrored optical train) would be drawn flipped, so that
+is not assumed where the rig has measured it (THE MEASURED PLACEMENT).
+
+THE MEASURED PLACEMENT (#1228). Where a saved light of the panel carries a
+stamped solution, the panel is laid on that light's own corners
+(``coverage.solved_footprints``: the first effective Light with a usable WCS,
+read on the thread that assembles, memoised per file). Those corners come in
+pixel order, ``(0.5, 0.5)``, ``(0.5, NY + 0.5)``, ``(NX + 0.5, NY + 0.5)``,
+``(NX + 0.5, 0.5)``, and the stack grid is the saved array (binned by a whole
+factor, cropped at the far edge by at most a few pixels, never flipped or
+turned: ``sessionstack.block_mean``), so grid corner (0, 0) is the first of
+them, whatever the sign of the solution's CD matrix. A mirrored optical train,
+or a driver with the other row order, is thus drawn the right way round with no
+parity assumed, and the solved pointing, angle and scale place the panel in
+place of the plan's. A panel with no solved light (not solved, ``solve_saved_
+lights`` off, its first frames), or whose solved light shares no sky with its
+own tile (``_corners_on_panel``), keeps the assumed placement above, and says so:
+each row of the answer carries ``placement``, ``measured`` or ``assumed``. The
+two share one canvas and one tangent point.
 
 THE GRID OF ITS OWN. A restarted panel can sit on a coarser grid than its
 neighbours (the memory budget coarsens it), so no scale is assumed: each
@@ -76,9 +93,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ..catalog import framing
+from ..catalog.coords import angular_sep_deg
 from ..sequence import coverage
 from ..sequence.models import SequencePlan
-from ..sequence.session import Session
+from ..sequence.session import Session, SessionFrame
 from .sessionstack import PanelPlanes, block_mean, mix_channels, stretch_channels
 
 #: Blank border around the footprints, in pixels, so an outline on the edge is
@@ -111,6 +129,10 @@ class Placement:
     pa_deg: float
     fov_x: float
     fov_y: float
+    #: The four corners of one solved saved light of the panel, ``(ra_hours,
+    #: dec_deg)`` in pixel order (``coverage.FrameFootprint.corners``), or None
+    #: where no light of the panel has a solution.
+    corners: tuple[tuple[float, float], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -145,16 +167,22 @@ class _Frame:
 
 
 # ----------------------------------------------------------- the placements
-def placements_for(plan: SequencePlan,
-                   stacked: Collection[str]) -> list[Placement]:
+def placements_for(plan: SequencePlan, stacked: Collection[str],
+                   frames: Sequence[SessionFrame] = ()) -> list[Placement]:
     """The panels of the mosaic group the stack is holding, as a table.
 
     The group is the one that has the most panels in ``stacked`` (panel keys:
     target ids, or names for a stack fed with no id), the first on a tie. A
     group with no field recorded cannot be laid out and is passed over; a plan
     with no mosaic places nothing. A panel with no angle is laid at 0, as the
-    coverage check lays an "any angle" panel."""
+    coverage check lays an "any angle" panel.
+
+    ``frames`` is the session's ledger: a panel with a solved saved light in it
+    carries that light's corners (``Placement.corners``), unless that solution
+    lies wholly off the panel's own tile (``_corners_on_panel``). It reads
+    headers, so call it off the event loop."""
     best: list[Placement] = []
+    solved = coverage.solved_footprints(plan, list(frames))
     best_hits = -1
     for group in plan.groups:
         if group.kind != "mosaic":
@@ -170,8 +198,29 @@ def placements_for(plan: SequencePlan,
             best = [Placement(
                 key=t.id, name=t.name, ra_hours=t.ra_hours, dec_deg=t.dec_deg,
                 pa_deg=coverage.planned_angle(group, t) or 0.0,
-                fov_x=field[0], fov_y=field[1]) for t in members]
+                fov_x=field[0], fov_y=field[1],
+                corners=_corners_on_panel(solved.get(t.id), t, field))
+                for t in members]
     return best
+
+
+def _corners_on_panel(footprint: coverage.FrameFootprint | None, target,
+                      field: tuple[float, float]
+                      ) -> tuple[tuple[float, float], ...] | None:
+    """A solved light's corners, or None when there is no solution or it
+    shares no sky with the panel it was shot for. A solution that far out is a
+    false solve or a pointing miss of more than a field, which the coverage
+    report flags; drawn where it claims to be it would stretch the one canvas
+    across the gap and shrink every other panel, so the panel keeps the plan's
+    placement and reads ``assumed``."""
+    if footprint is None:
+        return None
+    check = coverage.check_frame(
+        footprint, ra_hours=target.ra_hours, dec_deg=target.dec_deg,
+        fov_x=field[0], fov_y=field[1], planned_pa=None)
+    if check is None or not check.overlap_frac > 0.0:
+        return None
+    return footprint.corners
 
 
 def session_of_run(run_id: str, live: Session | None,
@@ -192,6 +241,14 @@ def session_of_run(run_id: str, live: Session | None,
 
 
 # ------------------------------------------------------------- the geometry
+def _measured_ring(corners: Sequence[tuple[float, float]]
+                   ) -> list[tuple[float, float]]:
+    """A saved light's corners (pixel order) in ``panel_footprint``'s ring
+    order, so that ``_PIXEL_CORNERS`` finds each grid corner on its own."""
+    c0, c1, c2, c3 = corners
+    return [c3, c2, c0, c1]
+
+
 def _tangent_point(rings: Iterable[Sequence[tuple[float, float]]]
                    ) -> tuple[float, float]:
     """The mean direction of every footprint corner, as ``(ra_hours,
@@ -254,13 +311,13 @@ def _homography(src: Sequence[tuple[float, float]],
 
 # ------------------------------------------------------------- the blending
 def _blend_panel(acc: dict[str, np.ndarray], wsum: dict[str, np.ndarray],
-                 placement: Placement, panel: PanelPlanes,
+                 fov_x: float, panel: PanelPlanes,
                  ring: Sequence[tuple[float, float]], frame: _Frame) -> None:
     """Lay one panel's planes onto the canvas accumulators: the planes
     resampled bilinearly through the homography from the canvas into the
     panel's own grid, weighted by the distance to the panel's edge."""
     grid_w = next(iter(panel.planes.values())).shape[1]
-    reduce_by = max(1, int(frame.scale // (placement.fov_x / grid_w)))
+    reduce_by = max(1, int(frame.scale // (fov_x / grid_w)))
     planes = {c: block_mean(p, reduce_by).astype(np.float32)
               for c, p in panel.planes.items()}
     h, w = next(iter(planes.values())).shape
@@ -291,6 +348,22 @@ def _blend_panel(acc: dict[str, np.ndarray], wsum: dict[str, np.ndarray],
         wsum[channel][v0:v1, u0:u1] += weight
 
 
+def _laid_out(placement: Placement, panel: PanelPlanes | None
+              ) -> tuple[list[tuple[float, float]], float, bool]:
+    """Where a panel is drawn: its footprint ring, the field across its grid's
+    columns in degrees, and whether the ring is measured. A stacked panel with
+    a solved light is laid on that light's corners (``_measured_ring``); every
+    other panel (no solution, or a hole, which has no pixels to orient) on
+    the plan's footprint."""
+    if panel is not None and placement.corners is not None:
+        c = placement.corners
+        return (_measured_ring(c),
+                angular_sep_deg(c[0][0], c[0][1], c[3][0], c[3][1]), True)
+    return (framing.panel_footprint(placement.ra_hours, placement.dec_deg,
+                                    placement.pa_deg, placement.fov_x,
+                                    placement.fov_y), placement.fov_x, False)
+
+
 def place_panels(placements: Sequence[Placement],
                  panels: Mapping[str, PanelPlanes],
                  size: int) -> Assembly | None:
@@ -301,11 +374,10 @@ def place_panels(placements: Sequence[Placement],
     with no panel there is a hole."""
     if not placements:
         return None
-    rings = {p.key: framing.panel_footprint(p.ra_hours, p.dec_deg, p.pa_deg,
-                                            p.fov_x, p.fov_y)
-             for p in placements}
     held = {p.key: panels.get(p.key) or panels.get(p.name) for p in placements}
-    finest = [p.fov_x / next(iter(held[p.key].planes.values())).shape[1]
+    laid = {p.key: _laid_out(p, held[p.key]) for p in placements}
+    rings = {key: ring for key, (ring, _fov, _measured) in laid.items()}
+    finest = [laid[p.key][1] / next(iter(held[p.key].planes.values())).shape[1]
               for p in placements if held[p.key] is not None]
     frame = _frame(rings, min(finest) if finest else None, size)
     shape = (frame.height, frame.width)
@@ -323,10 +395,11 @@ def place_panels(placements: Sequence[Placement],
             corners = _canvas_corners(rings[p.key], frame)
             outlines[p.key] = [corners[i] for i in _OUTLINE]
         else:
-            _blend_panel(acc, wsum, p, panel, rings[p.key], frame)
+            _blend_panel(acc, wsum, laid[p.key][1], panel, rings[p.key], frame)
         rows.append({"key": p.key, "target": p.name,
                      "state": "hole" if panel is None else "stacked",
-                     "frames": 0 if panel is None else panel.frames})
+                     "frames": 0 if panel is None else panel.frames,
+                     "placement": "measured" if laid[p.key][2] else "assumed"})
     cover = {c: wsum[c] > 0.0 for c in channels}
     planes = {c: np.divide(acc[c], wsum[c], out=np.zeros(shape, np.float32),
                            where=cover[c])
@@ -355,7 +428,9 @@ def _stretch(assembly: Assembly) -> dict[str, np.ndarray]:
 def render(assembly: Assembly) -> tuple[bytes, dict]:
     """(JPEG bytes, meta) for an assembly: the stretched mosaic with every
     hole's footprint outlined. ``meta`` carries the size, the counts and one
-    row per panel (key, target, ``stacked`` or ``hole``, frames)."""
+    row per panel (key, target, ``stacked`` or ``hole``, frames, and
+    ``placement``: ``measured`` from a saved light's solution or ``assumed``
+    from the plan) and the counts of each."""
     stretched = _stretch(assembly)
     rgb = (mix_channels(stretched, assembly.cover) if stretched
            else np.zeros((assembly.height, assembly.width, 3), np.float32))
@@ -369,7 +444,11 @@ def render(assembly: Assembly) -> tuple[bytes, dict]:
     meta = {"width": image.width, "height": image.height,
             "panels": assembly.panels,
             "stacked": len(assembly.panels) - len(assembly.holes),
-            "holes": len(assembly.holes)}
+            "holes": len(assembly.holes),
+            "measured": sum(1 for r in assembly.panels
+                            if r["placement"] == "measured"),
+            "assumed": sum(1 for r in assembly.panels
+                           if r["placement"] == "assumed")}
     return buf.getvalue(), meta
 
 
