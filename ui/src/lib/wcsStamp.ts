@@ -5,11 +5,20 @@
 // DOM: the panel itself is a thin shell.
 import type { WcsStampConfig } from "../types";
 
-/** The one sentence both Settings surfaces say about the master option
- *  (#826, owner ruling D-I): it follows the plate solver until it is changed
- *  by hand. */
-export const WCS_FOLLOWS_SOLVER =
-  "Stamping follows the plate solver: it is on while one is installed, until you change it by hand.";
+/** The sentence both Settings surfaces say about the master option (#826, owner
+ *  ruling D-I; #1311): what it is now and why. `enabled` is the value the run
+ *  uses (the server reports that, not the stored one), so while the option
+ *  follows the plate solver it also says which way the solver resolves it. */
+export const wcsStampState = (enabled: boolean, byHand: boolean): string => {
+  if (byHand) {
+    return enabled
+      ? "On, set by you. It stays on whether or not a plate solver is installed."
+      : "Off, set by you. Photos save without sky position even if a plate solver is installed.";
+  }
+  return enabled
+    ? "On because a plate solver is installed. Removing it turns this off."
+    : "Off because no plate solver was found. Installing one turns this on by itself.";
+};
 
 /** The control that hands the option back to the solver. Shown only once the
  *  option has been changed by hand, since before that it already follows. */

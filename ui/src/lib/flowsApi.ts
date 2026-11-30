@@ -309,9 +309,10 @@ export interface FlowProgressSkipped {
   banked: number;
 }
 
-/** One panel a dormant session's standing set-aside record holds back
- *  tonight (#727, WP-141): the panel's target id, its name and its 0-based
- *  grid position. */
+/** One panel, or one POOL candidate, a dormant session's standing set-aside
+ *  record holds back tonight (#727, WP-141; #1245): the target id, its name
+ *  and its 0-based grid position, which is null for a pool candidate (it has
+ *  no cell). */
 export interface FlowProgressSetAside {
   target_id: string;
   name: string;
@@ -340,18 +341,20 @@ export interface FlowProgressBlock {
   grid?: { rows: number; cols: number };
   /** Present only on a mosaic block, in grid order. */
   skipped?: FlowProgressSkipped[];
-  /** Present only on a mosaic block (#189 S5): the id of the plan group that
+  /** Present on a mosaic block (#189 S5): the id of the plan group that
    *  shoots its panels, which is the `SequenceGroupState.id` a run publishes
    *  while it shoots them, so the run-mode sheet finds the live group of the
    *  block it draws by this id (`flowRunState.groupForBlock`) and never by
    *  name: two blocks may share one. Null when the plan holds no group for
    *  the block (every panel skipped, or no coordinates), so no run will ever
-   *  publish its group. */
+   *  publish its group. A POOL block carries it only beside its `set_aside`
+   *  (#1245): the pool's group, which the dormant retry names. */
   group_id?: string | null;
-  /** Present only on a mosaic block of a DORMANT session that holds a
-   *  standing set-aside record for tonight (#727, server `progress.
-   *  _set_aside_tonight`): the panels a RETRY would take back. Words and
-   *  flags only, `row` and `col` 0-based. */
+  /** Present only on a mosaic block, or a POOL block (#1245), of a DORMANT
+   *  session that holds a standing set-aside record for tonight (#727, server
+   *  `progress._set_aside_tonight`): the panels, or the candidates, a RETRY
+   *  would take back. Words and flags only, `row` and `col` 0-based and null
+   *  for a candidate. */
   set_aside?: FlowProgressSetAside[];
   /** A TARGET block's locked angle: the one every panel the plan holds is
    *  locked to (server `progress._block_lock`). Absent when any panel is
