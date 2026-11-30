@@ -470,8 +470,20 @@ def _best_window(
 # the same instant they always were.
 
 _SCAFFOLD_MAX = 4          # a couple of sites × tonight/next-night is plenty
-_scaffold_cache: "OrderedDict[tuple, dict]" = OrderedDict()
+_scaffold_cache: "OrderedDict[_ScaffoldKey, dict]" = OrderedDict()
 _scaffold_lock = threading.Lock()
+
+
+class _ScaffoldKey(tuple):
+    """A cache key that cannot print itself: its fields ARE the site. A repr, a
+    ``str`` or the ``KeyError`` a bare ``cache[key]`` raises would otherwise
+    carry the coordinates into a traceback and from there into a log."""
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<scaffold key>"
+
+    __str__ = __repr__
 
 
 def _build_scaffold(loc: EarthLocation, anchor: float, lon: float,
@@ -539,9 +551,9 @@ def _night_scaffold(site: dict, loc: EarthLocation, anchor: float, lon: float,
     """
     # Latitude from the EarthLocation `_site_location` built, which is where
     # the no-site refusal lives, rather than read out of the dict a second time.
-    key = (round(float(loc.lat.to_value(u.deg)), 9), round(lon, 9),
-           round(float(site.get("elevation_m", 0.0)), 6),
-           round(anchor, 3), step_min)
+    key = _ScaffoldKey((round(float(loc.lat.to_value(u.deg)), 9), round(lon, 9),
+                        round(float(site.get("elevation_m", 0.0)), 6),
+                        round(anchor, 3), step_min))
     with _scaffold_lock:
         hit = _scaffold_cache.get(key)
         if hit is not None:
@@ -986,23 +998,23 @@ async def post_order(body: OrderBody):
     """
     import asyncio
 
-    # Throttle the per-target fan-out so a large batch can't saturate the shared
-    # default executor (which also serves config/plan/profile disk writes).
-    sem = asyncio.Semaphore(8)
+    if not body.targets:        # nothing to place, so no site is needed either
+        return {"targets": [], "recommended_order": []}
 
-    async def _night(t: OrderTarget) -> dict:
-        async with sem:
-            return await asyncio.to_thread(
-                compute_night, t.ra_hours, t.dec_deg,
-                date=body.date, step_min=20)
-
+    # One vectorised night for the whole request (compute_nights), off the
+    # event loop: the per-target answer is the same, row for row.
     try:
-        nights = await asyncio.gather(*[_night(t) for t in body.targets])
+        nights = await asyncio.to_thread(
+            compute_nights,
+            np.array([t.ra_hours for t in body.targets], dtype=float),
+            np.array([t.dec_deg for t in body.targets], dtype=float),
+            date=body.date, step_min=20)
     except NoSite as e:
         raise HTTPException(409, detail={"detail": str(e), "code": "no_site"})
 
     targets_out: list[dict] = []
-    for t, night in zip(body.targets, nights):
+    for i, t in enumerate(body.targets):
+        night = nights.row(i)
         bw = night["best_window"]
         targets_out.append({
             "name": t.name,
