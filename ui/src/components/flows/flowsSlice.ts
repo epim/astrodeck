@@ -422,6 +422,13 @@ export interface FlowsActions {
    *  true, which is what Tonight and RUN's doors want. */
   flowsFetchTonight: (options?: { flush?: boolean }) => Promise<void>;
   flowsFetchCalHealth: () => Promise<void>;
+  /** Re-read the open flow's progress, keeping the answer in hand until the
+   *  new one lands (the live refresh's read, not the clearing one). For a
+   *  control that changes what the progress describes without a save or a
+   *  frame: the dormant RETRY SET-ASIDE press clears a stored session's
+   *  records, and the rows that offered it must follow the server (#1335).
+   *  Never rejects. */
+  flowsRefreshProgress: () => Promise<void>;
   /** Post the run with `flags` (none by default), AFTER saving the canvas:
    *  the run route runs the STORED flow, and a start that read it before the
    *  edit was stored would run a graph the operator had just replaced (#688).
@@ -1290,12 +1297,13 @@ export function createFlowsActions(
   };
 
   /** Re-read the open flow's progress into `flows.progress` (#189 S1 item 9).
-   *  Never rejects, and every caller starts it without awaiting it.
+   *  Never rejects. Callers inside this closure start it without awaiting it.
    *
-   *  PRIVATE, not a store action: open, save, a started run and the live run
-   *  are the only reasons to re-read, all of them inside this closure, and a
-   *  public action is one more store member that the sign-out gate
-   *  (lib/authGate.ts) would have to be told about.
+   *  PRIVATE: open, save, a started run and the live run re-read from inside
+   *  this closure. The one reason outside it is a dormant RETRY SET-ASIDE
+   *  press, which reaches the live read through the store action
+   *  `flowsRefreshProgress` (#1335) and awaits it; the sign-out gate's test
+   *  (lib/__tests__/authGate.test.ts) lists that action.
    *
    *  `live` is the frame-driven refresh (#214), and the only read that does
    *  not clear first. */
@@ -2119,6 +2127,8 @@ export function createFlowsActions(
         get().flowsAppendLog(`could not check this flow: ${errText(e)}`, "warn");
       }
     },
+
+    flowsRefreshProgress: () => fetchProgress(true),
 
     flowsFetchTonight: async (options) => {
       // `!== false`, not truthiness: a caller that hands this action straight
