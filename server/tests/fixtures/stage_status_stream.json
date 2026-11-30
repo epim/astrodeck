@@ -13,7 +13,6 @@
         "id": "dddd00244d5e4f38a570fea2bd96c391"
       },
       "stages": {
-        "n3": "running",
         "n2": "running"
       }
     },
@@ -23,18 +22,28 @@
         "id": "dddd00244d5e4f38a570fea2bd96c391"
       },
       "stages": {
-        "n3": "done",
-        "n2": "running"
-      }
-    },
-    {
-      "state": "running",
-      "session": {
-        "id": "dddd00244d5e4f38a570fea2bd96c391"
-      },
-      "stages": {
-        "n3": "done",
         "n2": "running",
+        "n3": "running"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "dddd00244d5e4f38a570fea2bd96c391"
+      },
+      "stages": {
+        "n2": "running",
+        "n3": "done"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "dddd00244d5e4f38a570fea2bd96c391"
+      },
+      "stages": {
+        "n2": "running",
+        "n3": "done",
         "n4": "running"
       }
     },
@@ -44,16 +53,16 @@
         "id": "dddd00244d5e4f38a570fea2bd96c391"
       },
       "stages": {
-        "n3": "done",
         "n2": "done",
+        "n3": "done",
         "n4": "done"
       }
     },
     {
       "state": "complete",
       "stages": {
-        "n3": "done",
         "n2": "done",
+        "n3": "done",
         "n4": "done"
       }
     }
@@ -72,7 +81,6 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "running",
         "n2": "running"
       }
     },
@@ -82,8 +90,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "deferred",
-        "n2": "deferred"
+        "n2": "running",
+        "n7": "running"
       }
     },
     {
@@ -92,8 +100,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "running",
-        "n2": "running"
+        "n2": "deferred",
+        "n7": "deferred"
       }
     },
     {
@@ -102,8 +110,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "deferred",
-        "n2": "deferred"
+        "n2": "running",
+        "n7": "deferred"
       }
     },
     {
@@ -112,8 +120,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "running",
-        "n2": "running"
+        "n2": "running",
+        "n7": "running"
       }
     },
     {
@@ -122,8 +130,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "deferred",
-        "n2": "deferred"
+        "n2": "deferred",
+        "n7": "deferred"
       }
     },
     {
@@ -132,8 +140,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "running",
-        "n2": "running"
+        "n2": "running",
+        "n7": "deferred"
       }
     },
     {
@@ -142,8 +150,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "deferred",
-        "n2": "deferred"
+        "n2": "running",
+        "n7": "running"
       }
     },
     {
@@ -152,8 +160,8 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "running",
-        "n2": "running"
+        "n2": "deferred",
+        "n7": "deferred"
       }
     },
     {
@@ -162,15 +170,65 @@
         "id": "da63df1ae67341d0aa4b851e63dc060f"
       },
       "stages": {
-        "n7": "done",
-        "n2": "done"
+        "n2": "running",
+        "n7": "deferred"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "da63df1ae67341d0aa4b851e63dc060f"
+      },
+      "stages": {
+        "n2": "running",
+        "n7": "running"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "da63df1ae67341d0aa4b851e63dc060f"
+      },
+      "stages": {
+        "n2": "deferred",
+        "n7": "deferred"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "da63df1ae67341d0aa4b851e63dc060f"
+      },
+      "stages": {
+        "n2": "running",
+        "n7": "deferred"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "da63df1ae67341d0aa4b851e63dc060f"
+      },
+      "stages": {
+        "n2": "running",
+        "n7": "running"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "da63df1ae67341d0aa4b851e63dc060f"
+      },
+      "stages": {
+        "n2": "done",
+        "n7": "done"
       }
     },
     {
       "state": "complete",
       "stages": {
-        "n7": "done",
-        "n2": "done"
+        "n2": "done",
+        "n7": "done"
       }
     }
   ],
@@ -188,6 +246,16 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running"
+      }
+    },
+    {
+      "state": "running",
+      "session": {
+        "id": "181a120052f649dfa83d40d11d6cc7de"
+      },
+      "stages": {
+        "n2": "running",
         "n3": "running"
       }
     },
@@ -197,6 +265,7 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running",
         "n3": "done"
       }
     },
@@ -206,6 +275,7 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running",
         "n3": "done",
         "n4": "running"
       }
@@ -216,6 +286,7 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running",
         "n3": "done",
         "n4": "done"
       }
@@ -226,6 +297,7 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running",
         "n3": "done",
         "n4": "done",
         "n5": "running"
@@ -237,6 +309,7 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running",
         "n3": "done",
         "n4": "done",
         "n5": "done"
@@ -248,10 +321,10 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "running",
         "n3": "done",
         "n4": "done",
         "n5": "done",
-        "n2": "running",
         "n6": "running"
       }
     },
@@ -261,20 +334,20 @@
         "id": "181a120052f649dfa83d40d11d6cc7de"
       },
       "stages": {
+        "n2": "done",
         "n3": "done",
         "n4": "done",
         "n5": "done",
-        "n2": "done",
         "n6": "done"
       }
     },
     {
       "state": "complete",
       "stages": {
+        "n2": "done",
         "n3": "done",
         "n4": "done",
         "n5": "done",
-        "n2": "done",
         "n6": "done"
       }
     }
