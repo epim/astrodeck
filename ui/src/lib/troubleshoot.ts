@@ -101,15 +101,18 @@ const GENERIC: Diagnosis = {
 // exact shape falls through to the normal keyword diagnosis, so a real fault
 // can never be mislabelled "you stopped it".
 //
-// `detail` is the discriminator and `end_reason` deliberately is NOT, which is
-// the opposite of the obvious design. Measured on a live rig: the engine merges
-// state (`self.state = {**self.state, **kw}`) and never clears `end_reason` at
-// run start, so an "unsafe" left behind by an EARLIER run was still sitting on
-// the next run's deliberate abort - vetoing on it put the invented-fault copy
-// straight back. `detail` has no such problem: every terminal path rewrites it,
-// and all four callers of SequenceEngine.abort() (POST /api/sequence/abort,
-// POST /api/disconnect, and forced profile apply/activate) are explicit
-// operator actions, so "sequence aborted" means a human stopped this run.
+// `detail` is the discriminator and `end_reason` deliberately is NOT. When this
+// was written the engine merged state (`self.state = {**self.state, **kw}`) and
+// never cleared `end_reason` at run start, so an "unsafe" left behind by an
+// EARLIER run was still sitting on the next run's deliberate abort, and vetoing
+// on it put the invented-fault copy straight back. The engine now drops
+// `end_reason` (and `end_cause`) on every non-terminal publish, so that
+// failure is closed at its source; the exact-text test is kept because it is
+// the shape every older server speaks. Every terminal path rewrites `detail`,
+// and all five callers of SequenceEngine.abort() (POST /api/sequence/abort,
+// POST /api/disconnect, POST /api/connect/rig forced, and forced profile
+// apply/activate) are explicit operator actions, so "sequence aborted" means a
+// human stopped this run.
 const USER_ABORT_DETAIL = "sequence aborted";
 
 export interface FailureContext {
@@ -118,6 +121,17 @@ export interface FailureContext {
   /** Frames captured / planned - "You stopped the run at 15/18 frames". */
   framesDone?: number;
   framesTotal?: number;
+  /** What ended the run, in the engine's own words (`SequenceState.end_cause`,
+   *  #1313). Present, it is the cause the card states; absent (a server older
+   *  than the field, a run whose message was empty), the diagnosis is the one
+   *  it always was, the event-log advice of the generic case included. */
+  endCause?: string | null;
+}
+
+/** The engine's words as a sentence: first letter up, a full stop on the end. */
+function endCauseSentence(words: string): string {
+  const t = words.trim();
+  return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
 }
 
 function userAbortDiagnosis(ctx: FailureContext): Diagnosis {
@@ -154,12 +168,24 @@ export function isUserAbort(raw: string | undefined, ctx?: FailureContext): bool
  */
 export function diagnoseFailure(raw: string | undefined, ctx?: FailureContext): Diagnosis {
   if (isUserAbort(raw, ctx)) return userAbortDiagnosis(ctx!);
-  const text = (raw ?? "").toLowerCase();
-  if (!text.trim()) return GENERIC;
-  for (const rule of RULES) {
-    if (rule.needles.every((n) => text.includes(n))) return rule.diag;
+  const known = ctx?.endCause?.trim() ?? "";
+  const text = ((raw ?? "").trim() ? raw! : known).toLowerCase();
+  const rule = text.trim()
+    ? RULES.find((r) => r.needles.every((n) => text.includes(n)))
+    : undefined;
+  // The engine said what ended the run: say it, and keep a rule's first fix and
+  // Help link only when one matches. The rule's guess at the cause is dropped
+  // (it would sit beside the fact), and nothing sends the operator to the log
+  // for a message the card already holds.
+  if (known) {
+    return {
+      title: rule?.diag.title ?? GENERIC.title,
+      cause: endCauseSentence(known),
+      fix: rule?.diag.fix ?? "",
+      topic: rule?.diag.topic ?? null,
+    };
   }
-  return GENERIC;
+  return rule ? rule.diag : GENERIC;
 }
 
 /**
@@ -183,6 +209,25 @@ export function runFailureLog(
     .filter((l) =>
       (l.data.level === "error" || l.data.level === "warning") && l.ts >= startedAtS)
     .slice(-limit);
+}
+
+/**
+ * ``lines`` without the ones that only say ``endCause`` again: the run's own
+ * "sequence stopped (unsafe): <words>" line is the cause the card already
+ * states above the excerpt. Other lines of the run (earlier warnings) stay.
+ * Matches the words, and the words without a leading "ClassName: ". Pure.
+ */
+export function withoutCause(
+  lines: readonly LogLine[],
+  endCause: string | null | undefined,
+): LogLine[] {
+  const words = (endCause ?? "").trim();
+  if (!words) return [...lines];
+  const bare = words.replace(/^\w+: /, "");
+  return lines.filter((l) => {
+    const m = String(l.data.message ?? "");
+    return !m.includes(words) && !m.includes(bare);
+  });
 }
 
 export interface TroubleshootEntry {

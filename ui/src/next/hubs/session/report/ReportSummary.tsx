@@ -13,12 +13,14 @@ import type { JSX } from "react";
 import { Card, Label, Mono, ReadoutGrid, ReadoutTile, StatusPill } from "../../../ui";
 import { fmtDuration } from "../../../../lib/eta";
 import type { SessionReport } from "../../../../types";
-import { endReasonTone, endReasonWord, fmtStamp } from "./reportModel";
+import { endCauseText, endReasonTone, endReasonWord, fmtStamp } from "./reportModel";
 
 export function ReportSummary({ report }: { report: SessionReport }): JSX.Element {
   const ran = report.ended_at != null
     ? `${fmtStamp(report.started_at)} to ${fmtStamp(report.ended_at)}`
     : `${fmtStamp(report.started_at)}, no end recorded`;
+
+  const cause = endCauseText(report.end_reason, report.end_cause);
 
   return (
     <Card data-testid="report-summary">
@@ -27,10 +29,11 @@ export function ReportSummary({ report }: { report: SessionReport }): JSX.Elemen
           <Label size={11}>{report.plan_name}</Label>
           <StatusPill
             data-testid="report-end-reason"
-            text={endReasonWord(report.end_reason)}
-            tone={endReasonTone(report.end_reason)}
+            text={endReasonWord(report.end_reason, report.window_end)}
+            tone={endReasonTone(report.end_reason, report.window_end)}
           />
         </div>
+        {cause && <Mono size={10.5} tone="dim" data-testid="report-end-cause">{cause}</Mono>}
         <Mono size={10.5} tone="dim" data-testid="report-ran">{ran}</Mono>
         <ReadoutGrid cols={3}>
           <ReadoutTile

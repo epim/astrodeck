@@ -908,6 +908,10 @@ export interface SequenceState {
   // short (a target set aside by its altitude floor, a missed start, a skip
   // instruction). Its session stays dormant and armed. Renders as UNFINISHED.
   end_reason?: "complete" | "aborted" | "error" | "unsafe" | "dawn_cutoff" | "cooling_skip" | "quality" | "incomplete" | "shutdown";
+  /** What ended the run, in the engine's own words (`end_cause`, #1313):
+   *  published beside `end_reason` on every terminal state but `complete`, and
+   *  ABSENT otherwise (a server older than the field never sends it). */
+  end_cause?: string;
   /** The engine's own sky verdict, published beside `state` on every
    *  publish (sequence/engine.py `_sky_state`). `cloudy` is TRI-STATE:
    *  null means UNKNOWN, never "clear". */
@@ -2264,6 +2268,12 @@ export interface SessionReportSummary {
   started_at: number;                   // unix seconds
   ended_at: number | null;
   end_reason: string | null;            // complete|aborted|error|unsafe|dawn_cutoff
+  /** What ended the run, in words (#1313); null for a complete run. Absent
+   *  from a server older than the field. */
+  end_cause?: string | null;
+  /** Which boundary closed the last window of a `dawn_cutoff` run (#1302):
+   *  dawn|time|max_run|set|none. Absent from a server older than the field. */
+  window_end?: string | null;
   frames_captured: number;
   frames_rejected: number;
   integration_s: number;

@@ -93,7 +93,7 @@ export function ReportPicker({
             right={
               r.id === sel
                 ? <Pill tone="accent">SHOWING</Pill>
-                : <Pill tone={endReasonTone(r.end_reason)}>{endReasonWord(r.end_reason)}</Pill>
+                : <Pill tone={endReasonTone(r.end_reason, r.window_end)}>{endReasonWord(r.end_reason, r.window_end)}</Pill>
             }
             onPress={() => onSelect(r.id)}
           />
