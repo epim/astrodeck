@@ -5242,7 +5242,7 @@ class SequenceEngine:
                 # aside tonight, and it waits for that mosaic. The ledger
                 # still owes it, and the next night takes it up.
                 bus.log("info", f"{target.name}: skipped for tonight: {why}; "
-                                f"not done, so the next night takes it up",
+                                f"not done, so {self._next_night_takes_it_up()}",
                         "sequence")
                 if self.reporter:
                     self.reporter.mark_skipped(target, why)
@@ -6438,7 +6438,7 @@ class SequenceEngine:
         if not members:
             return
         bus.log("info", f"{group.name or group.id}: skipped for tonight: "
-                        f"{why}; not done, so the next night takes it up",
+                        f"{why}; not done, so {self._next_night_takes_it_up()}",
                 "sequence")
         for t in members:
             if self.reporter:
@@ -6974,10 +6974,22 @@ class SequenceEngine:
         `_finalize_report` reads it) starts no later night on its own, so the
         set-aside lines say CONTINUE is what takes it up, as the Tonight note
         does."""
+        return f"the next night does{self._unless_resume_is_off()}"
+
+    def _next_night_takes_it_up(self) -> str:
+        """The skip lines' form of `_next_night_does` (#1196): a target or a
+        mosaic skipped for tonight is not done, so the next night takes it up,
+        and with resume Off only when CONTINUE is pressed by hand."""
+        return f"the next night takes it up{self._unless_resume_is_off()}"
+
+    def _unless_resume_is_off(self) -> str:
+        """The condition both forms carry: empty where the plan resumes, the
+        hand-pressed CONTINUE where the session's frozen plan has an explicit
+        Off."""
         plan = getattr(self._session, "plan", None) or self.plan
         if plan is not None and not plan.resume_across_nights:
-            return "the next night does only when CONTINUE is pressed by hand"
-        return "the next night does"
+            return " only when CONTINUE is pressed by hand"
+        return ""
 
     def _skip_what_tonight_set_aside(self, remaining: list[Target]) -> None:
         """Drop from the rotation what a record says was set aside tonight:
