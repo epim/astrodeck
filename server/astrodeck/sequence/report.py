@@ -384,6 +384,19 @@ class SessionReport(BaseModel):
     started_at: float = 0.0
     ended_at: float | None = None
     end_reason: str | None = None        # complete|incomplete|aborted|shutdown|error|unsafe|dawn_cutoff
+    #: WHAT ENDED THE RUN, in words (#1313, #1302), set at the same call that
+    #: stamps ``end_reason`` and never a replacement for it: ``end_reason``
+    #: keeps its nine values. A phrase with no site value in it (the engine's
+    #: own fixed words, or the text the run's log line and state detail already
+    #: serve to every reader). None for a complete run and for a report written
+    #: before the field.
+    end_cause: str | None = None
+    #: WHICH BOUNDARY CLOSED THE LAST WINDOW, a machine word, set only with
+    #: ``end_reason="dawn_cutoff"``: ``dawn``, ``time``, ``max_run``, ``set`` or
+    #: ``none`` (the keys of the engine's ``_WINDOW_END_WORDS``). ``end_reason``
+    #: stays ``dawn_cutoff`` for all of them; the label reads this. None for a
+    #: report written before the field.
+    window_end: str | None = None
     frames_captured: int = 0             # accepted light/calibration frames
     frames_rejected: int = 0
     integration_s: float = 0.0           # accepted light integration only
@@ -762,6 +775,10 @@ class SessionReporter:
         self._safety: list[dict] = []
         self._ended_at: float | None = None
         self._end_reason: str | None = None
+        #: The cause words and the closing boundary stamped with the ending
+        #: (:meth:`finalize`), see ``SessionReport.end_cause``/``window_end``.
+        self._end_cause: str | None = None
+        self._window_end: str | None = None
         #: The resolved rig-standards-vs-plan record (#239 stage A), stamped by
         #: the engine at start via :meth:`record_policy`. A plain dict so a
         #: reporter built in a test without an engine simply carries nothing.
@@ -1186,6 +1203,7 @@ class SessionReporter:
         return SessionReport(
             id=self.id, plan_name=self.plan_name, started_at=self.started_at,
             ended_at=self._ended_at, end_reason=self._end_reason,
+            end_cause=self._end_cause, window_end=self._window_end,
             frames_captured=captured, frames_rejected=rejected, integration_s=integ,
             unverified_integration_s=self._totals.unverified_s,
             by_filter=by_filter, targets=targets,
@@ -1215,8 +1233,14 @@ class SessionReporter:
         self._policy = dict(record)
         self._schedule_write()
 
-    def finalize(self, end_reason: str) -> SessionReport:
+    def finalize(self, end_reason: str, *, end_cause: str | None = None,
+                 window_end: str | None = None) -> SessionReport:
         """Stamp the terminal reason + end time and write the final snapshot.
+
+        ``end_cause`` and ``window_end`` ride the same write (#1313, #1302):
+        what ended the run in words, and, for a ``dawn_cutoff``, which boundary
+        closed the last window. Both default to None, the answer of a caller
+        with nothing to say.
 
         Synchronous so every engine terminal path (including a shielded wind-down)
         produces a persisted report even if the loop is tearing down. The first
@@ -1236,6 +1260,8 @@ class SessionReporter:
         reader summarises the report once."""
         self._ended_at = time.time()
         self._end_reason = end_reason
+        self._end_cause = end_cause
+        self._window_end = window_end
         number, report = self._snapshot()
         self._persist(report, number, final=True)
         return report
@@ -1302,6 +1328,8 @@ class SessionReporter:
                 "started_at": raw.get("started_at", 0.0),
                 "ended_at": raw.get("ended_at"),
                 "end_reason": raw.get("end_reason"),
+                "end_cause": raw.get("end_cause"),
+                "window_end": raw.get("window_end"),
                 "frames_captured": raw.get("frames_captured", 0),
                 "frames_rejected": raw.get("frames_rejected", 0),
                 "integration_s": raw.get("integration_s", 0.0),
@@ -1437,6 +1465,10 @@ class SessionReporter:
         r._safety = list(rep.safety_events)
         r._ended_at = rep.ended_at
         r._end_reason = rep.end_reason
+        # With the reason, so a re-attached report never shows a reason beside
+        # another ending's cause.
+        r._end_cause = rep.end_cause
+        r._window_end = rep.window_end
         # RESTORED FROM DISK, not left empty and not re-resolved. This is a
         # crash-resume appending to the SAME night's file, and the settings that
         # night ran under are the ones already recorded in it - re-resolving
