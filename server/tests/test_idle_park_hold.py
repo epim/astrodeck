@@ -33,7 +33,13 @@ live engine task is parked, so two tasks sleeping side by side each wake on
 their own schedule: one clock that summed both tasks' sleeps would put the
 retry's minute into the wait loop's tick and fake the very cadence under test.
 A whole night runs through the real `_run_scheduled` and `_wait_until` against
-sim_hub without a real sleep. The sim camera parks the run task for each
+sim_hub without a real sleep. THE DRIVER SLEEPS BETWEEN CHANGES, IT DOES NOT
+POLL (#1292): it waits on an event that every engine task sets when it parks
+or ends, so while a task is busy in a worker thread (every frame's preview
+analysis) the loop blocks in the selector and the thread has the interpreter.
+It used to yield once per loop turn to look again, which held the loop at
+100% CPU for the whole night (5.7 million turns for a 55 frame night) and
+starved those threads of the GIL. The sim camera parks the run task for each
 exposure. At a horizon the driver stops and every engine task stays parked
 until the test has looked, so the end-of-run wind-down cannot be mistaken for
 the park-hold under test. `set_tracking` is spied (pass-through) with the fake
@@ -51,10 +57,12 @@ import heapq
 import itertools
 import re
 import time
+import weakref
 
 import pytest
 
 import astrodeck.config as config_mod
+import astrodeck.flows.tonight as tonight_mod
 import astrodeck.hub as hub_module
 import astrodeck.sequence.engine as engine_mod
 from astrodeck.catalog import altaz
@@ -74,6 +82,12 @@ RETRY = engine_mod.IDLE_STOP_RETRY_S
 HANG = engine_mod.MOUNT_QUERY_TIMEOUT_S
 #: Fake seconds per science exposure unless a test says otherwise.
 EXPOSURE_S = 30.0
+#: The sim camera's sensor in a clocked night (width, height), px: the
+#: default 1216 x 912 at a quarter of each side.
+NIGHT_SENSOR_PX = (304, 228)
+#: The longest the clock's driver waits for a change nothing announced
+#: (`_Clocked._drive`), in real seconds.
+DRIVE_RECHECK_S = 0.25
 
 
 # --------------------------------------------------------------------- fixtures
@@ -196,9 +210,35 @@ class _Clocked:
         self.also: set[asyncio.Task] = set()
         self._seq = itertools.count()
         self._real_sleep = asyncio.sleep
+        #: Set when the answer to "is every engine task parked" may have
+        #: changed: a task parks, or a task the driver has seen ends. The
+        #: driver waits on it instead of polling (#1292).
+        self._changed = asyncio.Event()
+        self._hooked: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()
+        #: How often the driver looked at the engine tasks, and how many times
+        #: an engine task parked: a night's driver looks about as often as a
+        #: task parks, not once per loop turn (test_clocked_night_cost.py).
+        self.drive_scans = 0
+        self.parks = 0
         monkeypatch.setattr(engine_mod, "time", self.clock)
         monkeypatch.setattr(engine_mod, "asyncio", _Asyncio(asyncio, self))
+        # A target's own observing window is a night of astropy sun and moon
+        # work in a worker thread (seconds, once per process), asked at every
+        # target's setup, and with ``_SKIP_TARGET_HOLDS_FOR_TEST`` set (conftest
+        # sets it for the suite) the engine discards the answer unread. None
+        # is the answer it already treats as "nothing to wait for". Nothing
+        # these nights assert is a target's window; the fake clock's date
+        # would make the real answer arbitrary anyway.
+        monkeypatch.setattr(tonight_mod, "target_own_window",
+                            lambda *_a, **_kw: None)
 
+        # Every frame is rendered, stretched, JPEG-encoded, star-measured and
+        # cloud-scored in worker threads, and that work is per pixel: 55
+        # frames of the sim's 1216 x 912 sensor were most of a night's real
+        # time once the driver stopped polling (15 of 18 s, #1292). No night
+        # here asserts on a pixel, so the sensor is a sixteenth of the area.
+        camera = hub.devices["camera"]
+        camera.sensor_width, camera.sensor_height = NIGHT_SENSOR_PX
         tel = hub.devices["telescope"]
         real_set, real_get, real_slew = (tel.set_tracking, tel.get_tracking,
                                          tel.slew)
@@ -287,7 +327,38 @@ class _Clocked:
         heapq.heappush(self._timers, (self.clock.t + max(0.0, d),
                                       next(self._seq), fut))
         self._parked[asyncio.current_task()] = fut
+        self.parks += 1
+        self._changed.set()
         await fut
+
+    def _note_the_end_of(self, tasks: list[asyncio.Task]) -> None:
+        """Have the driver looked at again when one of ``tasks`` ends: a live
+        task that finishes is what lets the others be the whole of the live
+        set, and it parks nothing on the way out."""
+        for task in tasks:
+            if task not in self._hooked:
+                self._hooked.add(task)
+                task.add_done_callback(lambda _t: self._changed.set())
+
+    def _every_task_is_parked(self, live: list[asyncio.Task]) -> bool:
+        return bool(live) and all(
+            self._parked.get(t) is not None and not self._parked[t].done()
+            for t in live)
+
+    def _wake_the_earliest(self) -> bool:
+        """Advance to the earliest timer and wake it. True when that reaches
+        the horizon, where the clock stops and nothing more is woken."""
+        while self._timers and self._timers[0][2].done():
+            heapq.heappop(self._timers)
+        if not self._timers:
+            return False
+        wake, _seq, fut = heapq.heappop(self._timers)
+        self.clock.t = max(self.clock.t, wake)
+        if self.clock.t >= self.horizon:
+            self.frozen.set()
+            return True
+        fut.set_result(None)
+        return False
 
     async def _drive(self) -> None:
         """Advance to the earliest wake once every live engine task is parked.
@@ -295,23 +366,24 @@ class _Clocked:
         At the horizon the clock stops and nothing more is woken: every
         engine task stays parked until the test's abort cancels it, so
         nothing after the horizon (the window closing, the end-of-run park)
-        may be read as the behaviour under test."""
+        may be read as the behaviour under test.
+
+        The driver looks when something it waits on may have changed, and
+        otherwise blocks (#1292): `_changed` is set by every park and every
+        end of a task it has seen. ``DRIVE_RECHECK_S`` is only the bound on a
+        change nothing announced, a task the driver had not yet seen ending
+        between two looks; a night that never needs it never waits it."""
         while not self.frozen.is_set():
-            await self._real_sleep(0)
+            self._changed.clear()
+            self.drive_scans += 1
             live = self._engine_tasks()
-            if not live or any(self._parked.get(t) is None
-                               or self._parked[t].done() for t in live):
-                continue
-            while self._timers and self._timers[0][2].done():
-                heapq.heappop(self._timers)
-            if not self._timers:
-                continue
-            wake, _seq, fut = heapq.heappop(self._timers)
-            self.clock.t = max(self.clock.t, wake)
-            if self.clock.t >= self.horizon:
-                self.frozen.set()
+            self._note_the_end_of(live)
+            if self._every_task_is_parked(live) and self._wake_the_earliest():
                 return
-            fut.set_result(None)
+            try:
+                await asyncio.wait_for(self._changed.wait(), DRIVE_RECHECK_S)
+            except asyncio.TimeoutError:
+                pass
 
     async def sleep(self, delay, result=None):
         task = asyncio.current_task()
@@ -335,6 +407,8 @@ class _Clocked:
         waiter.add_done_callback(
             lambda _w: fut.done() or fut.set_result(None))
         self._parked[asyncio.current_task()] = fut
+        self.parks += 1
+        self._changed.set()
         try:
             await fut
         finally:
@@ -385,14 +459,27 @@ class _Clocked:
 
     # ------------------------------------------------------------- the night
 
+    async def until_frozen_or_ended(self, wall_s: float) -> None:
+        """Block until the clock reaches its horizon or the run task ends,
+        for at most ``wall_s`` real seconds. The bound is for a night that
+        hangs (a loop that never parks again), not for a healthy one: a
+        healthy night is bound by CPU and returns the moment it is done, so
+        a slow runner makes it slower and never fails it. Nothing is polled:
+        the wait is on the two events that end it."""
+        frozen = asyncio.get_running_loop().create_task(self.frozen.wait())
+        waiting = {frozen}
+        if self.engine._task is not None:
+            waiting.add(self.engine._task)
+        try:
+            await asyncio.wait(waiting, timeout=wall_s,
+                               return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            frozen.cancel()
+
     async def night(self, plan: SequencePlan, timeout: float = 60.0,
                     **start_kw) -> None:
         self.engine.start(plan, **start_kw)
-        end = asyncio.get_running_loop().time() + timeout
-        while asyncio.get_running_loop().time() < end:
-            if self.frozen.is_set() or not self.engine.running:
-                break
-            await self._real_sleep(0.01)
+        await self.until_frozen_or_ended(timeout)
         assert self.frozen.is_set(), (
             f"premise: the run must still be going at the horizon; it ended "
             f"at fake +{self.clock.t - self.t0:.0f}s: {self.engine.state}")
