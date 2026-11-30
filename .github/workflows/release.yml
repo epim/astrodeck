@@ -96,7 +96,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@stable
+      # The same Rust version as ci.yml's native job (#1338), so a release is
+      # built with the compiler its pull requests passed on. To bump it, see the
+      # comment at that pin; tools/ci/test_wp15_1_ci_gates.py holds all three
+      # `toolchain:` lines to one version.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
       - name: Resolve the release version from the package
         shell: bash
         run: python -c "import os,re,tomllib; from pathlib import Path; v=tomllib.loads(Path('server/pyproject.toml').read_text())['project']['version']; assert re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', v), 'package version must be plain X.Y.Z'; Path(os.environ['GITHUB_ENV']).open('a').write('RELEASE_VERSION='+v+chr(10))"
@@ -189,7 +195,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@stable
+      # Same pin as the `release` job above and ci.yml's native job (#1338).
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
       - name: Install build and inventory dependencies
         run: python -m pip install ./server "pyinstaller>=6.0" "maturin>=1.9,<2" psutil
       - name: Build this target's ABI3 engine with notices and source

@@ -6,28 +6,20 @@ name: photosphere-sim
 # Chromium, which the server and ui jobs of ci.yml do not have, so it ran in
 # no workflow at all.
 #
-# Its own workflow with `paths:`, so a change elsewhere does not pay for it.
-# The pano scanner sources are listed because the simulator exists to grade
-# them; the workflow file is listed so that editing it runs it.
+# ci.yml runs this file as its `photosphere-sim` job, behind the
+# `photosphere-sim` area of tools/ci/areas.json, and `ci-ok` (the one check the
+# merge reads) waits for it: a red simulator run blocks the pull request that
+# caused it, and a pull request that cannot reach the simulator pays nothing.
+# The area is tools/photosphere_sim/** and the one UI directory its tests read;
+# a change to this file turns every area on, because it is under .github/.
 #
-# `workflow_call` lets ci.yml run this same file as a job behind its area
-# filter, reporting into `ci-ok` (the one check the merge reads). A workflow
-# that runs on some paths cannot be a required check by itself: a pull request
-# that does not touch them would wait for a check that never starts. No
-# `concurrency` block, because a called workflow shares its caller's context
+# It has no push or pull_request trigger of its own. A workflow that runs on
+# some paths cannot be a required check by itself (a pull request that does not
+# touch them would wait for a check that never starts), and with both it would
+# run twice on one pull request. `workflow_dispatch` stays for a run by hand.
+# No `concurrency` block, because a called workflow shares its caller's context
 # and a group here would cancel the caller's own run.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'tools/photosphere_sim/**'
-      - 'ui/src/next/hubs/sky/sheets/pano/**'
-      - '.github/workflows/photosphere-sim.yml'
-  pull_request:
-    paths:
-      - 'tools/photosphere_sim/**'
-      - 'ui/src/next/hubs/sky/sheets/pano/**'
-      - '.github/workflows/photosphere-sim.yml'
   workflow_call:
   workflow_dispatch:
 
@@ -42,7 +34,10 @@ jobs:
     # trajectory.jsonl) differed in the last digits, because the two
     # platforms' maths libraries round sin and cos differently. Until those
     # files are compared with a tolerance the suite is graded where it was
-    # recorded.
+    # recorded (#1331). Not a guarantee: run 43145501204 (main, this runner
+    # image) failed 12 byte-comparison tests of the kind that fail on Linux,
+    # where the pull request's run 43143628119 had passed them all, so a red
+    # here can be the runner and not the tree until #1331 is fixed.
     runs-on: windows-latest
     # The suite took 646 s here (607 tests, on a machine shared with three
     # other agents); a cold runner adds the Chromium download. 30 leaves room.

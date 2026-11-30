@@ -123,6 +123,19 @@
       "tools/photosphere_sim/fixtures/treeline-panshort-41/**",
       "tools/photosphere_sim/sim/score.py"
     ],
-    "native": ["native/**", "server/**"]
+    "native": ["native/**", "server/**"],
+    "photosphere-sim": [
+      "tools/photosphere_sim/**",
+      "ui/src/next/hubs/sky/sheets/__sim__/**"
+    ],
+    "release-gate": [
+      "tools/licence/**",
+      "tools/licence_policy.py",
+      "tools/licence_texts/**",
+      "tools/credits_registry.py",
+      "tools/gen_credits.py",
+      "packaging/**",
+      ".github/workflows/release.yml"
+    ]
   }
 }
