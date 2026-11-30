@@ -9215,6 +9215,11 @@ def create_app(*, bind_host: str | None = None,
         so a frame landing mid-render makes the next poll fetch again rather
         than leaving the old picture labelled new. ``X-Stack-Panels`` counts
         the panels drawn from a stack and ``X-Stack-Holes`` the outlined ones.
+        ``X-Stack-Measured`` counts the panels laid on a saved light's own
+        plate solution (so a mirrored optical train is drawn the right way
+        round) and ``X-Stack-Assumed`` those laid by the plan with the
+        standard parity because no saved light of theirs is solved (#1228).
+        The ledger is read for the solutions on a thread, with the headers.
         The long edge is bounded at 2048: the picture is never finer than the
         finest panel's own grid either."""
         capped = max(256, min(2048, int(size)))
@@ -9227,7 +9232,9 @@ def create_app(*, bind_host: str | None = None,
             mosaic_preview.session_of_run, stack.session,
             engine._session if engine.running else None,
             session_store.load_all)
-        table = (mosaic_preview.placements_for(session.plan, set(panels))
+        table = (await asyncio.to_thread(
+                     mosaic_preview.placements_for, session.plan, set(panels),
+                     list(session.frames))
                  if session is not None else [])
         if not table:
             raise HTTPException(
@@ -9240,6 +9247,8 @@ def create_app(*, bind_host: str | None = None,
             "X-Stack-Seq": str(seq),
             "X-Stack-Panels": str(meta["stacked"]),
             "X-Stack-Holes": str(meta["holes"]),
+            "X-Stack-Measured": str(meta["measured"]),
+            "X-Stack-Assumed": str(meta["assumed"]),
         })
 
     # ---- live-preview routes (live-preview spec §4.4) ---------------------

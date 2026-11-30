@@ -408,9 +408,38 @@ def test_the_route_answers_a_jpeg_of_the_run_s_mosaic(client):
     assert r.headers["cache-control"] == "no-store"
     assert r.headers["x-stack-panels"] == "2"
     assert r.headers["x-stack-holes"] == "2"
+    assert r.headers["x-stack-measured"] == "0"
+    assert r.headers["x-stack-assumed"] == "4"
     assert r.headers["x-stack-seq"] == str(app_module.hub.session_stack.seq)
     img = Image.open(io.BytesIO(r.content))
     assert max(img.size) <= 700
+
+
+def test_the_route_counts_the_panels_it_placed_from_a_solution(client,
+                                                                tmp_path):
+    """A banked light of panel A with a stamped WCS makes A measured; B has no
+    light and stays assumed (#1228)."""
+    from astropy.io import fits
+    _stack_two(client)
+    plan = _group_plan()
+    ra, dec = plan.targets[0].ra_hours, plan.targets[0].dec_deg
+    path = tmp_path / "a.fits"
+    hdu = fits.PrimaryHDU(np.zeros((150, 200), np.uint16))
+    hdu.header.update({"CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN",
+                       "CRVAL1": ra * 15.0, "CRVAL2": dec,
+                       "CRPIX1": 100.5, "CRPIX2": 75.5, "CD1_1": -0.01,
+                       "CD1_2": 0.0, "CD2_1": 0.0, "CD2_2": 0.01})
+    hdu.writeto(path)
+    step_id = plan.targets[0].steps[0].id
+    from astrodeck.sequence.session import SessionFrame
+    session_store.save(Session(
+        plan=plan, nights=[RUN],
+        frames=[SessionFrame(path=str(path), target_id="t-a",
+                             step_id=step_id)]))
+    r = client.get("/api/sequence/stack/mosaic.jpg?size=700")
+    assert r.status_code == 200, r.text
+    assert r.headers["x-stack-measured"] == "1"
+    assert r.headers["x-stack-assumed"] == "3"
 
 
 def test_the_route_says_what_is_missing(client):
