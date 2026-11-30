@@ -541,9 +541,16 @@ def _plan_with_floor(floor: float, ra: float = NGC604_RA,
 
 
 def _when_altitude_between(site, ra: float, dec: float, lo: float,
-                           hi: float, t0: float = 1_700_000_000.0) -> float:
+                           hi: float, t0: float = 1_700_000_000.0,
+                           rising: bool | None = None) -> float:
     """A clock reading at which the target really is between ``lo`` and ``hi``
     degrees for THIS rig's configured site.
+
+    ``rising`` True asks for a reading at which the target is climbing (its
+    altitude ten minutes on is higher), False for one at which it is
+    setting. The floor holds below are the ones whose wait is for a rise:
+    a target that has SET below its floor ends the night's attempts instead
+    (#1308), so they ask for a rising one.
 
     Searched rather than hardcoded: the site comes from the config store, so a
     baked-in timestamp would silently stop meaning "nine degrees up" the day
@@ -555,6 +562,11 @@ def _when_altitude_between(site, ra: float, dec: float, lo: float,
         t = t0 + i * 60.0
         alt, _ = altaz(ra, dec, site["latitude"], site["longitude"], t)
         if lo <= alt <= hi:
+            if rising is not None:
+                later, _ = altaz(ra, dec, site["latitude"], site["longitude"],
+                                 t + 600.0)
+                if (later > alt) != rising:
+                    continue
             return t
     raise AssertionError(
         f"no time in the next day puts {ra}h {dec}deg between {lo} and {hi} "
@@ -608,7 +620,8 @@ async def test_recover_will_not_slew_to_a_target_below_its_own_start_floor(
     moved = _record_motion(sim_hub, monkeypatch)
     gated = _spy_slew_limits(engine, monkeypatch)
 
-    t = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0)
+    t = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0,
+                               rising=True)
     arm = ResumeArm(engine, sim_hub, clock=lambda: t)
     refusal = await arm._recover(Session(name="floor",
                                          plan=_plan_with_floor(30.0)))
@@ -671,7 +684,8 @@ async def test_a_floor_hold_keeps_its_numbers_off_the_reason_and_the_log(
     s = Session(name="floor", status="dormant", plan=_plan_with_floor(30.0),
                 auto_resume=True)
     session_store.save(s)
-    t = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0)
+    t = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0,
+                               rising=True)
     arm = ResumeArm(engine, sim_hub, clock=lambda: t)
     monkeypatch.setattr(ResumeArm, "_window_open", lambda self, s, t: True)
     await arm.tick()
@@ -727,7 +741,8 @@ async def test_a_floor_hold_keeps_its_since_while_the_altitude_changes(
     _spy_slew_limits(engine, monkeypatch)
     session_store.save(Session(name="floor", status="dormant",
                                plan=_plan_with_floor(30.0), auto_resume=True))
-    t0 = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0)
+    t0 = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0,
+                                rising=True)
     now = {"t": t0}
     arm = ResumeArm(engine, sim_hub, clock=lambda: now["t"])
     monkeypatch.setattr(ResumeArm, "_window_open", lambda self, s, t: True)
@@ -776,7 +791,8 @@ async def test_a_later_refusal_does_not_carry_an_earlier_floor_detail(
     _spy_slew_limits(engine, monkeypatch)
     session_store.save(Session(name="floor", status="dormant",
                                plan=_plan_with_floor(30.0), auto_resume=True))
-    t0 = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0)
+    t0 = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 8.0, 10.0,
+                                rising=True)
     t1 = _when_altitude_between(sim_hub.site, NGC604_RA, NGC604_DEC, 40.0,
                                 60.0, t0=t0 + RETRY_INTERVAL_S + 60.0)
     now = {"t": t0}

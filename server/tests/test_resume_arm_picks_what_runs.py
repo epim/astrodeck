@@ -1051,9 +1051,13 @@ async def test_with_no_shootable_candidate_it_refuses_in_the_first_ones_words(
     arm2 = rig.arm(t2)
     refusal = await arm2._recover(_session([a, b]))
 
-    assert refusal == "NGC 604 is below its start floor; not slewing yet", (
+    # Both below their floors: the line names the panel that would run next
+    # and how many of the remaining targets were below theirs (#1308), a
+    # count of targets and no angle.
+    assert refusal == ("NGC 604 is below its start floor (2 of 2 remaining "
+                       "targets are below their floors); not slewing yet"), (
         refusal)
-    assert numeric_tokens(refusal) == numeric_tokens("NGC 604"), refusal
+    assert numeric_tokens(refusal) == numeric_tokens("NGC 604 2 2"), refusal
     detail = arm2._refusal_site_detail or ""
     assert detail.startswith("NGC 604 is at "), detail
     assert "below its 30 deg start floor" in detail, detail
