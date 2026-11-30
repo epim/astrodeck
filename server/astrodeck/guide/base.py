@@ -131,6 +131,11 @@ class Guider(ABC):
     #: a RIG property (real vs simulated devices), decided by the resolver.
     provider_family: str = "backend"
 
+    #: The first clause of the engine's once-per-run line for a guider that
+    #: reports pixels (``engine._warn_rms_unit_once``): what the operator can
+    #: set to get arcsec. A guider whose scale comes from somewhere else says so.
+    scale_hint: str = "Set the guide scope focal length in Settings > Optics"
+
     @abstractmethod
     async def connect(self) -> None: ...
 

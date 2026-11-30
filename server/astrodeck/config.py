@@ -114,6 +114,17 @@ class Optics(BaseModel):
     #: rejected: it turns a label into a control the user does not know they
     #: are operating.
     reducer: float = Field(1.0, gt=0, le=10)
+    #: #1284: the GUIDE camera's physical pixel pitch in micrometres, UNBINNED.
+    #: None = not set (there is no "0 = use the camera" here: a PHD2 guide
+    #: camera is not an AstroDeck device, so there is no camera to fall back
+    #: to, and a stored 0 would read as "never set"). With
+    #: ``guide_focal_length_mm`` it gives a PHD2 guider that reports pixels an
+    #: arcsec/px scale (``guide/scale.py``). The native guider reads its pixel
+    #: pitch from its own camera and a NINA guider is not served, so neither
+    #: consults this field. Range as ``pixel_size_um``: real guide cameras run
+    #: from 2.0 um (IMX678 class) to 9.6 um (old DSI). Declared LAST: the
+    #: client's OPTICS_KEYS must list the model's fields in this order.
+    guide_pixel_size_um: float | None = Field(default=None, gt=0, le=50)
 
 
 # ------------------------------------------------------- automation (Batch 4b)

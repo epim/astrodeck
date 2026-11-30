@@ -62,6 +62,7 @@ export const OPTICS_KEYS = [
   "telescope_name",
   "aperture_mm",
   "reducer",
+  "guide_pixel_size_um",
 ] as const;
 export type OpticsKey = (typeof OPTICS_KEYS)[number];
 
@@ -140,7 +141,7 @@ export function overriddenCaps(
 
 /** True when the active profile carries an optics block. Checked through the
  *  provenance of a single field rather than by looking for the block, because
- *  the block wins WHOLE: if one optics key reports `profile`, all nine do. */
+ *  the block wins WHOLE: if one optics key reports `profile`, all ten do. */
 export function opticsOverridden(
   config: AppConfig | null | undefined,
 ): boolean {
@@ -301,7 +302,7 @@ export function profileOverrideSummary(row: {
     }
   }
   if (row.optics) {
-    // Only the two numbers that identify a telescope; the block carries nine
+    // Only the two numbers that identify a telescope; the block carries ten
     // fields and listing them all here would bury the ones that matter.
     const o = row.optics;
     const bits = [

@@ -60,6 +60,7 @@ const FMT: Record<OpticsKey, (v: unknown) => string> = {
   telescope_name: (v) => `“${v}”`,
   aperture_mm: (v) => `${v} mm`,
   reducer: (v) => `${v}x`,
+  guide_pixel_size_um: (v) => `${v} um`,
 };
 
 /** The override banner is the answer to "what is my rig actually using", so it
@@ -84,6 +85,7 @@ export const BANNER_KEYS: [OpticsKey, string][] = [
   ["guide_focal_length_mm", "Guide scope focal length"],
   ["aperture_mm", "Aperture"],
   ["reducer", "Reducer"],
+  ["guide_pixel_size_um", "Guide camera pixel size"],
 ];
 
 export default function OpticsPanel(): JSX.Element {
@@ -388,7 +390,7 @@ export default function OpticsPanel(): JSX.Element {
       <div className="grid gap-3 sm:grid-cols-2 pt-3 border-t border-line mt-4">
         <Field
           label="Guide scope focal length (mm)"
-          hint="The GUIDE train, not the imaging one. Without it, guiding RMS is reported in pixels at an assumed 1″/px rather than in real arcseconds. Leave blank if you don't guide."
+          hint="The GUIDE train, not the imaging one. Without it, a native guider reports guide RMS in pixels, and so does a PHD2 guider that has no pixel scale of its own. Leave blank if you don't guide."
         >
           <input
             className="field"
@@ -409,6 +411,36 @@ export default function OpticsPanel(): JSX.Element {
           <RunningNote
             entry={entryOf(config, opticsKey("guide_focal_length_mm"))}
             format={FMT.guide_focal_length_mm}
+          />
+        </Field>
+        <Field
+          label="Guide camera pixel size (um)"
+          hint="Pixel size of the guide camera, unbinned. With the guide scope focal length it gives a PHD2 guider an arcsecond scale when PHD2 reports none. A native guider reads its own camera and a NINA guider does not use this."
+        >
+          <input
+            className="field"
+            type="number"
+            min={0}
+            max={50}
+            step={0.01}
+            placeholder="not set"
+            data-testid="optics-guide-px"
+            value={draft.guide_pixel_size_um ?? ""}
+            disabled={busy || ro}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              patch({
+                guide_pixel_size_um: raw === "" ? null : Number(raw) || null,
+              });
+            }}
+          />
+          <p className="text-[11px] text-dim leading-snug" data-testid="optics-guide-px-serves">
+            For a PHD2 guider with no pixel scale of its own. A native guider
+            reads its own camera; a NINA guider does not use this.
+          </p>
+          <RunningNote
+            entry={entryOf(config, opticsKey("guide_pixel_size_um"))}
+            format={FMT.guide_pixel_size_um}
           />
         </Field>
       </div>

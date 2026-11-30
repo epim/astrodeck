@@ -5,7 +5,7 @@ import type { CalibrationReport } from "../types";
 import { api } from "../api";
 import {
   useStore, useStatus, useGuide, useProviders, useGuideRmsByKind,
-  useGuideAssistant,
+  useGuideAssistant, useConfig,
 } from "../store";
 import {
   summarize, formatRecommendations, buildApplyBody, applyChangesAlgorithm,
@@ -31,6 +31,7 @@ import GuideProviderControl from "../components/GuideProviderControl";
 import { compareRmsWindows } from "../lib/rmsCompare";
 import { selectGuideWindows } from "../lib/guideRms";
 import { guideNarration } from "../lib/guideNarration";
+import { pixelsExplanation } from "../lib/guideScaleNotice";
 import GuideQuickBar from "../components/GuideQuickBar";
 import { openSettingsPanel } from "../lib/settingsNavigation";
 import {
@@ -53,6 +54,7 @@ import {
 } from "../next/hubs/rig/lib/guideSettle";
 
 export default function GuideView() {
+  const config = useConfig();
   const status = useStatus();
   const guide = useGuide();
   const providers = useProviders();
@@ -309,15 +311,14 @@ export default function GuideView() {
         {stats && !isArcsec && (
           /* Deliver the user directly to the authoritative optics editor. */
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <p className="text-[11px] text-dim leading-snug flex-1 min-w-[220px]">
-              RMS is in guide-camera pixels, not arcsec — the guide scope&rsquo;s focal
-              length isn&rsquo;t set. Set <span className="mono">Guide scope focal length</span>
-              {" "}in the imaging train settings to use arcseconds.
+            <p className="text-[11px] text-dim leading-snug flex-1 min-w-[220px]"
+              data-testid="guide-pixels-note">
+              {pixelsExplanation(config?.guide_scale)}
             </p>
             <button
               className="btn tap min-h-[44px] !px-3 text-[11px]"
               onClick={() => openSettingsPanel("optics")}>
-              Set guide scope focal length
+              Set guide optics
             </button>
           </div>
         )}

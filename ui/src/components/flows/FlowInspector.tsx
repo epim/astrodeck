@@ -24,7 +24,7 @@
 // screen at all, and the sheet is loaded lazily; so the editor hosts it once
 // (FlowEditor) and hands its opener down as `FramingDoorContext`. With no
 // host there is no row, rather than a button that does nothing.
-import { createContext, useContext, useMemo } from "react";
+import { createContext, Fragment, useContext, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../../store";
 import { Field, LockedNote } from "../ui";
@@ -34,6 +34,7 @@ import { isMultiPanel } from "./panelLane";
 import CalibrationMatrix from "./CalibrationMatrix";
 import PoolSetAside from "./PoolSetAside";
 import FlowFieldRow, { type FieldVariant } from "./FlowFieldRow";
+import GuideScaleNotice from "../GuideScaleNotice";
 // `FlowIssue` / `FlowUnmapped` live in the api client — flowsTypes re-exports
 // only the second of the pair, so both are taken from their one home.
 import type { FlowIssue, FlowUnmapped } from "../../lib/flowsApi";
@@ -216,13 +217,14 @@ function InspectorNode({ id, variant }: { id: string; variant: FieldVariant }) {
       {node.type === "pool" && <PoolSetAside nodeId={node.id} />}
 
       {def.fields.map((f) => (
+        <Fragment key={`${node.id}:${f.key}`}>
         <FlowFieldRow
-          // KEYED BY NODE, not just by field. Two nodes of the same type have
-          // the same field list, so a bare `f.key` reconciles the rows in place
-          // when the selection moves between them — and the row's in-progress
-          // text buffer would survive the switch and show the previous node's
-          // half-typed value over this one's stored param.
-          key={`${node.id}:${f.key}`}
+          // The Fragment above is KEYED BY NODE, not just by field. Two nodes
+          // of the same type have the same field list, so a bare `f.key`
+          // reconciles the rows in place when the selection moves between
+          // them — and the row's in-progress text buffer would survive the
+          // switch and show the previous node's half-typed value over this
+          // one's stored param.
           nodeId={node.id}
           field={f}
           // `fieldValue`, not the raw param: TARGET's `angle` has no missing-
@@ -233,6 +235,12 @@ function InspectorNode({ id, variant }: { id: string; variant: FieldVariant }) {
           value={fieldValue(f, node.params)}
           variant={variant}
         />
+        {/* Where a guide RMS ceiling is set: the rule's threshold (#1284). */}
+        {node.type === "condition" && f.key === "threshold"
+          && node.params.when === "Guide RMS above" && (
+          <GuideScaleNotice kind="rule" />
+        )}
+        </Fragment>
       ))}
 
       <button
