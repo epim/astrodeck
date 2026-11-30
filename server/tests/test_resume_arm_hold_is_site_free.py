@@ -88,7 +88,12 @@ ROLES = ("viewer", "operator", "admin")
 
 
 def _target() -> Target:
-    return Target(id="t-m42", name="M42", ra_hours=5.5881, dec_deg=-5.3911,
+    """Labelled M42 for the assertions below, but placed at +30 deg: a target
+    near M42's declination is never RISING at both synthetic sites while it
+    stands within a few degrees of its floor at both, and a target that has
+    SET below its floor ends the night's attempts with its own words (#1308),
+    which is not the hold this file scans."""
+    return Target(id="t-m42", name="M42", ra_hours=5.5881, dec_deg=30.0,
                   center=False, autofocus_first=False,
                   schedule=Schedule(min_altitude_deg=FLOOR_DEG),
                   steps=[ExposureStep(id="s-l", filter="L", exposure_s=1.0,
@@ -98,8 +103,12 @@ def _target() -> Target:
 @functools.lru_cache(maxsize=None)
 def _when() -> float:
     """A clock reading at which the target is between 3 deg and 5 deg under
-    its floor at BOTH sites, and its whole-degree altitude differs between
-    them.
+    its floor at BOTH sites, RISING at both, and its whole-degree altitude
+    differs between them.
+
+    Rising because a target that has set below its floor ends the night's
+    attempts with its own words (#1308); this file scans the hold of a
+    floor that is waited for.
 
     Searched rather than hardcoded, the way test_resume_arm.py's
     ``_when_altitude_between`` is, so the premise is computed, not assumed.
@@ -107,16 +116,19 @@ def _when() -> float:
     mutant show: an altitude that rounds the same under both sites does not
     move, and the scan could not tell it from a constant."""
     t = _target()
-    for i in range(2 * 24 * 12):
+    for i in range(14 * 24 * 12):
         when = T0 + i * 300.0
         a = _frame_altitude(t, site(SITE_A), when)
         b = _frame_altitude(t, site(SITE_B), when)
+        a_later = _frame_altitude(t, site(SITE_A), when + 600.0)
+        b_later = _frame_altitude(t, site(SITE_B), when + 600.0)
         if (a is not None and b is not None
                 and 3.0 <= a <= FLOOR_DEG - 5.0 and 3.0 <= b <= FLOOR_DEG - 5.0
+                and a_later > a and b_later > b
                 and f"{a:.0f}" != f"{b:.0f}"):
             return when
-    raise AssertionError("no clock reading in two days puts the target under "
-                         "its floor at both synthetic sites")
+    raise AssertionError("no clock reading in two weeks puts the target "
+                         "rising under its floor at both synthetic sites")
 
 
 class _FixedPrincipal:
