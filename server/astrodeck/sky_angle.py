@@ -338,6 +338,15 @@ async def note_solved_rotation(hub: Any, result: Any, *, source: str,
             hub.last_sky_angle = rec
     except Exception:                    # noqa: BLE001 - a frozen stand-in hub
         pass
+    # THE CAMERA-TURN WATCH (#1333). Every imaging solve passes here, so this
+    # is the one place that sees them all. Outside the swallow above on
+    # purpose: ``Hub.note_sky_angle`` is total and says its own failures, and
+    # a hub with no such method (a bare stand-in) simply has no watch; a test
+    # holds that the real hub has it and that this call reaches it.
+    note = getattr(hub, "note_sky_angle", None)
+    if callable(note):
+        note(rec, ra_hours=getattr(result, "ra_hours", None),
+             dec_deg=getattr(result, "dec_deg", None))
     bus.publish("sky_angle", **rec)
     bus.log("info", _log_line(rec), "rotator")
     return rec

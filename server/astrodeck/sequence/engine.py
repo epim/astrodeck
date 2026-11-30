@@ -43,8 +43,10 @@ from typing import Any, Callable, Mapping, NamedTuple, NoReturn
 from ..aio import reap
 from ..alerting import STAGE_FRAME_DEADMAN, STAGE_FRAME_HEARTBEAT
 from ..catalog.coords import angular_sep_deg
-from ..config import DEFAULT_MAX_GUIDE_RMS, config_store, frames_payload
-from .. import capture_geometry, naming, site_horizon, tracking_probe
+from ..config import (DEFAULT_MAX_GUIDE_RMS, config_store, frames_payload,
+                      stamping_enabled)
+from .. import (capture_geometry, naming, site_horizon, tracking_probe,
+                rotator_watch as _rotator_watch)
 from ..devices.base import (DeviceError, DomePolicy, DomeShutterState,
                             GotoNotArrived, PierSide, SyncRefused, SyncUnverified,
                             is_present, position_known_for_motion,
@@ -1628,6 +1630,19 @@ _WINDOW_END_WORDS = {
 _CAUSE_OPERATOR = "stopped on an operator's request"
 _CAUSE_SHUTDOWN = "the server was shut down while the run was in progress"
 _CAUSE_SET_ASIDE = "targets were set aside with frames remaining"
+#: What an `incomplete` ending says when the camera-turn watch stopped imaging
+#: (`TrainTurnedStop`), or the locked-angle gate set a target aside
+#: (`AngleNotReached`). Fixed words, no figure (#1333).
+_CAUSE_TRAIN_TURNED = ("the camera turned without a rotator command, so "
+                       "imaging was stopped for tonight; check the camera, "
+                       "its coupling to the rotator and the cable")
+_CAUSE_ANGLE_NOT_REACHED = ("the rotator did not turn the camera to the "
+                            "target's angle, so the target was set aside "
+                            "for tonight")
+#: The fixed words of the locked-angle gate's stop (`AngleNotReached`), after
+#: ``where``; no target name and no figure, as the other stops' (D-03).
+ANGLE_NOT_REACHED_REASON = ("the rotator did not turn the camera to the angle "
+                            "this target is locked to")
 #: The longest cause kept, after whitespace is collapsed. A runaway exception
 #: text must not bloat a report file or a state frame.
 _END_CAUSE_MAX = 400
@@ -1688,6 +1703,28 @@ class GroupSetAside(StopTarget):
     A :class:`StopTarget`, so a hold or a pause that re-ran the hop clears its
     published hold on the way out as it does for any target set aside, and
     any catcher that is not the group driver still ends only that target."""
+
+
+class TrainTurnedStop(GroupSetAside):
+    """The camera has turned with no rotator command (`rotator_watch`, #1333)
+    and imaging is stopped FOR THE NIGHT, not for one target. The watch's STOP
+    is latched until the operator syncs the rotator, the rig reconnects or the
+    observing night changes, so the gate that raises this at the top of every
+    target's setup (`_enforce_train_not_turned`) raises it for every later
+    target too. A :class:`GroupSetAside`, so a mosaic's visit sets every panel
+    aside for tonight; a single target is recorded the same way by the
+    scheduler (`_persist_set_aside`), so a restart tonight, and the resume
+    arm, do not retake it. The mount is left as any ordinary end of a run
+    leaves it: nothing here moves it or stops its tracking."""
+
+
+class AngleNotReached(StopTarget):
+    """A single target's intended angle (its ruling-9 lock, or its planned
+    ``rotation_deg``) could not be reached, and the centring's own solve
+    measured the camera beyond the gate's bound (`_stop_if_angle_not_reached`,
+    #1333). Sets THIS target aside for tonight, recorded like a floor stop so
+    a restart tonight does not retry it and turn the rotator again. Never a
+    mosaic panel: a panel's angle is judged by `_group_angle_check`."""
 
 
 class GroupRelaid(Exception):
@@ -2945,6 +2982,10 @@ class SequenceEngine:
         # run (before a restart) attempted (#164 ruling).
         self._first_attempt = {}
         self._retakes_per_target = {}
+        self._train_turned_stop = False
+        self._angle_not_reached_stop = False
+        self._watch_said = set()
+        self._light_starts = ()
         self._fire_state = {}
         self._clouds = CloudState()
         self._holding_for_clear = False
@@ -4474,6 +4515,10 @@ class SequenceEngine:
             kind = self._window_kind()
             return _WINDOW_END_WORDS[kind], kind
         if reason == "incomplete":
+            if self._train_turned_stop:
+                return _CAUSE_TRAIN_TURNED, None
+            if self._angle_not_reached_stop:
+                return _CAUSE_ANGLE_NOT_REACHED, None
             return _CAUSE_SET_ASIDE, None
         if reason == "quality":
             return _clip_cause(str(exc)) or None, None
@@ -5497,6 +5542,14 @@ class SequenceEngine:
                         # so a restart tonight does not take it up (#208).
                         # The line `_enforce_altitude_floor` logged says so.
                         self._persist_set_aside(ready.id, str(e), kind="floor")
+                    elif isinstance(e, (TrainTurnedStop, AngleNotReached)):
+                        # The camera turned with no command, or a single
+                        # target's angle could not be reached (#1333): set
+                        # aside for TONIGHT, recorded, so a restart tonight and
+                        # the resume arm do not retake it and spin the rotator
+                        # again. "angle" is the word a mosaic's angle
+                        # set-aside already carries.
+                        self._persist_set_aside(ready.id, str(e), kind="angle")
                     self._group_member_gone(ready, group, str(e))
                     self._leave_target(ready, "skipped")
                 except JumpTarget as j:
@@ -9749,6 +9802,18 @@ class SequenceEngine:
     #: last ANSWERED, a PASS or a FAIL. One answer a night: a reconnect that
     #: clears the hub's verdict mid-night does not buy a second self-test.
     _rotator_tested_night: str | None = None
+    #: THE CAMERA-TURN WATCH AND THE LOCKED-ANGLE GATE (#1333): whether this
+    #: run set a target aside for either, which `_ending_cause` reads for an
+    #: `incomplete` ending. Class-level defaults so an engine built without
+    #: ``start`` (a double) reads "no"; `start` clears them.
+    _train_turned_stop: bool = False
+    _angle_not_reached_stop: bool = False
+    #: What the watch has said this run (once each): "unwatched_rotator",
+    #: "unwatched_stamping", "stale", "warn:<episode>".
+    _watch_said: set[str] = set()
+    #: When each of the last eight saved light frames of this run STARTED, for
+    #: the stale notice (`_say_if_stale`); `start` clears it.
+    _light_starts: tuple[float, ...] = ()
     #: ``(night, asks)``: how many times the engine asked tonight, answered
     #: or not, against ``ROTATOR_SELF_TEST_ATTEMPTS``. A different night
     #: starts again from none.
@@ -10883,6 +10948,211 @@ class SequenceEngine:
             return
         raise StopTarget(f"{where}: {const}")
 
+    # ---- the camera-turn watch and the locked-angle gate (#1333) ----------
+    #
+    # `rotator_watch` is fed by the hub with every imaging solve and keeps an
+    # anchor; the engine only READS its verdict, at a frame boundary and at
+    # the top of a target's setup. A guard that rides a measurement stops with
+    # it, so each state with no measurement is said (`_say_what_is_not_watched`,
+    # `_say_if_stale`). Said under the source "rotator" and not "sequence":
+    # they are about the rotator's watch, and the mosaic trace keeps the
+    # sequence lines.
+
+    def _say_watch_once(self, key: str, level: str, text: str) -> None:
+        """One line per run per ``key`` (`_watch_said`; `start` clears it)."""
+        if key in self._watch_said:
+            return
+        self._watch_said = self._watch_said | {key}
+        bus.log(level, text, "rotator")
+
+    def _watch_verdict(self):
+        """The hub's standing camera-turn verdict, or None for a hub with no
+        watch (a double). Read against the hub's own observing night, the one
+        its latch was stamped with."""
+        watch = getattr(getattr(self, "hub", None), "rotator_watch", None)
+        read = getattr(watch, "verdict", None)
+        if not callable(read):
+            return None
+        night_of = getattr(self.hub, "_observing_night", None)
+        return read(night_of() if callable(night_of) else None)
+
+    def _turn_evidence(self) -> tuple[float, float, float] | None:
+        """``(step_deg, minutes, drift_deg)`` between the last two solved
+        frames when it is above the solve noise, for the eccentricity words
+        (`RunPolicy.eccentricity_reject_reason`), else None."""
+        watch = getattr(getattr(self, "hub", None), "rotator_watch", None)
+        step = getattr(watch, "step", None)
+        if not callable(step):
+            return None
+        got = step(time.time())
+        if got is None or got[0] <= _rotator_watch.ROTATION_NAMED_STEP_DEG:
+            return None
+        return got
+
+    def _say_what_is_not_watched(self) -> None:
+        """Say, once per run, when the camera's angle is not watched for
+        turning: no rotator, or no per-frame solve."""
+        if not self._rotator_connected():
+            self._say_watch_once(
+                "unwatched_rotator", "info",
+                "the camera's angle is not watched for turning: no rotator "
+                "is connected")
+            return
+        if self._cfg is not None and not stamping_enabled(self._cfg):
+            self._say_watch_once(
+                "unwatched_stamping", "info",
+                "saved frames are not solved, so the camera's angle is "
+                "checked only at setup and re-centres, not on every frame")
+
+    def _say_if_stale(self, verdict) -> None:
+        """Say once per gap that solves are not arriving: the watch rides the
+        solve of each saved light, and a failed, skipped or dropped one is
+        silence. It fires only when BOTH hold: at least
+        `rotator_watch.STALE_FRAMES` saved light frames of this run have
+        completed since the newest observation was exposed (counted from
+        `_light_starts`: frames that STARTED after it, so the frame whose own
+        solve it is does not count, whether the observation was stamped at its
+        start or its end), AND `STALE_OBSERVATION_S` has passed since it.
+        Seconds alone would warn after every cloud hold, pause or autofocus,
+        and on every frame of a long-sub run, where a frame's solve lands
+        during the NEXT exposure."""
+        cfg = self._cfg
+        if cfg is None or not stamping_enabled(cfg):
+            return
+        seen = verdict.last_exposed_at or 0.0
+        ref = max(seen, getattr(self, "_started_at", 0.0) or 0.0)
+        gap = time.time() - ref
+        frames = sum(1 for t in self._light_starts if t > ref)
+        if (frames >= _rotator_watch.STALE_FRAMES
+                and gap > _rotator_watch.STALE_OBSERVATION_S):
+            self._say_watch_once(
+                f"stale:{int(ref)}", "warning",
+                f"the camera's sky angle has not been measured for "
+                f"{gap / 60.0:.0f} min, so a turn of the camera is not being "
+                f"watched")
+
+    async def _enforce_train_not_turned(self, target, *, frame: bool) -> None:
+        """The reaction to the camera-turn watch (#1333).
+
+        At ``warn`` the report records it once per episode and the run goes
+        on. At ``stop`` imaging ends FOR THE NIGHT, not for one target: the
+        hub latches the verdict until the operator syncs the rotator, the rig
+        reconnects or the observing night changes, and this raises at the top
+        of every later target's setup too (``frame`` False), before it slews.
+        The raise is a `TrainTurnedStop`: the existing skip, recorded for
+        tonight (`_persist_set_aside`) so neither a restart nor the resume arm
+        retakes the target. It moves nothing and stops nothing: the mount is
+        left as any ordinary end of a run leaves it (Q1, the owner's: whether
+        the run should also stop tracking).
+
+        Never for a calibration target (no light frame). Called before every
+        gate that moves the mount, so nothing re-centres a stopped train."""
+        if target is None or getattr(target, "calibration", False):
+            return
+        verdict = self._watch_verdict()
+        if verdict is None:
+            return
+        self._say_what_is_not_watched()
+        if verdict.kind == "stop":
+            self._train_turned_stop = True
+            if "stop" not in self._watch_said:
+                self._watch_said = self._watch_said | {"stop"}
+                self._record_safety(_rotator_watch.stop_words(verdict),
+                                    "stop_target")
+            raise TrainTurnedStop(_CAUSE_TRAIN_TURNED)
+        if verdict.kind == "warn":
+            key = f"warn:{verdict.episode}"
+            if key not in self._watch_said:
+                self._watch_said = self._watch_said | {key}
+                self._record_safety(_rotator_watch.warn_words(verdict),
+                                    "warn")
+        if frame:
+            self._say_if_stale(verdict)
+
+    def _intended_angle(self, target) -> float | None:
+        """The angle ``target`` is meant to be shot at: its planned
+        ``rotation_deg``, else the ruling-9 lock in force. Unlike
+        `_commanded_rotation` it is not withheld when rotation is off for the
+        night, and it needs no connected rotator. None for a calibration
+        target, a mosaic panel (its own check is `_group_angle_check`) and a
+        target with no angle: a run with no angle is not touched by the gate."""
+        if getattr(target, "calibration", False):
+            return None
+        if self._group_of(target) is not None:
+            return None
+        planned = getattr(target, "rotation_deg", None)
+        if planned is not None:
+            try:
+                value = float(planned)
+            except (TypeError, ValueError):
+                return None
+            return value if math.isfinite(value) else None
+        lock = self._lock_in_force(target)
+        return None if lock is None else float(lock["pa_deg"])
+
+    def _stop_if_angle_not_reached(self, result, target, where: str, *,
+                                   since: float, commanded: float | None,
+                                   rec: dict | None = None) -> None:
+        """The locked-angle gate (#1333, ruling R3): raise `AngleNotReached`
+        when ``target`` has an intended angle, the rotation could not be made,
+        and the centring's own solve measured the camera beyond the gate's
+        bound, so no light is shot at that angle. Never turns the rotator.
+
+        ALL MUST HOLD: an intended angle (`_intended_angle`); a connected
+        rotator (a rig with nothing to turn the camera keeps the existing
+        warning, `_settle_locked_angle`); the rotation not made (the hub's
+        ``rotation_skipped``, or the angle withheld because rotation is off
+        for the night: ``commanded`` None); and a fresh measurement from the
+        centring (exposed at or after ``since``) more than the bound from the
+        intended angle, mod 180 (`angle_check.angle_verdict`). With no
+        measurement the gate does nothing: the skip's own warning stands, and
+        that state is not watched.
+
+        THE BOUND is `rotator_watch.gate_bound_deg` with the target's own
+        catalogue declination: `max(ANGLE_GATE_DEG, rotator tolerance)` plus
+        what a polar axis `POLAR_ERROR_ALLOWED_DEG` off the pole can turn the
+        field by. NOT the rotator's 1 degree convergence tolerance: frames at
+        another angle still stack after a rotation in processing, and a
+        transient skip must not cost the target for the night over 1.5
+        degrees. A target with no finite declination, or a bound that reaches
+        45, is not judged.
+
+        THE COST, truthfully: this sets THIS target aside for tonight
+        (recorded like a floor stop, so a restart tonight does not retry it).
+        Unlike the camera-turn stop it does not end the night's imaging."""
+        intended = self._intended_angle(target)
+        if intended is None or not self._rotator_connected():
+            return
+        skipped = isinstance(result, dict) and bool(
+            result.get("rotation_skipped"))
+        withheld = commanded is None
+        if not (skipped or withheld):
+            return
+        cfg = self._cfg
+        tol = float(cfg.rotator.tolerance_deg) if cfg is not None else 1.0
+        bound = _rotator_watch.gate_bound_deg(
+            getattr(target, "dec_deg", None), tol)
+        if bound is None:
+            return
+        fresh = rec if rec is not None else self._sky_angle_now()
+        try:
+            verdict = angle_verdict(fresh, planned_pa_deg=intended,
+                                    since_ts=since, tolerance_deg=bound)
+        except ValueError:
+            return
+        if verdict.kind != "off":
+            return
+        why = ("rotation is off for the night" if withheld and not skipped
+               else "the rotation was skipped")
+        bus.log("warning",
+                f"{target.name}: {where}: the camera reads PA "
+                f"{verdict.measured_deg:.1f} and the target's angle is PA "
+                f"{intended:.1f}: {verdict.error_deg:.1f} deg apart, beyond "
+                f"the {bound:.1f} deg bound, and {why}, so no light is shot "
+                f"at this angle", "sequence")
+        self._angle_not_reached_stop = True
+        raise AngleNotReached(f"{where}: {ANGLE_NOT_REACHED_REASON}")
+
     def _say_centring_ended(self, target, result) -> None:
         """Setup's line for a centring that did not centre and is NOT a miss
         (#852): it replaces "converged to X'", which was false (the hub ran
@@ -11572,6 +11842,10 @@ class SequenceEngine:
         return hop_centring
 
     async def _setup_target(self, ti: int, target: Target) -> None:
+        # THE CAMERA-TURN WATCH, BEFORE ANYTHING MOVES (#1333). A stop it
+        # latched ends imaging for the night, so this raises for every later
+        # target too, before the slew, the rotation and the focus sweep.
+        await self._enforce_train_not_turned(target, frame=False)
         # A slew + plate-solve + initial autofocus legitimately produces no frames
         # for minutes; keep the no-progress watchdog quiet until capture begins.
         self._progress_expected = False
@@ -12175,6 +12449,15 @@ class SequenceEngine:
                         "sequence")
                 raise StopTarget(
                     f"centring at acquisition: {SOLVE_REASON_SOLVER_MISSING}")
+            # A LOCKED OR PLANNED ANGLE THAT COULD NOT BE REACHED (#1333): the
+            # rotation was skipped and the centring's own solve measured the
+            # camera beyond the gate's bound. Before the focus sweep and the
+            # guider start, and before the first light.
+            self._stop_if_angle_not_reached(
+                (recovery_centring if recovery_centring is not None
+                 else hop_centring),
+                target, "centring at acquisition", since=hop_wall0,
+                commanded=rotation, rec=hop_angle)
 
         self._say_lane(target, "slew", "failed" if hop_miss is not None
                        else "done")
@@ -13401,6 +13684,10 @@ class SequenceEngine:
             # night on rather than ending it.
             await self._enforce_altitude_floor(target)
             await self._safety_gate(context="frame", target=target)
+            # THE CAMERA-TURN WATCH (#1333), after the weather and before any
+            # gate below that moves the mount or re-centres: nothing runs on a
+            # train that has turned, and no further light is shot.
+            await self._enforce_train_not_turned(target, frame=True)
             # §1.9-F: ping the external dead-man's-switch + heartbeat each frame.
             await self._frame_alerts_tick()
             # heal a dropped device before the exposure that needs it
@@ -13569,7 +13856,16 @@ class SequenceEngine:
                             detail=f"{target.name}: {step.filter or 'no filter'} "
                                    f"{step.exposure_s:g}s  [{shown}/{step.count}]")
             self._hold_step = step
+            shot_at = time.time()
             info = await self._capture(step, target)
+            # A SAVED LIGHT HAS COMPLETED (#1333): the stale notice
+            # (`_say_if_stale`) counts these, started after the newest solve
+            # was exposed. Here and nowhere else: `_run_step` is the only loop
+            # that exposes a target's light frames (calibration has its own,
+            # a cloud hold's probe and a focus sweep's frames go through the
+            # hub directly), and reaching this line means `_capture` returned.
+            if str(step.frame_type).lower() == "light":
+                self._light_starts = (self._light_starts + (shot_at,))[-8:]
             # Read right as the shutter closes (#134): whichever branch below
             # banks this frame hands it to `_record_frame`, which clears the
             # #72 recovery bound only on this evidence. #142 / D-06: the same
@@ -19608,6 +19904,9 @@ class SequenceEngine:
         self._stop_if_centring_missed(
             flip_result, target, "re-centring after the meridian flip",
             centring_wanted=flip_centring_wanted)
+        self._stop_if_angle_not_reached(
+            flip_result, target, "re-centring after the meridian flip",
+            since=_t0, commanded=flip_angle)
         if flip_centring_wanted:
             self._note_centring_evidence(flip_result, target)
         if "focuser" in self.hub.devices:
@@ -20162,6 +20461,9 @@ class SequenceEngine:
             # here: setup's centring verified the field minutes ago.
             self._stop_if_centring_missed(
                 res, target, "re-centring after the unguided sweep")
+            self._stop_if_angle_not_reached(
+                res, target, "re-centring after the unguided sweep",
+                since=t0, commanded=commanded)
             self._note_centring_evidence(res, target)
 
     async def _sky_closed_before_recovery(self, target, *, why: str,
@@ -20998,6 +21300,8 @@ class SequenceEngine:
                                    result=res, rec=self._sky_angle_now())
             sync_check(res)
             self._stop_if_centring_missed(res, target, where)
+            self._stop_if_angle_not_reached(res, target, where, since=t0,
+                                            commanded=commanded)
             if not self._centring_unsolved(res):
                 self._note_centring_evidence(res, target)
                 return res
@@ -22295,6 +22599,9 @@ class SequenceEngine:
                 centring_wanted=bool(
                     getattr(target, "center", False)
                     and not getattr(target, "calibration", False)))
+            self._stop_if_angle_not_reached(
+                found, target, "re-centring after the tracking recovery",
+                since=_t0, commanded=self._commanded_rotation(target))
         return True
 
     async def _do_tracking_recovery(self, tel, target: Target, *,
@@ -23228,7 +23535,8 @@ class SequenceEngine:
             # E6b arm above), and quoting a stale runaway figure would send
             # the operator to the mount for a fault in focus.
             reason = self._policy.eccentricity_reject_reason(
-                info, guide_rms=self._quoted_guide_rms())
+                info, guide_rms=self._quoted_guide_rms(),
+                turn=self._turn_evidence())
             if reason:
                 self._rejected += 1
                 bus.log("warning", reason, "sequence")
