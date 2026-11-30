@@ -25,6 +25,7 @@
 // sheet - is how one breakpoint loses the door. The plain field rows stay
 // below it for keyboard editing, as the classic inspector keeps them.
 
+import { Fragment } from "react";
 import type { CSSProperties, JSX, ReactNode } from "react";
 
 import { useStore } from "../../../../../store";
@@ -32,6 +33,7 @@ import { NODE_DEFS, fieldValue } from "../../../../../components/flows/nodeDefs"
 import { redoReason, undoReason } from "../../../../../components/flows/flowsTypes";
 import { NxIcon } from "../../../../icons";
 import { ActionButton, Label, ListRow, LockNote, Mono } from "../../../../ui";
+import { GuideScaleNotice } from "../../../../lib/GuideScaleNotice";
 import { openFlowFrame } from "../framing/FlowFrameSheet";
 import { FlowFieldRow, type FlowFieldVariant } from "./FlowFieldRow";
 import { PoolSetAsideNext } from "./PoolSetAsideNext";
@@ -113,13 +115,14 @@ export function FlowNodeEditor({
       {node.type === "pool" && <PoolSetAsideNext nodeId={node.id} variant={variant} />}
 
       {def.fields.map((f) => (
+        <Fragment key={`${node.id}:${f.key}`}>
         <FlowFieldRow
-          // KEYED BY NODE, not just by field. Two nodes of the same type have
-          // the same field list, so a bare `f.key` reconciles the rows in place
-          // when the selection moves between them - and a row's in-progress text
-          // buffer would survive the switch and show the previous node's half
-          // typed value over this one's stored param.
-          key={`${node.id}:${f.key}`}
+          // The Fragment above is KEYED BY NODE, not just by field. Two nodes
+          // of the same type have the same field list, so a bare `f.key`
+          // reconciles the rows in place when the selection moves between
+          // them - and a row's in-progress text buffer would survive the switch
+          // and show the previous node's half typed value over this one's
+          // stored param.
           nodeId={node.id}
           nodeType={node.type}
           field={f}
@@ -133,6 +136,12 @@ export function FlowNodeEditor({
           lockedReason={lockedReason}
           onExplain={onExplain}
         />
+        {/* Where a guide RMS ceiling is set: the rule's threshold (#1284). */}
+        {node.type === "condition" && f.key === "threshold"
+          && node.params.when === "Guide RMS above" && (
+          <GuideScaleNotice kind="rule" />
+        )}
+        </Fragment>
       ))}
 
       <div className="nx-flowins-delete">
