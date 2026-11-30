@@ -34,6 +34,7 @@ import { NxIcon } from "../../../../icons";
 import { ActionButton, Label, ListRow, LockNote, Mono } from "../../../../ui";
 import { openFlowFrame } from "../framing/FlowFrameSheet";
 import { FlowFieldRow, type FlowFieldVariant } from "./FlowFieldRow";
+import { PoolSetAsideNext } from "./PoolSetAsideNext";
 import { RIG_VALUE_PREFIX, rigValueFor } from "./issues";
 
 /** The TARGET's door to the Target modal, and what it opens onto. The modal
@@ -106,6 +107,10 @@ export function FlowNodeEditor({
       {node.type === "calib" && calibSlot}
 
       {node.type === "target" && <FrameSlot id={node.id} />}
+
+      {/* A POOL's set-aside candidates and their retry, from a dormant
+          session or a running one (#1336); nothing when none is set aside. */}
+      {node.type === "pool" && <PoolSetAsideNext nodeId={node.id} variant={variant} />}
 
       {def.fields.map((f) => (
         <FlowFieldRow

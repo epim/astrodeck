@@ -1,0 +1,185 @@
+{
+ "note": "The real flow_progress answer for a RUNNING session of a flow with a pool. Rewritten by running tests/test_wp13_7_live_pool_retry_twice.py::test_the_running_answer_the_ui_reads_is_the_real_answer with WP13_7_REWRITE_FIXTURE=1; that case holds it equal to the real answer.",
+ "response": {
+  "blocks": [
+   {
+    "banked": 0,
+    "group_id": "fb2ea655c8555a8f90e3863c25927c3f",
+    "kind": "pool",
+    "name": "M42, M13, M31",
+    "node_id": "p",
+    "owed": 15,
+    "panels": [
+     {
+      "banked": 0,
+      "col": null,
+      "name": "M42",
+      "owed": 5,
+      "row": null,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 5,
+        "exposure_s": 60.0,
+        "filter": "L",
+        "frame_type": "Light",
+        "owed": 5,
+        "step_id": "d31e8905635454e2aa18dd8eaa06ba7e"
+       }
+      ],
+      "target_id": "75090041120c5ee3b7c0dffbb30ca148",
+      "total": 5
+     },
+     {
+      "banked": 0,
+      "col": null,
+      "name": "M13",
+      "owed": 5,
+      "row": null,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 5,
+        "exposure_s": 60.0,
+        "filter": "L",
+        "frame_type": "Light",
+        "owed": 5,
+        "step_id": "dd99c6504af459478d58da8bfd1f29dc"
+       }
+      ],
+      "target_id": "1eda63f0c9b25906bc9f1f441ad80ac1",
+      "total": 5
+     },
+     {
+      "banked": 0,
+      "col": null,
+      "name": "M31",
+      "owed": 5,
+      "row": null,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 5,
+        "exposure_s": 60.0,
+        "filter": "L",
+        "frame_type": "Light",
+        "owed": 5,
+        "step_id": "f0a9701f29805b9bb9d8e71d848e1e95"
+       }
+      ],
+      "target_id": "b82e7239217350f2bac0a8e9dd1e20a8",
+      "total": 5
+     }
+    ],
+    "total": 15
+   },
+   {
+    "banked": 0,
+    "grid": {
+     "cols": 2,
+     "rows": 2
+    },
+    "group_id": "bbac16df6a395088a7e0e165ea2cf0e9",
+    "kind": "target",
+    "name": "M16",
+    "node_id": "m",
+    "owed": 16,
+    "panels": [
+     {
+      "banked": 0,
+      "col": 0,
+      "name": "M16 1-1",
+      "owed": 4,
+      "row": 0,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 4,
+        "exposure_s": 300.0,
+        "filter": "Ha",
+        "frame_type": "Light",
+        "owed": 4,
+        "step_id": "71254d8089ba545ba0529facea6df799"
+       }
+      ],
+      "target_id": "45c1c2960b465061996656ef1fddb9d9",
+      "total": 4
+     },
+     {
+      "banked": 0,
+      "col": 1,
+      "name": "M16 1-2",
+      "owed": 4,
+      "row": 0,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 4,
+        "exposure_s": 300.0,
+        "filter": "Ha",
+        "frame_type": "Light",
+        "owed": 4,
+        "step_id": "6a65be5aba9d52a3a52c21aa92dfe361"
+       }
+      ],
+      "target_id": "cae82f33a86551509f332e2e5dfb9395",
+      "total": 4
+     },
+     {
+      "banked": 0,
+      "col": 1,
+      "name": "M16 2-2",
+      "owed": 4,
+      "row": 1,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 4,
+        "exposure_s": 300.0,
+        "filter": "Ha",
+        "frame_type": "Light",
+        "owed": 4,
+        "step_id": "7c2596ebd1b9564aa7a50df1f5068a08"
+       }
+      ],
+      "target_id": "d45584cda9cd5dde98465c1928c0e345",
+      "total": 4
+     },
+     {
+      "banked": 0,
+      "col": 0,
+      "name": "M16 2-1",
+      "owed": 4,
+      "row": 1,
+      "steps": [
+       {
+        "banked": 0,
+        "count": 4,
+        "exposure_s": 300.0,
+        "filter": "Ha",
+        "frame_type": "Light",
+        "owed": 4,
+        "step_id": "de7a526c38675cfba6249fbae417698e"
+       }
+      ],
+      "target_id": "24d70441bec55377b273ecedba94aa13",
+      "total": 4
+     }
+    ],
+    "skipped": [],
+    "total": 16
+   }
+  ],
+  "flow_id": "flow-wp12-3-pool-set-aside",
+  "orphaned": {
+   "frames": 0,
+   "steps": 0
+  },
+  "session": {
+   "count_mode": "accepted",
+   "id": "session-wp12-3",
+   "nights": 1,
+   "status": "active"
+  }
+ }
+}
