@@ -30,7 +30,7 @@ import { setWcsStampConfig } from "../../../../../api/backends";
 import { accessPhrase } from "../../../../../lib/caps";
 import {
   DOWNSAMPLE_CHOICES, downsampleLabel, wcsChosenByHand, wcsStampAdvisory,
-  wcsStampOrDefault, wcsStampSummary, WCS_FOLLOWS_SOLVER, WCS_FOLLOW_AGAIN,
+  wcsStampOrDefault, wcsStampSummary, wcsStampState, WCS_FOLLOW_AGAIN,
 } from "../../../../../lib/wcsStamp";
 import type { WcsStampConfig } from "../../../../../types";
 import { useConfig, useProviders, useStore } from "../../../../../store";
@@ -69,7 +69,7 @@ export function WcsStampEditor(): JSX.Element {
   const advisory = wcsStampAdvisory(providers?.solve);
 
   const save = async (
-    nextEnabled: boolean, next: WcsStampConfig, followSolver = false,
+    nextEnabled: boolean | undefined, next: WcsStampConfig, followSolver = false,
   ): Promise<void> => {
     if (busy) return;
     setBusy(true);
@@ -79,7 +79,8 @@ export function WcsStampEditor(): JSX.Element {
       // takes them in one atomic version bump, so sending half would leave the
       // other half of the user's intent unrecorded.
       await setWcsStampConfig({
-        solve_saved_lights: nextEnabled, wcs_stamp: next,
+        ...(nextEnabled === undefined ? {} : { solve_saved_lights: nextEnabled }),
+        wcs_stamp: next,
         ...(followSolver ? { follow_solver: true } : {}),
       });
       await useStore.getState().loadConfig();
@@ -93,7 +94,7 @@ export function WcsStampEditor(): JSX.Element {
     } finally { setBusy(false); }
   };
 
-  const patch = (p: Partial<WcsStampConfig>): void => void save(enabled, { ...stamp, ...p });
+  const patch = (p: Partial<WcsStampConfig>): void => void save(undefined, { ...stamp, ...p });
 
   return (
     <div className="nx-files-col" data-testid="wcs-editor">
@@ -107,7 +108,7 @@ export function WcsStampEditor(): JSX.Element {
         data-testid="wcs-enabled"
       />
 
-      <p className="nx-files-note" data-testid="wcs-follows-solver">{WCS_FOLLOWS_SOLVER}</p>
+      <p className="nx-files-note" data-testid="wcs-follows-solver">{wcsStampState(enabled, byHand)}</p>
       {byHand && (
         <ActionButton
           kind="ghost"
@@ -115,7 +116,7 @@ export function WcsStampEditor(): JSX.Element {
           busy={busy}
           lockedReason={lock}
           onExplain={explain}
-          onPress={() => { void save(enabled, stamp, true); }}
+          onPress={() => { void save(undefined, stamp, true); }}
         >
           {WCS_FOLLOW_AGAIN.toUpperCase()}
         </ActionButton>

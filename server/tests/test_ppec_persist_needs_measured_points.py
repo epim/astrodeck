@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _wall_clock import _WallClock
 
 import astrodeck.config as configmod
 import astrodeck.guide.native as nativemod
@@ -366,36 +367,6 @@ _IDENT_CAL = {"x_rate": 0.01, "y_rate": 0.01, "x_angle": 0.0,
               "declination": 0.0, "pier_side": "west",
               "ra_parity": "even", "dec_parity": "even",
               "rotator_angle": 0.0, "binning": 1, "is_valid": True}
-
-
-class _WallClock:
-    """A virtual ``time.time``; everything else is the real ``time`` module.
-
-    ``monotonic`` is REFUSED unless the test says it knows: a bound the code
-    under test measures in ``monotonic`` runs in real seconds against a
-    virtual ``time()``, and the test then passes by waiting (#1256: four
-    tests held a worker for 150 s each on the guide start's probation, and
-    asserted nothing about it). ``real_monotonic=True`` is that statement."""
-
-    def __init__(self, wall: float = 50_000.0, *,
-                 real_monotonic: bool = False) -> None:
-        self.wall = wall
-        self._real_monotonic = real_monotonic
-
-    def time(self) -> float:
-        return self.wall
-
-    def monotonic(self) -> float:
-        if not self._real_monotonic:
-            raise AssertionError(
-                "the code under test read time.monotonic through a clock "
-                "that virtualises only time(): its bound runs in real "
-                "seconds. Pass real_monotonic=True once that bound is "
-                "zeroed or short")
-        return time.monotonic()
-
-    def __getattr__(self, name):
-        return getattr(time, name)
 
 
 class _ScriptCam:

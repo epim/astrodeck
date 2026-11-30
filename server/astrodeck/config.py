@@ -3276,7 +3276,7 @@ class ConfigStore:
 
     # -- per-frame WCS stamping mutation (per-frame-wcs spec §3) ----------------
 
-    def set_wcs_stamp(self, solve_saved_lights: bool,
+    def set_wcs_stamp(self, solve_saved_lights: bool | None,
                       wcs_stamp: "WcsStampConfig",
                       follow_solver: bool = False) -> AppConfig:
         """Persist the per-frame-WCS master enable + its advanced block in ONE
@@ -3287,6 +3287,7 @@ class ConfigStore:
         ``-z`` flag (route maps ValueError -> 422). ``solver`` is already
         Literal-validated by pydantic.
 
+        ``solve_saved_lights`` None leaves the option alone (a knob save).
         ``follow_solver`` hands the option back to the plate solver (#826): the
         operator's choice is cleared and the option is set as a load would, so
         ``solve_saved_lights`` is not read."""
@@ -3299,11 +3300,12 @@ class ConfigStore:
         if follow_solver:
             cfg.solve_saved_lights_by_hand = False
             _follow_the_solver(cfg)
-        else:
-            # Setting it to what it already is leaves it following the solver:
-            # the panel posts the option with every other knob it saves, and
-            # that is not a choice. Only a change is.
-            if bool(solve_saved_lights) != cfg.solve_saved_lights:
+        elif solve_saved_lights is not None:
+            # What the panel showed is what the run uses (``stamping_enabled``),
+            # not the stored field, which goes stale while the option follows
+            # the solver (#1311). Posting that value back is not a choice; only
+            # a change from it is.
+            if bool(solve_saved_lights) != stamping_enabled(cfg):
                 cfg.solve_saved_lights_by_hand = True
             cfg.solve_saved_lights = bool(solve_saved_lights)
         cfg.wcs_stamp = wcs_stamp
@@ -3654,6 +3656,11 @@ def redacted(cfg: AppConfig) -> dict:
         weather["astrospheric_api_key"] = None
         weather["astrospheric_configured"] = bool(as_key)
         data["weather"] = weather
+    # The saved-lights option is reported as the value the run uses (#1311), not
+    # the stored one: a followed option is only re-synced at load, so the stored
+    # value goes stale the moment a solver is installed or removed. The probe is
+    # cached for _SOLVER_PROBE_TTL_S, so a broadcast costs a dict lookup.
+    data["solve_saved_lights"] = stamping_enabled(cfg)
     return data
 
 
