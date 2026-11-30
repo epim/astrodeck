@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_release as gate
 import release_evidence as evidence
 import release_provenance as proof
+import mutate_release_gate as harness
 
 ROOT = Path(__file__).resolve().parents[2]
 #: A stand-in commit for fixtures that need one; the real ledger base is not used here.
@@ -1124,6 +1125,92 @@ class LedgerMigrationTests(LedgerFixture):
         self.assertEqual(after, before)
         self.assertEqual([p for p, ok in after.items() if not ok], [self.CHANGED, self.NOROW, self.FRESH])
         self.assertEqual(set(self.rows()), {self.CURRENT, self.CHANGED, self.INIT})
+
+class MutationHarnessTests(unittest.TestCase):
+    """The mutation harness reaches the end of its table whatever one row does (#1294 item 2)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'mod.py').write_bytes(b'def f():\r\n    return 1\r\n')
+        (self.root / 'test_mod.py').write_text(
+            'import unittest\nimport mod\n\n'
+            'class T(unittest.TestCase):\n'
+            '    def test_f(self):\n'
+            '        self.assertEqual(mod.f(), 1)\n', encoding='utf-8')
+        self.report = self.root / 'report.json'
+
+    def run_rows(self, rows):
+        return harness.run_mutants(self.root, rows, 'test_mod.', 'test_mod', self.report)
+
+    GOOD = ('good', 'mod.py', 'return 1', 'return 2', 'T.test_f')
+    DEAD = ('dead', 'mod.py', 'return 99', 'return 3', 'T.test_f')
+    AMBIGUOUS = ('ambiguous', 'mod.py', 'e', 'E', 'T.test_f')
+    SURVIVOR = ('survivor', 'mod.py', 'def f():', 'def f() :', 'T.test_f')
+
+    def test_a_row_that_cannot_apply_is_broken_and_the_run_goes_on(self):
+        report = self.run_rows([self.DEAD, self.AMBIGUOUS, self.GOOD])
+        self.assertEqual([(r['name'], r['status']) for r in report['mutants']],
+                         [('dead', 'BROKEN'), ('ambiguous', 'BROKEN'), ('good', 'KILLED')])
+        self.assertIn('missing', report['mutants'][0]['reason'])
+        self.assertIn('ambiguous', report['mutants'][1]['reason'])
+        self.assertFalse(report['all_killed'])
+
+    def test_a_row_nothing_fails_on_is_survived_and_the_run_goes_on(self):
+        report = self.run_rows([self.SURVIVOR, self.GOOD])
+        self.assertEqual([r['status'] for r in report['mutants']], ['SURVIVED', 'KILLED'])
+        self.assertFalse(report['all_killed'])
+
+    def test_every_row_killed_is_all_killed_and_the_tree_is_restored(self):
+        before = (self.root / 'mod.py').read_bytes()
+        report = self.run_rows([self.GOOD])
+        self.assertTrue(report['all_killed'])
+        self.assertEqual((self.root / 'mod.py').read_bytes(), before)
+
+    def test_the_exit_code_fails_if_any_row_is_broken_or_survived(self):
+        real = harness.run_mutants
+        def run_in_scratch(root, mutants, prefix, baseline, path):
+            return real(self.root, mutants, 'test_mod.', 'test_mod', self.report)
+        for rows, expected in (([self.GOOD], 0), ([self.DEAD, self.GOOD], 1), ([self.SURVIVOR], 1)):
+            with self.subTest(rows=[r[0] for r in rows]):
+                with patch.object(harness, 'MUTANTS', rows), patch.object(harness, 'run_mutants', run_in_scratch):
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(harness.main(), expected)
+                self.assertEqual('BROKEN: dead' in out.getvalue(), rows[0] is self.DEAD)
+
+    def test_every_row_of_the_real_table_applies_to_the_tree_exactly_once(self):
+        # A row whose anchor text moved is dead evidence: it is found here, in the unit suite, not mid-run.
+        for name, filename, before, after, test in harness.MUTANTS:
+            with self.subTest(row=name):
+                text = (ROOT / filename).read_bytes().decode('utf-8')
+                self.assertNotEqual(harness.mutated_text(text, name, before, after), text)
+                case, method = test.split('.')
+                self.assertTrue(callable(getattr(getattr(sys.modules[__name__], case), method, None)), test + ' is not a test')
+
+    def test_the_real_table_has_each_name_once(self):
+        names = [row[0] for row in harness.MUTANTS]
+        self.assertEqual(len(names), len(set(names)))
+
+
+class ReadmeCommandTests(unittest.TestCase):
+    """Every command the README lists to reproduce the checks is one that exists and can pass (#1294 item 3)."""
+
+    def commands(self):
+        text = (ROOT / 'tools/licence/README.md').read_text(encoding='utf-8')
+        block = text.split('## Reproduce the checks', 1)[1].split('~~~text', 1)[1].split('~~~', 1)[0]
+        return [line for line in block.splitlines() if line.strip()]
+
+    def test_the_block_names_scripts_that_exist(self):
+        scripts = [word for line in self.commands() for word in line.split() if word.startswith('tools/licence/')]
+        self.assertTrue(scripts)
+        for script in scripts:
+            self.assertTrue((ROOT / script).is_file(), script)
+
+    def test_the_artifact_build_audit_is_not_listed_as_a_passing_check(self):
+        # It reports 163 real findings on a clean checkout (unreviewed native sources, the PlayerOne policy), so
+        # listing it as a step to reproduce taught a failure; audit_release.py source-tar is the gate that ships.
+        self.assertFalse([c for c in self.commands() if 'audit_artifact.py --build' in c])
 
 if __name__ == '__main__':
     unittest.main()
