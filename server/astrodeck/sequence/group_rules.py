@@ -536,6 +536,11 @@ class PassEnd:
     escalates. The caller reads it to warn the operator once, at
     ``HELD_PASS_ALERT_AT``, through the one route a caller has into
     alerting.py's dispatcher: logging it at "warning" with ``bus.log``.
+
+    ``held_streak_cause`` (#1093): the frame cause (``close_pass``'s
+    ``frame_cause``) EVERY centring-hold pass of the streak named, or None
+    when any of them named nothing or two named different ones. The alert
+    says it, so the operator is not told only of passes with no progress.
     """
 
     boundary: PassBoundary | Literal["guiding_action", "none_live",
@@ -545,6 +550,7 @@ class PassEnd:
     counted: tuple[tuple[str, str], ...] = ()
     held_streak: int = 0
     skipped: tuple[tuple[str, str], ...] = ()
+    held_streak_cause: str | None = None
 
 
 def guide_start_pass_verdict(attempted: int, failed: int) -> Literal["rig", "panel"]:
@@ -922,6 +928,9 @@ class GroupRun:
         # progress, or someone else's fault, either way not this streak's.
         self.held_streak = 0
         self._held_pass_reason: str | None = None
+        # The frame cause every centring hold of the streak agreed on
+        # (`_apply_held_pass_rule`), or None.
+        self._held_streak_cause: str | None = None
         self.starved_nights: dict[str, int] = {}
 
     # -- membership
@@ -1423,7 +1432,8 @@ class GroupRun:
         foreground, cloud, no light), when the caller knows. The centring
         hold's sentence then names it instead of "the sky or the geometry"."""
         end, is_held, deferrals = self._decide_pass_end(frame_cause)
-        return self._apply_held_pass_rule(end, is_held, deferrals)
+        cause = frame_cause if end.boundary == "centring_hold" else None
+        return self._apply_held_pass_rule(end, is_held, deferrals, cause)
 
     def _decide_pass_end(
             self, frame_cause: str | None = None
@@ -1595,7 +1605,8 @@ class GroupRun:
 
     def _apply_held_pass_rule(
             self, end: PassEnd, is_held: bool,
-            deferrals: list[tuple[str, PanelDeferred]]) -> PassEnd:
+            deferrals: list[tuple[str, PanelDeferred]],
+            frame_cause: str | None = None) -> PassEnd:
         """D-03 (backlog ruling, owner-approved 2026-09-30): one counter per
         group of consecutive held passes, counting both #563's all-fail
         centring hold and #576's all-transient pass -- the escalation
@@ -1645,10 +1656,18 @@ class GroupRun:
         that centres is not held, so the bound never touches it, and one
         that shot a frame tonight, or that the operator brought back, is no
         longer in ``starved_nights``.
+
+        THE STREAK NAMES ITS CAUSE (#1093). ``frame_cause`` is what this
+        pass's solve frames showed; the streak keeps it only while every held
+        pass agreed (a pass that named nothing, or another cause, leaves the
+        streak unnamed), and the six-pass set-aside and the alert say it, so
+        a streak of passes behind a tree is not reported as no progress made
+        for no stated reason.
         """
         if not is_held:
             self.held_streak = 0
             self._held_pass_reason = None
+            self._held_streak_cause = None
             return end
         reason_code = _held_pass_reason_code(deferrals)
         same_as_last = (reason_code is not None
@@ -1657,6 +1676,10 @@ class GroupRun:
         self.held_streak += 1
         streak = self.held_streak
         self._held_pass_reason = reason_code
+        self._held_streak_cause = (
+            frame_cause if streak == 1
+            or self._held_streak_cause == frame_cause else None)
+        streak_cause = self._held_streak_cause
         live_before = self.live()
         # A STARVED LAST PANEL IS GIVEN UP SOONER (#835). The six-pass bound
         # is the owner's for a panel with no history; one that was set aside
@@ -1691,10 +1714,12 @@ class GroupRun:
                 # "passes in a row", not "consecutive": that word is this
                 # file's own for a PANEL's own strike count ("1 of 3
                 # consecutive"), and this streak is the GROUP's.
+                named = (f", every pass blamed {streak_cause}"
+                         if streak_cause else "")
                 reason = (
                     f"{subject} has been held for {streak} passes in a "
-                    f"row with no panel struck and no progress made; set "
-                    f"aside for tonight")
+                    f"row with no panel struck and no progress made"
+                    f"{named}; set aside for tonight")
             # THE LAST LIVE PANEL'S OWN SET-ASIDE IS THE PANEL'S, NOT THE
             # GROUP'S (#180 part A, backlog WP-131), when the cause is the
             # ordinary six-pass streak. A mosaic that is five panels done and
@@ -1714,11 +1739,13 @@ class GroupRun:
             panels = self.set_aside_all(reason, kind=kind)
             self.held_streak = 0
             self._held_pass_reason = None
+            self._held_streak_cause = None
             return PassEnd("set_aside_all",
                            tuple((p, reason) for p in panels), reason,
                            end.counted, skipped=end.skipped)
         return PassEnd(end.boundary, end.set_aside, end.reason, end.counted,
-                       held_streak=streak, skipped=end.skipped)
+                       held_streak=streak, skipped=end.skipped,
+                       held_streak_cause=streak_cause)
 
     def start_pass(self) -> None:
         """Begin the next pass: clear ``visited``, ``let_through`` and the

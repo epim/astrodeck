@@ -68,6 +68,8 @@
 // would never fire in the one mode that shows it. A HonestButton, so a
 // viewer reads why it is locked, in a line of its own as well as the tooltip
 // (the sheet's "explained" banner is not drawn read-only).
+// What a press did stays on screen once the rows it cleared have gone (#1335: a
+// stored session's retry re-reads the progress, so the button leaves with them).
 //
 // COVERAGE, IN RUN MODE (#177 package 2, WP 6.5). The coverage route lays each
 // banked light's plate solve over the panel it was shot for; a panel with
@@ -224,9 +226,9 @@ export interface DormantSetAside {
 
 /** The progress block as the route answers it once the route hands in the
  *  clock (#727): `FlowProgressBlock` plus `set_aside`, present only on a
- *  mosaic block of a dormant session that holds one. flowsApi.ts does not
- *  declare it yet, so it is read here through this widening, which is
- *  harmless once it does. */
+ *  mosaic block (or a pool block, #1245) of a dormant session that holds one.
+ *  flowsApi.ts declares it too (`FlowProgressSetAside`); this widening keeps
+ *  the sheet's own row type, which says `for_now` is read as a flag. */
 export type ProgressBlockWithSetAside = FlowProgressBlock & {
   set_aside?: readonly DormantSetAside[];
 };
@@ -568,7 +570,7 @@ export function PanelsSection(p: PanelsSectionProps): JSX.Element {
       {retryShown && p.retryLocked && (
         <div className="tfs-row tfs-note" data-testid="framing-retry-why">{p.retryLocked}</div>
       )}
-      {retryShown && p.retryNote && (
+      {p.onRetry !== undefined && p.retryNote && (
         <div className="tfs-row tfs-note" role="status" data-testid="framing-retry-note">{p.retryNote}</div>
       )}
       {p.showAltitude && p.nightCard}

@@ -99,6 +99,7 @@
       "server/astrodeck/solve/light.py",
       "server/astrodeck/weather.py",
       "server/tests/fixtures/flow_progress_continue.json",
+      "server/tests/fixtures/flow_progress_pool_set_aside.json",
       "server/tests/fixtures/flow_readouts_m31.json",
       "server/tests/fixtures/flow_readouts_single.json",
       "server/tests/fixtures/humanizer_mirror_cases.json",

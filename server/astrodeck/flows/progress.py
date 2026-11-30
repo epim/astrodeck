@@ -92,6 +92,13 @@ here is a number an operator acts on:
   ONLY, as ``skipped`` is: the panel's id, name, cell and whether it may
   still expire tonight; never the record's reason (free text, which nothing
   here can vet), its kind, its night or its time.
+* A POOL BLOCK LISTS ITS SET-ASIDE CANDIDATES THE SAME WAY (#1245, backlog
+  wave 12). The retry route clears a pool's candidates as it clears a
+  mosaic's panels, but only a block with a ``grid`` listed any, so no surface
+  could offer it. A pool block of a dormant session now carries ``set_aside``
+  too, one row per candidate with ``row`` and ``col`` null, and ``group_id``,
+  the pool group's id, which the retry needs. Both are absent where nothing
+  is set aside, so every other pool answer is the answer before.
 * A PANEL SET ASIDE NIGHT AFTER NIGHT SAYS SO (#180 part A, backlog WP-131).
   A panel that cannot centre or start guiding is set aside every night and
   never completes, and every night looked like a transient failure. A panel
@@ -235,8 +242,9 @@ def flow_progress(compiled: dict, plan: "SequencePlan",
     being skipped.
 
     ``now`` (#727) is the clock the ROUTE hands in, as it does for
-    ``continue_night``, and with it a DORMANT session's mosaic block adds one
-    key no other block carries::
+    ``continue_night``, and with it a DORMANT session's mosaic block (and,
+    since #1245, its pool block, which then also carries ``group_id``) adds
+    one key no other block carries::
 
         set_aside: [{target_id, name, row, col, for_now}]
 
@@ -321,7 +329,8 @@ def flow_progress(compiled: dict, plan: "SequencePlan",
                 block["locked_angle"] = lock
     _refuse_a_foreign_plan(compiled, plan, blocks, flow_id)
     if now is not None:
-        _set_aside_tonight(blocks, by_id, session, now)
+        _set_aside_tonight(blocks, by_id, {g.id for g in plan.groups},
+                           session, now)
     return {"flow_id": flow_id,
             "session": _summary(session),
             "blocks": blocks,
@@ -438,10 +447,22 @@ def continue_night(session: "Session", now: float) -> int | None:
 
 
 def _set_aside_tonight(blocks: list[dict], by_id: dict[str, "Target"],
-                       session: "Session | None", now: float) -> None:
-    """Add ``set_aside`` to each mosaic block of a DORMANT ``session``: the
-    panels it holds a standing set-aside record for tonight and that still
-    owe frames (#727). Nothing is added for any other session or block.
+                       group_ids: set[str], session: "Session | None",
+                       now: float) -> None:
+    """Add ``set_aside`` to each mosaic and each pool block of a DORMANT
+    ``session``: the panels, or the pool's candidates, it holds a standing
+    set-aside record for tonight and that still owe frames (#727, #1245).
+    Nothing is added for any other session or block.
+
+    A POOL block lists its candidates by name, each with ``row`` and ``col``
+    null as its entry in ``panels`` has them, and adds ``group_id``, the id of
+    the pool's plan group, beside ``set_aside`` and only then: the retry
+    names the group (``group`` null would retry every mosaic too), and every
+    pool answer without a standing record stays what it was. A candidate is
+    listed only while it is a member of a plan group (``group_ids``): the
+    compile takes a pool out of its group when a candidate name repeats, and
+    the route's ``t.mosaic_group in groups`` then skips those candidates, so
+    a row for one would be a button that answers 409.
 
     EVERY PANEL LISTED IS ONE ``POST /api/sequence/retry-set-aside`` CLEARS,
     so a button drawn for them never answers 409 "nothing is set aside"
@@ -482,7 +503,8 @@ def _set_aside_tonight(blocks: list[dict], by_id: dict[str, "Target"],
         return
     expired = session.set_aside_expiries_on(night)
     for block in blocks:
-        if "grid" not in block:
+        pool = block["kind"] == "pool"
+        if "grid" not in block and not pool:
             continue
         listed: list[dict] = []
         for panel in block["panels"]:
@@ -490,6 +512,8 @@ def _set_aside_tonight(blocks: list[dict], by_id: dict[str, "Target"],
             rec = standing.get(tid)
             target = by_id.get(tid)
             if rec is None or target is None or target.calibration:
+                continue
+            if pool and target.mosaic_group not in group_ids:
                 continue
             if panel["total"] > 0 and panel["owed"] == 0:
                 continue
@@ -503,6 +527,8 @@ def _set_aside_tonight(blocks: list[dict], by_id: dict[str, "Target"],
                             and expired.get(tid, 0) == 0)})
         if listed:
             block["set_aside"] = listed
+            if pool:
+                block["group_id"] = by_id[listed[0]["target_id"]].mosaic_group
 
 
 def _locked(session: "Session | None",
