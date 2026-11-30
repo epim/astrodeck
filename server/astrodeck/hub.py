@@ -74,6 +74,7 @@ from .imaging import (
 from .imaging.processing import frame_stats, to_png
 from .imaging.sessionstack import effective_bayer, normalise_bayer
 from .imaging.stackbackfill import plan_backfill, run_backfill
+from .imaging.stars import find_obstruction
 from .polar import PolarAlignSession
 from .profiles import Profile, ProfileDevice, profiles, resolve_optics
 from . import rotation as _rotation
@@ -5417,6 +5418,18 @@ class Hub:
             # one detection pass on the SUB → alignment anchor + HFR + count +
             # overlay marks + cloud verdict (all honest per-sub metrics)
             stars = await asyncio.to_thread(detect_stars, sub)
+            # THE LIT PART OF AN OBSTRUCTED FRAME (#1287). On a frame partly
+            # behind a tree the whole-frame detector judges every pixel against
+            # a median and MAD that describe neither the sky nor the tree: it
+            # draws stars along the edge and misses the lit side's faint ones.
+            # The cloud score and the frame classifier already read the lit
+            # blocks (#1145); the published count, HFR, marks, defocus screen
+            # and Bahtinov centre read them too. The cloud score is handed what
+            # was found, so a frame is searched once. A frame of one population
+            # has no obstruction and keeps `stars` exactly.
+            found = (await asyncio.to_thread(find_obstruction, sub, stars)
+                     if data_is_linear else None)
+            measured = stars if found is None else found.lit_stars
             # Live View (NOV-1): feed the armed accumulator this sub and, if a
             # running mean exists, swap the pixels the IMAGE pipeline renders from
             # the sub to the stacked mean. detect_stars / measure_stars /
@@ -5468,7 +5481,7 @@ class Hub:
             # `imaging.stars.grade_frame` for why this is a function and not
             # six inline blocks.
             grade = await asyncio.to_thread(
-                grade_frame, sub, full_well=info["full_well"], stars=stars)
+                grade_frame, sub, full_well=info["full_well"], stars=measured)
             hfr, count = grade.get("hfr"), grade.get("stars")
             info.update({
                 "histogram": hist_display,
@@ -5526,7 +5539,7 @@ class Hub:
                 blocked = await self._opaque_slot_in_beam(wheel_slot)
                 if blocked is None:
                     cloud = await asyncio.to_thread(
-                        cloud_score, sub, stars=stars)
+                        cloud_score, sub, stars=stars, obstruction=found)
                     info["cloud"] = cloud.to_dict()
             # NOV-12: additive Bahtinov focus verdict, only while the aid is armed
             # and only on linear subs (the Radon fit needs unstretched pixels).
@@ -5535,7 +5548,7 @@ class Hub:
             if self.bahtinov is not None and data_is_linear:
                 from .imaging import analyze_bahtinov
                 res = await asyncio.to_thread(
-                    lambda: analyze_bahtinov(sub, None, stars=stars,
+                    lambda: analyze_bahtinov(sub, None, stars=measured,
                                              tol_px=self.bahtinov["tol_px"],
                                              invert=self.bahtinov["invert"]))
                 info["bahtinov"] = res.to_dict()
@@ -5561,7 +5574,8 @@ class Hub:
             # screen costs no second scan.
             if data_is_linear:
                 from .imaging.defocus import measure_defocus
-                blob = await asyncio.to_thread(measure_defocus, sub, stars=stars)
+                blob = await asyncio.to_thread(
+                    measure_defocus, sub, stars=measured)
                 if blob is not None:
                     info["defocus_r80"] = round(blob.r80, 1)
                     info["defocus_snr"] = round(blob.snr, 1)
