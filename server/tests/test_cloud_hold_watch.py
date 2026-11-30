@@ -207,20 +207,15 @@ class _Watched:
                     to_the_horizon: bool = True, **start_kw) -> None:
         """Run ``plan`` to the horizon. ``start_kw`` goes to `start`, as
         ``tracking=`` for a run handed a target auto-resume re-centred."""
-        import asyncio
-        # A night is CPU-bound work on the fake clock: about 32 s of real time
-        # on an idle box for the longest of them, and the more the box is shared
-        # the longer it takes, so the real-time ceiling moves with the load
-        # (#1119). The reading blocks for 0.3 s, so it is taken before the
-        # run starts.
+        # The budget is what a night that HANGS runs into, not a healthy one
+        # (#1292): a healthy night is CPU-bound work on the fake clock and
+        # returns the moment it reaches its horizon, so a slow runner makes it
+        # slower and cannot fail it. The ceiling still moves with the load
+        # (#1119), for the hang it is there to catch. The reading blocks for
+        # 0.3 s, so it is taken before the run starts.
         budget_s = wall_budget_s(timeout)
         self.engine.start(plan, **start_kw)
-        loop = asyncio.get_running_loop()
-        end = loop.time() + budget_s
-        while loop.time() < end:
-            if self.run.frozen.is_set() or not self.engine.running:
-                break
-            await self.run._real_sleep(0.01)
+        await self.run.until_frozen_or_ended(budget_s)
         if to_the_horizon:
             assert self.run.frozen.is_set(), (
                 f"premise: the run must still be going at the horizon; it "
