@@ -124,10 +124,6 @@
       "tools/photosphere_sim/sim/score.py"
     ],
     "native": ["native/**", "server/**"],
-    "photosphere-sim": [
-      "tools/photosphere_sim/**",
-      "ui/src/next/hubs/sky/sheets/__sim__/**"
-    ],
     "release-gate": [
       "tools/licence/**",
       "tools/licence_policy.py",

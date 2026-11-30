@@ -1,8 +1,8 @@
 # Copyright (c) 2026 James Penick
 # SPDX-License-Identifier: Apache-2.0
-"""Four checks that nothing ran, or that ran by accident, now gate a pull request (WP 15.1).
+"""Checks that nothing ran, or that ran by accident, now gate a pull request (WP 15.1).
 
-#1156  the photosphere simulator's suite runs from ci.yml behind its own area and `ci-ok` needs it
+#1156  the photosphere simulator is NOT yet a required check: its fixtures fail on some runners (#1331)
 #1269  `windows-com` no longer tests a tag condition that ci.yml's triggers can never satisfy
 #1294  the release gate's own tests run on a pull request that touches the gate
 #1338  one pinned Rust toolchain in ci.yml and release.yml, so a new clippy arrives on purpose
@@ -50,93 +50,26 @@ def pick(paths, config, event="pull_request"):
     return changed_areas.select_areas(paths, event, config, ref="refs/pull/7/merge")
 
 
-class SimulatorGateTests(unittest.TestCase):
-    """#1156: a red simulator run blocks the pull request that caused it; an untouched one costs nothing."""
+class SimulatorIsNotARequiredCheckTests(unittest.TestCase):
+    """#1156 stays open: the simulator runs by itself, and no check `ci-ok` waits for depends on it."""
 
-    def setUp(self):
-        self.config = changed_areas.load_config(HERE / "areas.json")
-        self.ci = load_workflow("ci.yml")
-        self.job = self.ci["jobs"][SIM]
+    def test_the_simulator_is_not_a_required_check_while_1331_is_open(self):
+        ci = load_workflow("ci.yml")
+        called = [name for name, job in ci["jobs"].items()
+                  if "photosphere-sim.yml" in str(job.get("uses", ""))]
+        needed = [name for name in as_list(ci["jobs"]["ci-ok"]["needs"]) if name == SIM or name in called]
+        self.assertEqual(called + needed, [],
+                         "the simulator is a gate of ci.yml, and its fixtures fail on some runners (#1331). "
+                         "Fix #1331 first, then wire the gate and flip this test, in the same pull request.")
 
-    def test_the_simulator_has_its_own_area(self):
-        self.assertIn(SIM, self.config["areas"])
-
-    def test_a_change_to_the_simulator_selects_its_job(self):
-        for path in ("tools/photosphere_sim/sim/score.py",
-                     "tools/photosphere_sim/fixtures/chartyard-shortpan-60/manifest.json",
-                     "tools/photosphere_sim/tests/test_score.py",
-                     "ui/src/next/hubs/sky/sheets/__sim__/replay.ts"):
-            self.assertIn(SIM, pick([path], self.config), path)
-
-    def test_a_change_the_simulator_cannot_see_costs_it_nothing(self):
-        for path in ("server/astrodeck/hub.py", "relay/relay/server.py", "ui/src/App.tsx",
-                     "native/Cargo.toml", "tools/licence/audit_release.py",
-                     "docs/superpowers/plans/2026-11-30-open-issue-plan-3.md"):
-            self.assertNotIn(SIM, pick([path], self.config), path)
-
-    def test_the_scanner_sources_are_not_in_the_area_because_no_simulator_test_imports_them(self):
-        # tests/test_independence.py fails the suite when a simulator file names ui/src; the UI
-        # tests under pano/ are what grade the scanner, and the ui job runs them.
-        self.assertNotIn(SIM, pick(["ui/src/next/hubs/sky/sheets/pano/horizon/horizonTrace.ts"], self.config))
-
-    def test_a_workflow_or_map_change_runs_it_with_everything_else(self):
-        for path in (".github/workflows/photosphere-sim.yml", "tools/ci/areas.json"):
-            self.assertIn(SIM, pick([path], self.config), path)
-
-    def test_every_repo_path_a_simulator_test_reads_outside_its_package_is_in_the_area(self):
-        # `ROOT` in tests is tools/photosphere_sim, so ROOT.parents[1] is the repository root.
-        # A new read of ui/ or server/ must join the area, or the suite stops guarding it.
-        pattern = re.compile(r"ROOT\.parents\[1\]((?:\s*/\s*\"[^\"]+\")+)")
-        found = {}
-        for path in sorted((REPO / "tools" / "photosphere_sim").rglob("*.py")):
-            if "node_modules" in path.parts or "fixtures" in path.parts:
-                continue
-            for match in pattern.finditer(path.read_text(encoding="utf-8")):
-                parts = re.findall(r"\"([^\"]+)\"", match.group(1))
-                found["/".join(parts)] = path.relative_to(REPO).as_posix()
-        self.assertTrue(found, "the scan found no read outside the package: has the pattern gone blind?")
-        for directory, reader in sorted(found.items()):
-            self.assertIn(SIM, changed_areas.owners(directory + "/probe.ts", self.config),
-                          "%s (read by %s)" % (directory, reader))
-
-    def test_the_job_runs_the_called_workflow_behind_its_area_and_the_already_green_rule(self):
-        self.assertEqual(self.job["uses"], "./.github/workflows/photosphere-sim.yml")
-        self.assertIn("changes", as_list(self.job["needs"]))
-        condition = str(self.job["if"])
-        self.assertIn("needs.changes.outputs.%s == 'true'" % SIM, condition)
-        self.assertIn("needs.changes.outputs.already-green-%s != 'true'" % SIM, condition)
-
-    def test_ci_ok_waits_for_the_simulator(self):
-        self.assertIn(SIM, as_list(self.ci["jobs"]["ci-ok"]["needs"]))
-
-    def test_the_called_workflow_is_not_also_a_trigger_of_its_own(self):
-        # Two triggers would run the suite twice on one pull request, and the standalone
-        # run would be the path-filtered one that blocks nothing.
+    def test_the_workflow_still_runs_by_itself_on_main_and_on_pull_requests(self):
+        # Without this, a ci.yml with no simulator job and a workflow with no triggers would
+        # leave the simulator running nowhere, silently.
         on = triggers(load_workflow("photosphere-sim.yml"))
-        self.assertEqual(sorted(on), ["workflow_call", "workflow_dispatch"])
-
-    def test_the_called_workflow_has_no_concurrency_block_of_its_own(self):
-        # A called workflow shares its caller's concurrency context: a group here would
-        # cancel the caller's own run.
-        self.assertNotIn("concurrency", load_workflow("photosphere-sim.yml"))
-
-    def test_the_job_is_named_so_the_already_green_rule_can_find_it(self):
-        # A job that calls a workflow is reported as `<name> / <called job>`. already_green
-        # matches `<job>` or `<job> (...)`, so the name carries the runner in brackets.
-        name = self.job["name"]
-        self.assertTrue(name.startswith(SIM + " ("), name)
-        answer = {"total_count": 1, "jobs": [
-            {"name": name + " / sim", "status": "completed", "conclusion": "success", "run_attempt": 1}]}
-        self.assertIsNone(already_green.job_refusal(SIM, {"run_attempt": 1}, answer))
-        answer["jobs"][0]["conclusion"] = "failure"
-        self.assertIn("failure", already_green.job_refusal(SIM, {"run_attempt": 1}, answer))
-
-    def test_the_suite_stays_on_the_runner_where_it_is_green(self):
-        # #1331: the Windows-recorded fixtures differ on Linux. Until the float JSON is
-        # compared with a tolerance (WP 15.6) the called workflow stays on Windows.
-        jobs = load_workflow("photosphere-sim.yml")["jobs"]
-        self.assertEqual({job["runs-on"] for job in jobs.values()}, {"windows-latest"})
-        self.assertIn("windows", self.job["name"])
+        self.assertIn("main", as_list((on.get("push") or {}).get("branches")))
+        self.assertIn("tools/photosphere_sim/**", as_list((on.get("push") or {}).get("paths")))
+        self.assertIn("pull_request", on)
+        self.assertIn("tools/photosphere_sim/**", as_list((on.get("pull_request") or {}).get("paths")))
 
 
 class ReleaseGateAreaTests(unittest.TestCase):

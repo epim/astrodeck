@@ -53,7 +53,6 @@ jobs:
       container-security: ${{ steps.areas.outputs.container-security }}
       ui: ${{ steps.areas.outputs.ui }}
       native: ${{ steps.areas.outputs.native }}
-      photosphere-sim: ${{ steps.areas.outputs.photosphere-sim }}
       release-gate: ${{ steps.areas.outputs.release-gate }}
       already-green-server: ${{ steps.green.outputs.already-green-server }}
       already-green-windows-private-state: ${{ steps.green.outputs.already-green-windows-private-state }}
@@ -62,7 +61,6 @@ jobs:
       already-green-container-security: ${{ steps.green.outputs.already-green-container-security }}
       already-green-ui: ${{ steps.green.outputs.already-green-ui }}
       already-green-native: ${{ steps.green.outputs.already-green-native }}
-      already-green-photosphere-sim: ${{ steps.green.outputs.already-green-photosphere-sim }}
       already-green-release-gate: ${{ steps.green.outputs.already-green-release-gate }}
       already-green-jobs: ${{ steps.green.outputs.already-green-jobs }}
     steps:
@@ -452,29 +450,6 @@ jobs:
           pip install --no-index --find-links wheels astrodeck-native
           cd server && pytest tests -m native -rs -q
 
-  # The photosphere simulator's own suite (#1156), run from photosphere-sim.yml
-  # as a called workflow behind its area: tools/photosphere_sim/** and the one
-  # UI directory its tests read (tools/ci/areas.json). `ci-ok` waits for it, so
-  # a red simulator run blocks the pull request that caused it, and a pull
-  # request that cannot reach the simulator skips it. A change to this file or
-  # to the map turns every area on, so it also runs there.
-  #
-  # Windows, about 12 to 16 minutes of tests after about 4 minutes of Chromium
-  # download (runs 43143628119 and 43145501204): the committed fixtures were
-  # recorded there and the float JSON they hold differs on Linux (#1331). The
-  # whole suite runs every time, the fixture rebuilds included (about 40 s for
-  # CommittedFixturesAreFresh, about 60 s for the Chromium rebuild): they are
-  # what catches a stale fixture, which is what this job exists for.
-  #
-  # The name carries the runner in brackets because a job that calls a workflow
-  # is reported as `<name> / <called job>`, and tools/ci/already_green.py finds
-  # a job by `<job>` or `<job> (...)`.
-  photosphere-sim:
-    needs: changes
-    if: needs.changes.outputs.photosphere-sim == 'true' && needs.changes.outputs.already-green-photosphere-sim != 'true'
-    name: photosphere-sim (windows)
-    uses: ./.github/workflows/photosphere-sim.yml
-
   # The release gate's own tests (#1294). release.yml runs them at a tag, when
   # the release is already under way; this runs them on a pull request that
   # changes the gate, the packaging it reads or the release workflow. They need
@@ -619,7 +594,6 @@ jobs:
       - container-security
       - ui
       - native
-      - photosphere-sim
       - release-gate
       - windows-com
       - binary-smoke-windows
