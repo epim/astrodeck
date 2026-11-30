@@ -15,6 +15,8 @@
 import type { FocalLike, FocalSource, FocalState } from './types';
 
 export const LOCK_MIN_RATIOS = 5, LOCK_MAX_MAD_PCT = 3, PRIOR_SD_PCT = 20, MIN_GYRO_YAW_DEG = 6, CLOSED_SD_PCT = 0.139, LOCK_SD_FLOOR_PCT = 0.55;
+/** A refined lock is within this factor of the lock it replaces, either way: a larger move is a failed fit, not a refinement. */
+export const REFINE_MAX_FACTOR = 2;
 
 /** A normal distribution's sd is 1.4826 x its MAD. */
 const MAD_TO_SD = 1.4826;
@@ -77,6 +79,19 @@ export class FocalEstimator implements FocalLike {
     // real lock error (S18). The floor is the sd of that error measured over seeded 60-degree pans.
     this.sd = Math.max(MAD_TO_SD * mad / median / Math.sqrt(n) * 100, LOCK_SD_FLOOR_PCT);
     return 'locked-now';
+  }
+
+  /** WP 12.1: replace the lock by the tracker's re-measure of it. The lock above is f0 x median(r) with every r read from an LK step
+   * taken at the prior f0, and a step read at a wrong focal is not 1/f of the true one (align.ts, "Step scale"), so it carries the
+   * prior's pinhole offset. The tracker re-aligns the lock's own spans at the lock and steps the focal until the re-read yaw
+   * equals the gyro's; this takes the result. Only a locked focal is refined, to a finite value within REFINE_MAX_FACTOR of it,
+   * and the frozen sd stays (S18's floor is the spread of what is left once the prior is out of it). */
+  refineLock(fNorm: number): void {
+    if (this.phase !== 'locked') throw new RangeError(`refineLock in state ${this.phase}`);
+    if (!(Number.isFinite(fNorm) && fNorm > this.measure / REFINE_MAX_FACTOR && fNorm < this.measure * REFINE_MAX_FACTOR)) {
+      throw new RangeError(`refineLock(${fNorm}) is not within a factor of ${REFINE_MAX_FACTOR} of the lock`);
+    }
+    this.measure = this.best = fNorm;
   }
 
   /** The closure of 4.8. thetaImgDeg is the composed image yaw over the image-led steps (W_yaw >= 0.5) and thetaGyroDeg

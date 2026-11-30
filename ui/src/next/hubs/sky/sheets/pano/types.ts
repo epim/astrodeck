@@ -119,6 +119,7 @@ export interface FocalLike {
   readonly sdPct: number;       // relative sd, percent: the prior's 20; after the lock max(1.4826 x MAD / median / sqrt(n) x 100, 0.55); after closure 0.139
   readonly ratios: number;
   addRatio(imgYawDeg: number, gyroYawDeg: number): 'collecting' | 'locked-now' | 'locked';
+  refineLock(fNorm: number): void;   // locked only: the tracker's re-measure of the lock replaces it (WP 12.1)
   closeLoop(thetaImgDeg: number, thetaGyroDeg: number, trueDeg: number): { fNorm: number; gyroScale: number };
 }
 
@@ -300,7 +301,7 @@ export interface ScanResult {
   error: string | null;
 }
 export interface ScannerOptions {
-  focalPriorScale?: number;        // multiplies the prior fNorm (the replay sets 1.1 on still-pivot cases)
+  focalPriorScale?: number;        // multiplies the prior fNorm (the simulator's pan and still-pivot cases set 1.1)
   sensorOnly?: boolean;            // the control (7.7)
   encoder?: FrameEncoder;          // recording encoder; default jpegEncoder
 }

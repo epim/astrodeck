@@ -83,7 +83,7 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 const F_DEFAULT = 0.5 / Math.tan(21.5 * Math.PI / 180);
 const stubFocal = (fBest = F_DEFAULT): Mutable<FocalLike> => ({
   fMeasure: fBest, fBest, state: 'prior', sdPct: 20, ratios: 0,
-  addRatio: () => 'collecting', closeLoop: () => ({ fNorm: fBest, gyroScale: 0 }),
+  addRatio: () => 'collecting', refineLock: () => {}, closeLoop: () => ({ fNorm: fBest, gyroScale: 0 }),
 });
 const stubLatency = (sigmaMs = 40): Mutable<LatencyLike> => ({ tauMs: 50, sigmaMs, pairs: 0, applied: false, addPair: () => {} });
 

@@ -43,6 +43,7 @@ import { DEG, pixelLuminance } from '../photosphereGeometry';
 import { alignPair } from './align';
 import type { RgbStrip } from './align';
 import { CLOSURE_MIN_DEG, CLOSURE_RETRY_MAX_DEG, closureCandidates, distributeClosure, repeatsAlongYaw } from './loop';
+import { REFINE_MAX_FACTOR } from './focal';
 import { CHORD_MAX_MS, CHORD_MIN_MS } from './poseTrack';
 import { buildPyramid, prepareTemplate } from './pyramid';
 import {
@@ -138,6 +139,11 @@ const ALIGNED_W_YAW = 0.5;
  *  of unequal rates read before tau is applied carries the latency times dOmega into its ratio, 0.15 degrees at 5 deg/s with a
  *  30 ms prior error, and a stabiliser's offset, which saturates at its margin and does not follow dOmega, is not in it. */
 const STEADY_SPAN_DEG_S = 5, ONSET_SKIP_MS = 500, ONSET_RATE_DEG_S = 5;
+/** WP 12.1: the lock is refined over its own spans in at most this many passes, each of which re-aligns every edge the spans
+ *  cover, and only when at least this many spans have all their edges re-align at the trial focal. */
+const LOCK_REFINE_PASSES = 3, LOCK_REFINE_MIN_SPANS = 3;
+/** A steady span the focal ratio was read over: chain keyframes a to k, and the predictor's yaw over them. */
+interface LockSpan { a: number; k: number; gyroDeg: number }
 /** A heading rate below this is no motion: its sign is whatever, and the heading chord is not needed. */
 const STILL_RATE_DEG_S = 0.5;
 /** The gyro's magnitude takes the heading chord's sign only when the chord shows at least this fraction of it, so a
@@ -302,6 +308,8 @@ export class Tracker {
   /** The newest template (gradients, Jacobian, Hessian of a keyframe's L1 and L2) and what it was built for: only the live
    *  one is cached, an older keyframe's is rebuilt from its pyramid (a revisit). */
   private tplCache: { id: number; f: number; tpl: Template } | null = null;
+  /** The spans the focal estimator accepted a ratio from, which the lock is refined over (WP 12.1). */
+  private lockSpans: LockSpan[] = [];
   private mismatches = 0;
   /** The predictor's unwrapped heading over frames with a prediction, active or not, and the recent history for the chord. */
   private gHeading: number | null = null;
@@ -758,8 +766,7 @@ export class Tracker {
 
   /** alignPair (4.6) of the candidate against its reference keyframe at the focal LK runs at (the prior until the lock).
    *  The prediction is qinv(C_ref . G_b) . P_a = qinv(G_b) . G_a, the gyro's own rotation between the two instants. */
-  private alignAgainst(a: Keyframe, b: Keyframe, pyr: Pyramid): AlignResult {
-    const f = this.focal.fMeasure;
+  private alignAgainst(a: Keyframe, b: Keyframe, pyr: Pyramid, f = this.focal.fMeasure): AlignResult {
     const k = {
       l0: intrinsicsAt(0, this.frameW, this.frameH, f), l1: intrinsicsAt(1, this.frameW, this.frameH, f),
       l2: intrinsicsAt(2, this.frameW, this.frameH, f),
@@ -956,9 +963,61 @@ export class Tracker {
     for (const j of [3, 2]) {
       const a = k - j;
       if (a < 0 || !this.steadySpan(a, k)) continue;
-      return this.focal.addRatio(this.chainYawDeg(a, k), this.links[k].gUnwrapped - this.links[a].gUnwrapped) === 'locked-now';
+      const gyroDeg = this.links[k].gUnwrapped - this.links[a].gUnwrapped, held = this.focal.ratios;
+      const answer = this.focal.addRatio(this.chainYawDeg(a, k), gyroDeg);
+      if (this.focal.ratios > held) this.lockSpans.push({ a, k, gyroDeg });
+      if (answer !== 'locked-now') return false;
+      // Nothing reads the lock between the estimator's answer and the end of this refinement (see onLock).
+      this.refineLock();
+      return true;
     }
     return false;
+  }
+
+  /** WP 12.1: the lock is f0 x median(r) with every r read from an LK step at the prior, and a step read at a wrong focal carries
+   *  the prior's pinhole offset (align.ts, "Step scale"). So the prior leaks into the lock. Re-align the lock's own spans at the
+   *  lock, and step the focal until the re-read yaw equals the gyro's: first f x median, then secant steps on median - 1 (nearly
+   *  linear in f), the pattern of `refinedClosedFocal`. The pass whose median is nearest 1 wins, so a step that does not improve
+   *  is not taken. Nothing is changed when too few spans re-align whole, or no trial stays within REFINE_MAX_FACTOR of the lock. */
+  private refineLock(): void {
+    const spans = this.lockSpans, lock = this.focal.fMeasure;
+    let best: { f: number; g: number } | null = null, prev: { f: number; g: number } | null = null, f = lock;
+    for (let pass = 0; pass < LOCK_REFINE_PASSES; pass++) {
+      const ratio = this.lockRatioAt(spans, f);
+      if (ratio === null) break;
+      const here = { f, g: ratio - 1 };
+      if (best === null || Math.abs(here.g) < Math.abs(best.g)) best = here;
+      f = prev === null ? f * ratio : f - here.g * (f - prev.f) / (here.g - prev.g);
+      prev = here;
+      if (!(f > lock / REFINE_MAX_FACTOR && f < lock * REFINE_MAX_FACTOR)) break;
+    }
+    if (best !== null && best.f !== lock) this.focal.refineLock(best.f);
+  }
+
+  /** The median over `spans` of (image yaw / gyro yaw), the image yaw composed from every edge the span covers re-aligned at
+   *  focal `f` (as `chainYawDeg`, one `alignPair` per edge). A span with a refused edge is not a span at `f`; null when fewer than
+   *  LOCK_REFINE_MIN_SPANS spans remain. */
+  private lockRatioAt(spans: readonly LockSpan[], f: number): number | null {
+    const edges = new Map<number, Quat | null>();
+    const ratios: number[] = [];
+    for (const s of spans) {
+      let q: Quat | null = IDENTITY;
+      for (let i = s.a + 1; i <= s.k && q !== null; i++) {
+        if (!edges.has(i)) {
+          const res = this.alignAgainst(this.kfs[this.links[i].ref], this.kfs[i], this.kfs[i].pyr as Pyramid, f);
+          edges.set(i, res.ok ? res.qBA : null);
+        }
+        const e = edges.get(i) as Quat | null;
+        q = e === null ? null : qmul(e, q);
+      }
+      if (q === null) continue;
+      const base = this.kfs[s.a].pred, r = wrap180(headingDeg(qmul(base, qinv(q))) - headingDeg(base)) / s.gyroDeg;
+      if (Number.isFinite(r) && r > 0) ratios.push(r);
+    }
+    if (ratios.length < LOCK_REFINE_MIN_SPANS) return null;
+    ratios.sort((x, y) => x - y);
+    const n = ratios.length, m = n >> 1;
+    return n % 2 ? ratios[m] : (ratios[m - 1] + ratios[m]) / 2;
   }
 
   /** The focal has locked (4.8): re-solve every edge from its correspondences at f_lock, re-fuse the chain in order with the
