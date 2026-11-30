@@ -3414,11 +3414,37 @@ class ResumeArm:
         that found no focus with ``success`` False rather than raising, and
         only a sweep that found focus may stand in for the run's own (#402,
         ``_note_recovery_sweep``). The binning is passed, not defaulted, so
-        the record names the binning the frames were taken at."""
+        the record names the binning the frames were taken at.
+
+        GUARDED LIKE THE RUN'S OWN SWEEPS (#1307). The engine's per-point
+        probe (``_sweep_probe``: the mount tracking, then a trailing field)
+        and the hub's exposure guard ride along, as they do on every sweep
+        ``SequenceEngine._autofocus_sweep`` runs; the sweep was the one path
+        that took neither, so a mount that had stopped was measured as data.
+        Not routed through the engine's ``_autofocus`` instead: that answers
+        a bool (this needs the result, for ``_note_recovery_sweep``), names a
+        lane node and keeps the run's focus books with no run to keep them
+        for, and applies ``af_failure_action``, whose abort and skip would
+        end a ladder that must carry on after a sweep that found no focus.
+
+        A MOUNT THAT IS NOT TRACKING IS A SWEEP THAT DID NOT FIND FOCUS, not a
+        refusal. The ladder focuses before it slews and sets tracking (step 2
+        and 3), so a mount standing at park is not tracking here, and a
+        refusal would hold the whole resume on a sweep it can never take. The
+        probe refuses the sweep before its first frame, nothing moves, and the
+        ladder goes on with the focus not vouched for, so the run's own
+        initial autofocus measures it once the mount is tracking."""
+        from ..focus.autofocus import AutofocusResult, TrackingLost
         from ..focus.native import run_native_autofocus
-        return await run_native_autofocus(self.hub.require("camera"),
-                                          self.hub.require("focuser"),
-                                          binning=RECOVERY_AF_BINNING)
+        foc = self.hub.require("focuser")
+        try:
+            return await run_native_autofocus(
+                self.hub.require("camera"), foc, binning=RECOVERY_AF_BINNING,
+                expose_guard=self.hub.exposure_guard,
+                tracking_check=self.engine._sweep_probe)
+        except TrackingLost as e:
+            return AutofocusResult(False, int(await foc.get_position()), None,
+                                   [], str(e))
 
     async def _note_recovery_sweep(self, foc, result) -> None:
         """Keep the sweep ``_autofocus`` just made as ``_recovery_sweep``
