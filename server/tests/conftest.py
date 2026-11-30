@@ -12,12 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
+import faulthandler
+import functools
 import importlib.util
+import inspect
 import itertools
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path, PurePath
@@ -2489,6 +2494,209 @@ class _SlowTestCeiling:
             terminalreporter.write_line(f"{took:8.1f} s  {nodeid}  [{note}]")
 
 
+#: Seconds one phase of one test (setup, call or teardown) may run before the
+#: test is failed by name (#1310). The ceiling above is 60 s for a call phase on
+#: CI and the slowest test seen on a runner took 80.9 s (#1292); this is about
+#: twice that, so a slow runner cannot trip it, and a hang costs the run one
+#: test and three minutes, not a shard its whole job.
+#: ``ASTRODECK_TEST_BOUND_S`` overrides it, and 0 turns it off for a debugger.
+TEST_BOUND_S = 180.0
+
+#: Seconds past ``TEST_BOUND_S`` that ``_TestBound``'s watchdog thread lets the
+#: in-loop bound act before it takes the process down. The in-loop bound is
+#: what normally fires, and a test it cancels may then spend its cleanup in a
+#: wait of its own (a 30 s deadlock guard is the longest the suite uses), so
+#: this is twice that: the cleanup finishes and the test reports its own
+#: failure before the watchdog gives up on it.
+TEST_BOUND_GRACE_S = 60.0
+
+#: The exit status of a process the watchdog took down.
+TEST_BOUND_EXIT = 70
+
+
+def _test_bound_s(environ=os.environ) -> float:
+    """``TEST_BOUND_S``, unless ``ASTRODECK_TEST_BOUND_S`` names another."""
+    return float(environ.get("ASTRODECK_TEST_BOUND_S", TEST_BOUND_S))
+
+
+class HungTest(Exception):
+    """A test went past its bound: the message names it and says what every
+    pending task was awaiting."""
+
+
+def _awaiting(task: asyncio.Task, limit: int = 12) -> str:
+    """``task``'s chain of suspended coroutines, one line each, outermost
+    first, ending at the await that never returned. ``Task.print_stack`` shows
+    only the outermost frame of a suspended task, which is a test body that
+    awaits a helper and never the helper's own line; and faulthandler shows
+    nothing of a task, because an idle loop has no frame."""
+    lines: list[str] = []
+    coro = task.get_coro()
+    while coro is not None and len(lines) < limit:
+        frame = getattr(coro, "cr_frame", None) or getattr(coro, "gi_frame",
+                                                            None)
+        if frame is None:
+            break
+        lines.append(f'    File "{frame.f_code.co_filename}", line '
+                     f"{frame.f_lineno}, in {frame.f_code.co_name}")
+        coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom",
+                                                          None)
+    return f"  task {task.get_name()!r}:\n" + "\n".join(lines)
+
+
+def _pending_tasks(limit: int = 40) -> str:
+    """What every task on the running loop that has not finished is awaiting."""
+    tasks = sorted((t for t in asyncio.all_tasks() if not t.done()),
+                   key=lambda t: t.get_name())
+    return "\n".join(_awaiting(t) for t in tasks[:limit])
+
+
+class _TestBound:
+    """Fail a test that runs past ``bound_s``, by name, and go on (#1310).
+
+    A shard of the server suite hung until CI cancelled it, and a cancelled
+    shard names no test: the first fix to #1309 was written from the failures
+    of the two shards that finished. ``faulthandler_timeout`` does not help an
+    ``async`` test that waits on an Event nobody will set, because its loop is
+    idle and faulthandler prints no frame of a suspended task. Two bounds:
+
+    - An ``async`` test's body is wrapped so that, ``bound_s`` after it starts,
+      its task is cancelled and the test fails with ``HungTest``, whose text
+      lists what every pending task was awaiting. The worker, its loop and its
+      other tests are untouched.
+    - A watchdog thread covers what that cannot reach (a blocking call, a spin,
+      a fixture's setup or teardown): ``grace_s`` after the bound it prints
+      every thread's stack and takes the process down. Under xdist the
+      controller then reports the test the worker was running as failed and
+      starts another worker; with ``-n0`` the process is the whole run, so the
+      run ends there with the stacks above.
+
+    pytest-timeout would do both, but it is not installed and this adds no
+    dependency to a file CI's dev install reads."""
+
+    def __init__(self, bound_s: float, grace_s: float = TEST_BOUND_GRACE_S):
+        self.bound_s = bound_s
+        self.grace_s = grace_s
+        self._cond = threading.Condition()
+        self._running: tuple[str, float] | None = None
+        self._watchdog: threading.Thread | None = None
+        self._config = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.bound_s > 0
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_setup(self, item):
+        with self._watching(item, "setup"):
+            return (yield)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(self, item):
+        body = getattr(item, "obj", None)
+        bounded = self.enabled and inspect.iscoroutinefunction(body)
+        if bounded:
+            item.obj = self._bounded(item.nodeid, body)
+        try:
+            with self._watching(item, "call"):
+                return (yield)
+        finally:
+            if bounded:
+                item.obj = body
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_teardown(self, item):
+        with self._watching(item, "teardown"):
+            return (yield)
+
+    def _bounded(self, nodeid: str, body):
+        """``body`` as a coroutine function that fails with ``HungTest`` once
+        ``bound_s`` has passed."""
+        @functools.wraps(body)
+        async def run(*args, **kwargs):
+            task = asyncio.current_task()
+            expired: list[str] = []
+
+            def expire() -> None:
+                message = (
+                    f"{nodeid} was still running {self.bound_s:g} s after it "
+                    f"started (TEST_BOUND_S in tests/conftest.py). Awaiting, "
+                    f"per task:\n{_pending_tasks()}")
+                # Also to the test's captured stderr: a test whose cleanup
+                # raises something else after the cancel reports that, and
+                # this is then where its report says what hung.
+                sys.stderr.write(f"\nTEST BOUND: {message}\n")
+                expired.append(message)
+                task.cancel()
+
+            handle = asyncio.get_running_loop().call_later(self.bound_s,
+                                                           expire)
+            try:
+                return await body(*args, **kwargs)
+            except asyncio.CancelledError:
+                if not expired:
+                    raise
+                task.uncancel()
+                raise HungTest(expired[0]) from None
+            finally:
+                handle.cancel()
+        return run
+
+    @contextlib.contextmanager
+    def _watching(self, item, phase: str):
+        if not self.enabled:
+            yield
+            return
+        self._config = item.config
+        with self._cond:
+            self._running = (f"{item.nodeid} ({phase})",
+                             time.monotonic() + self.bound_s + self.grace_s)
+            self._cond.notify()
+        if self._watchdog is None:
+            self._watchdog = threading.Thread(
+                target=self._watch, name="astrodeck-test-bound", daemon=True)
+            self._watchdog.start()
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._running = None
+                self._cond.notify()
+
+    def _watch(self) -> None:
+        with self._cond:
+            while True:
+                if self._running is None:
+                    self._cond.wait()
+                    continue
+                running, deadline = self._running
+                left = deadline - time.monotonic()
+                if left > 0:
+                    self._cond.wait(left)
+                    continue
+                self._give_up(running)
+
+    def _give_up(self, running: str) -> None:
+        """Print every thread's stack where the run's log shows it, then exit.
+        pytest's capture is suspended first: it has fd 2 redirected to a file
+        that dies with the process. ``sys.stderr`` is then the stream the
+        process started with, which is the one that reaches the log: an xdist
+        worker on Windows has its own fd 2 pointed at the null device and keeps
+        the real one only there, so ``sys.__stderr__`` would print into it."""
+        capman = self._config.pluginmanager.get_plugin("capturemanager")
+        if capman is not None:
+            capman.suspend_global_capture(in_=False)
+        sys.stderr.write(
+            f"\nTEST BOUND: {running} has run for "
+            f"{self.bound_s + self.grace_s:g} s, past the {self.bound_s:g} s "
+            f"bound and the grace for the in-loop bound to act. This process "
+            f"exits with status {TEST_BOUND_EXIT}; stacks of every thread "
+            f"follow.\n")
+        sys.stderr.flush()
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        os._exit(TEST_BOUND_EXIT)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     # FIRST, before anything below reads a file's age: under a replay the
@@ -2554,3 +2762,5 @@ def pytest_configure(config):
         _SlowTestCeiling(SLOW_CEILING_S,
                          enforce=os.environ.get("CI") == "true"),
         "astrodeck-slow-ceiling")
+    config.pluginmanager.register(_TestBound(_test_bound_s()),
+                                  "astrodeck-test-bound")
