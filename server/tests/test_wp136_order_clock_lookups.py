@@ -24,8 +24,9 @@ MUTATIONS RUN (byte backup, restored, sha256 checked), what each printed:
   with "star hits differ from the scan for 'c'".
   M4 (``_await_probation``'s budget no longer less the time already spent,
   outside ``start_guiding`` and restored): the clock-runs-past-budget case
-  failed with "the budget was spent by the clock and the start still waited
-  1.01 s".
+  failed with "assert 1 == 0" (a wait of 1.0 s was made).
+  M5 (the margin not subtracted): the clock-stands-still case failed with
+  "the probation wait was given 2.0 s".
 """
 from __future__ import annotations
 
@@ -267,28 +268,40 @@ class _Mount:
 
 @pytest.mark.native
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step_s, spends_the_budget",
-                         [(0.0, False), (5.0, True)],
+@pytest.mark.parametrize("step_s, waits",
+                         [(0.0, 1), (5.0, 0)],
                          ids=["clock_stands_still", "clock_runs_past_budget"])
-async def test_a_start_with_an_unresolved_probation_returns_inside_its_bound(
-        tmp_path, monkeypatch, step_s, spends_the_budget):
+async def test_a_start_with_an_unresolved_probation_waits_out_exactly_its_budget(
+        tmp_path, monkeypatch, bus_lines, step_s, waits):
     """``start_guiding`` measures its probation budget in ``monotonic`` while
     the rest of the guider reads ``time()``; that is correct (an interval must
-    not follow a wall-clock step) and it is pinned here instead, under a clock
-    that controls both, so that no test has to wait it out in real seconds.
+    not follow a wall-clock step) and it is pinned here, under a clock that
+    controls both, without waiting in real time: the wait ``_await_probation``
+    makes is replaced by one that RECORDS the timeout it is handed and returns
+    as a timed-out wait does (nothing done, the tasks left pending).
 
     The probation never reaches a verdict (the camera starves after a few
-    frames). With the clock standing still the budget (bound less margin, here
-    1 s) is waited out in real time and the start returns inside the bound;
-    with the clock running 5 s per exposure the budget is already spent when
-    the wait begins, so the start returns at once. Both leave the check
-    running, claiming nothing."""
+    frames). Clock standing still: one wait, whose timeout is the bound less
+    the margin to the last bit. Clock running 5 s per exposure: the budget is
+    spent before the wait would begin, so no wait is made and the start says
+    the check continues. Both leave the check running, claiming nothing.
+    The bound (2 s) and margin (1 s) are patched small only so that the
+    running clock can pass the budget in three exposures without reaching
+    the probation's own wall limit; no real time is spent either way."""
     bound_s, margin_s = 2.0, 1.0
     monkeypatch.setattr(configmod, "CONFIG_DIR", tmp_path)
     monkeypatch.setattr(nativemod, "_GUIDE_START_BOUND_S", bound_s)
     monkeypatch.setattr(nativemod, "_START_MARGIN_S", margin_s)
     clock = _WallClock(50_000.0, monotonic=1_000.0)
     monkeypatch.setattr(nativemod, "time", clock)
+    timeouts: list[float] = []
+
+    async def recording_wait(fs, *, timeout=None, return_when=None):
+        timeouts.append(timeout)
+        await asyncio.sleep(0)
+        return set(), set(fs)
+
+    monkeypatch.setattr(asyncio, "wait", recording_wait)
     d = tmp_path / "guider"
     d.mkdir(parents=True, exist_ok=True)
     (d / "prof1.json").write_text(json.dumps(_IDENT_CAL), encoding="utf-8")
@@ -297,17 +310,15 @@ async def test_a_start_with_an_unresolved_probation_returns_inside_its_bound(
                              "image_scale_known": True, "exposure_s": 5.0},
                      profile_id="prof1")
     g.cam = _Cam(clock, [_star_frame()] * 3, step_s)
-    started = time.perf_counter()
     try:
         await asyncio.wait_for(g.start_guiding(), timeout=30.0)
-        took = time.perf_counter() - started
-        assert took < bound_s, (
-            f"the start took {took:.2f} s of real time against a bound of "
-            f"{bound_s} s")
-        if spends_the_budget:
-            assert took < margin_s / 2, (
-                f"the budget was spent by the clock and the start still "
-                f"waited {took:.2f} s")
+        assert len(timeouts) == waits, timeouts
+        if waits:
+            assert timeouts[0] == pytest.approx(bound_s - margin_s, abs=1e-9), (
+                f"the probation wait was given {timeouts[0]} s")
+        else:
+            assert any(m == nativemod.L_CONTINUES for _l, m, _s in bus_lines), (
+                "a spent budget did not say the check continues")
         assert g._probation is not None and g._probation.verdict is None
     finally:
         await g.stop_guiding()
@@ -346,7 +357,7 @@ def _queries() -> list[str]:
         seen[star.name.upper()] = None
         seen[star.name.title()[:4]] = None
     seen["beta cas"] = None
-    seen["β cas"] = None
+    seen["\u03b2 cas"] = None
     seen["cat's eye"] = None
     return list(seen)
 
