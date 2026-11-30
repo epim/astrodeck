@@ -8378,7 +8378,12 @@ class SequenceEngine:
             # the deferral wait's own path (a waiter the scheduler waits on,
             # the safety gate and the idle clock on every tick, a follower
             # free to fill it), in its own words, and tries a new pass.
-            bus.log("info", f"{mosaic}: {end.reason}", "sequence")
+            # Blamed on an obstruction it carries the horizon hint a single
+            # target's hold carries (#1093); under cloud or no light it
+            # carries none.
+            hint = (self._horizon_hint()
+                    if blame == self._PASS_BLAME[FrameClass.OBSTRUCTED] else "")
+            bus.log("info", f"{mosaic}: {end.reason}{hint}", "sequence")
             self._alert_held_streak(mosaic, end)
             run.defer_next_pass(time.time(), wait_s=CENTRING_HOLD_RETRY_S,
                                 why="centring")
@@ -8404,10 +8409,12 @@ class SequenceEngine:
             # "passes in a row", not "consecutive": group_rules.py reserves
             # that word for a PANEL's own strike count ("1 of 3
             # consecutive"), and this streak is the GROUP's.
+            cause = (f", every pass blamed {end.held_streak_cause}"
+                     if end.held_streak_cause else "")
             bus.log("warning",
                     f"{mosaic}: held for {end.held_streak} passes in a row "
-                    f"with no panel struck and no progress made; see the "
-                    f"sequence log for the reason each pass gave",
+                    f"with no panel struck and no progress made{cause}; see "
+                    f"the sequence log for the reason each pass gave",
                     "sequence")
 
     async def _wait_until(self, deadline_ts: float) -> None:
