@@ -54,6 +54,8 @@ export interface SessionReport {
   started_at: number;
   ended_at: number | null;
   end_reason: string | null;
+  end_cause: string | null;
+  window_end: string | null;
   frames_captured: number;
   frames_rejected: number;
   integration_s: number;

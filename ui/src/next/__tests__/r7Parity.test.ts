@@ -199,6 +199,10 @@ const LOGIC_MODULES: Record<string, string> = {
     "S5 #189, spec 2.6 - flowRunLive: whether a run is this flow's (by session id). The " +
     "#/next flowFrame sheet decides run mode (viewOnly) with the reader the classic host asks, " +
     "so the two doors cannot disagree on when a flow is running and its Target modal is frozen.",
+  "components/flows/poolSetAsideModel":
+    "#1336 - usePoolSetAside and the pool control's words: the rows, the retry and the lock of a POOL's " +
+    "set-aside candidates, from a dormant session or a running one. No markup: the classic inspector " +
+    "and the #/next stage editor draw the one model, so the two cannot word a retry differently.",
   // Mutant "drop the wizardModel entry", same copy (7/8):
   //   x every legacy value or type import comes from an allow-listed module:
   //   4 legacy import(s) outside the allow-lists:

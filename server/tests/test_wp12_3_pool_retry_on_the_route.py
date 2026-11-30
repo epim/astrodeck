@@ -133,7 +133,11 @@ async def test_a_dormant_pool_shows_one_row_and_its_retry_clears_it(
             if r.get("cleared")] == [first.id]
 
     again = _pool(await api.ok(fid))
-    assert "set_aside" not in again and "group_id" not in again
+    # The rows leave with the records. The block still names its group: since
+    # #1336 a pool block carries ``group_id`` with or without a record, so a
+    # live run's group can be joined to it.
+    assert "set_aside" not in again
+    assert again["group_id"] == block["group_id"]
 
 
 async def test_every_listed_candidate_is_one_the_retry_clears(

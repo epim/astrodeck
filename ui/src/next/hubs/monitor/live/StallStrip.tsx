@@ -20,7 +20,7 @@
 import type { JSX } from "react";
 import { useLiveness, useLogs, useSeq } from "../../../../store";
 import { stallLevel } from "../../../../lib/eta";
-import { diagnoseFailure, runFailureLog } from "../../../../lib/troubleshoot";
+import { diagnoseFailure, runFailureLog, withoutCause } from "../../../../lib/troubleshoot";
 import { fmtLogTime } from "../../../../lib/logFormat";
 import { fmtDuration } from "../../../lib/format";
 import { ActionButton, Card, Mono } from "../../../ui";
@@ -91,9 +91,10 @@ export function FailureCard({ runStartedAtS }: { runStartedAtS: number | null })
     state,
     framesDone: progress?.frames_done,
     framesTotal: progress?.frames_total,
+    endCause: seq.end_cause,
   });
   const byUser = !!diag.userInitiated;
-  const lines = byUser ? [] : runFailureLog(logs, runStartedAtS);
+  const lines = byUser ? [] : withoutCause(runFailureLog(logs, runStartedAtS), seq.end_cause);
 
   return (
     <Card tone={byUser ? "default" : "accent"} padding={12} data-testid="monitor-failure">
@@ -105,7 +106,8 @@ export function FailureCard({ runStartedAtS }: { runStartedAtS: number | null })
         }}>
           {byUser ? diag.title : state === "error" ? "Sequence failed" : "Sequence aborted"}
         </span>
-        <span style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--text-dim)" }}>
+        <span style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--text-dim)" }}
+          data-testid="end-cause">
           {diag.cause}{diag.fix ? ` ${diag.fix}` : ""}
         </span>
         {lines.length > 0 && (

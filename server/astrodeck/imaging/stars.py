@@ -39,7 +39,7 @@ Two size measurements live here and they are NOT interchangeable:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -331,6 +331,24 @@ OBSTRUCTION_EDGE_FRACTION = 0.5
 #: "dark" blocks are really many levels of cloud.
 OBSTRUCTION_SMOOTH_FRACTION = 0.25
 
+#: How far under the sky the dark region's level must sit, in PIXEL sigmas (the
+#: median of the blocks' own noise). A foreground that a single pixel's noise
+#: outweighs is no foreground: the significance test above reads block MEDIANS,
+#: which resolve a few tenths of a pixel sigma, so on its own it takes a 5 ADU
+#: gradient toward a bright star (0.20 sigma, in focus, real: NGC 604
+#: ``jump_R60``) and the empty sky round a defocused ring (0.25 to 0.74 on the
+#: real focus-sweep crops 4900, 7900, 9300, 9600) for a tree. One sigma is the
+#: principle, not a fit. Measured on the two sides of it (#1287): refused 0.74
+#: and under; kept, a real in-focus field behind a synthetic foreground 60 ADU
+#: under its sky 1.26 and up, and WP 8.5's synthetic trees 24 and up. No real
+#: tree frame is committed, so the kept side is composites.
+#: KNOWN LIMIT: a tree is not found where the sky sits within a pixel sigma
+#: of the dark floor. The most an opaque foreground can drop a real frame is
+#: (sky median - dark floor) / pixel sigma: 5.3 and up for the 60 s broadband
+#: fixtures, 0.2 to 1.8 for the 300 s Ha one (the floor is not in the header;
+#: 251 to 237 ADU on this rig), and about 0 for a 10 s SII sub.
+OBSTRUCTION_MIN_DROP_SIGMA = 1.0
+
 
 def _has_sharp_edge(levels: np.ndarray, dark: np.ndarray,
                     drop: float) -> bool:
@@ -366,6 +384,8 @@ def dark_blocks(regions: RegionStats) -> np.ndarray | None:
             or 1.0 - dark_fraction < OBSTRUCTION_MIN_LIT_FRACTION):
         return None
     drop = sky - float(np.median(levels[dark]))
+    if drop < OBSTRUCTION_MIN_DROP_SIGMA * float(np.median(regions.noise)):
+        return None
     if float(np.std(levels[dark])) > OBSTRUCTION_SMOOTH_FRACTION * drop:
         return None
     if not _has_sharp_edge(levels, dark, drop):
@@ -390,12 +410,18 @@ OBSTRUCTION_MIN_LIT_STARS = 3
 #: nine above a tenth. A tenth keeps the trees and refuses most of those.
 OBSTRUCTION_MAX_CORE_DENSITY_RATIO = 0.1
 
+
 @dataclass(frozen=True)
 class Obstruction:
     """The blocks of a frame that something in the foreground covers.
-    ``dark`` is True for those blocks; ``regions`` is the grid it is on."""
+    ``dark`` is True for those blocks; ``regions`` is the grid it is on.
+    ``lit_stars`` are the stars of the lit side as the block-by-block detector
+    found them (``detect_stars(data, obstruction=...)``, those the foreground
+    does not cover): the measurement an obstructed frame's readouts should
+    read, left here so that no caller detects again."""
     dark: np.ndarray
     regions: RegionStats
+    lit_stars: list[Star] = field(default_factory=list)
 
     def covers(self, star: Star) -> bool:
         """Is ``star`` behind the obstruction?"""
@@ -423,7 +449,16 @@ def find_obstruction(data: np.ndarray, stars: list[Star]) -> Obstruction | None:
     ``OBSTRUCTION_MAX_CORE_DENSITY_RATIO`` of its density. The core is the dark
     blocks with no lit neighbour: a star beside the edge sits in a block the
     edge crosses, which reads dark when most of it is, and a detector mistakes
-    the edge itself for stars."""
+    the edge itself for stars.
+
+    The ``stars`` handed in were measured against the whole frame's median and
+    MAD, which a halo corrupts as an obstruction does, and block geometry
+    cannot tell the two apart (#1287). A defocused ring's rim passes the
+    whole-frame detector as a dozen "stars" and the block-by-block one, which
+    judges each block against its own sky, as none (six of eight real
+    focus-sweep crops; a real in-focus field behind a foreground keeps 4 to 198).
+    So the lit side must still hold ``OBSTRUCTION_MIN_LIT_STARS`` when detected
+    block by block, and those are the ``lit_stars`` of the result."""
     regions = region_stats(data)
     dark = dark_blocks(regions)
     if dark is None:
@@ -444,7 +479,11 @@ def find_obstruction(data: np.ndarray, stars: list[Star]) -> Obstruction | None:
     if in_core / float(core.mean()) > (
             OBSTRUCTION_MAX_CORE_DENSITY_RATIO * lit_density):
         return None
-    return found
+    lit_stars = [star for star in detect_stars(data, obstruction=found)
+                 if not found.covers(star)]
+    if len(lit_stars) < OBSTRUCTION_MIN_LIT_STARS:
+        return None
+    return Obstruction(dark, regions, lit_stars)
 
 
 def _peaks(img: np.ndarray, k_sigma: float, bg: float, noise: float,

@@ -347,8 +347,10 @@ export interface FlowProgressBlock {
    *  block it draws by this id (`flowRunState.groupForBlock`) and never by
    *  name: two blocks may share one. Null when the plan holds no group for
    *  the block (every panel skipped, or no coordinates), so no run will ever
-   *  publish its group. A POOL block carries it only beside its `set_aside`
-   *  (#1245): the pool's group, which the dormant retry names. */
+   *  publish its group. A POOL block carries it too (#1336), whatever the
+   *  session's status: the pool's group, which a live run publishes while it
+   *  is on the pool (`flowRunState.poolGroupForBlock`) and the retry names.
+   *  Absent when the pool's candidates are in no plan group. */
   group_id?: string | null;
   /** Present only on a mosaic block, or a POOL block (#1245), of a DORMANT
    *  session that holds a standing set-aside record for tonight (#727, server
