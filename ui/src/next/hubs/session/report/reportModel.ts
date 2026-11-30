@@ -17,7 +17,7 @@
 // one - a shared helper across areas is a merge conflict waiting for two tasks.
 
 import { fmtDuration } from "../../../../lib/eta";
-import { endReasonMeta } from "../../../../lib/reportChart";
+import { endCauseLine, endReasonMeta } from "../../../../lib/reportChart";
 import { keptSummary, materializeDisabledReason } from "../../../../lib/bundleView";
 import { accessPhrase } from "../../../../lib/caps";
 import type { BundleGroupSummary, BundlePreview, FilterBreakdown } from "../../../../types";
@@ -139,8 +139,8 @@ export function hyphenateOrNull(s: string | null): string | null {
 // ------------------------------------------------------------- end reason
 
 /** The end-reason WORD, hyphenated. */
-export function endReasonWord(reason: string | null): string {
-  return hyphenate(endReasonMeta(reason).word);
+export function endReasonWord(reason: string | null, windowEnd?: string | null): string {
+  return hyphenate(endReasonMeta(reason, windowEnd).word);
 }
 
 /** "38 of 42 photos rated good ..." - the OUTCOME of a weight cutoff, not the
@@ -161,8 +161,13 @@ export function materializeReason(
 
 /** The pill tone for an end reason. `good | warn | bad` are already the design
  *  tones, so this is a widening, not a translation. */
-export function endReasonTone(reason: string | null): Tone {
-  return endReasonMeta(reason).tone;
+export function endReasonTone(reason: string | null, windowEnd?: string | null): Tone {
+  return endReasonMeta(reason, windowEnd).tone;
+}
+
+/** The sentence under the end-reason pill, or null where the pill says it. */
+export function endCauseText(reason: string | null, cause: string | null | undefined): string | null {
+  return hyphenateOrNull(endCauseLine(reason, cause));
 }
 
 // -------------------------------------------------------------- trend data

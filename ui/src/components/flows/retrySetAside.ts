@@ -42,6 +42,12 @@ export function retryWords(res: { queued?: string[]; cleared?: string[] } | null
 export interface RetrySetAside {
   /** A press is out, or its progress re-read is. */
   retrying: boolean;
+  /** The labels a LIVE press queued that the run has not taken up yet (#1336).
+   *  Local to the control that pressed: closing it forgets them, and a press
+   *  at a candidate already queued is harmless (the engine queues one once). */
+  queued: readonly string[];
+  /** Keep only the queued labels still in `listed`: the run took the others up. */
+  forget: (listed: readonly string[]) => void;
   /** What the last press did, in words: the labels queued or cleared, or the
    *  server's refusal. Null before the first press and while one is out. */
   note: string | null;
@@ -54,6 +60,7 @@ export function useRetrySetAside(): RetrySetAside {
   const refresh = useStore((s) => s.flowsRefreshProgress);
   const [retrying, setRetrying] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [queued, setQueued] = useState<readonly string[]>([]);
   // Set in the effect as well as cleared in its cleanup, so a development
   // StrictMode remount (effects run, clean up, run again) leaves it true.
   const alive = useRef(true);
@@ -71,7 +78,10 @@ export function useRetrySetAside(): RetrySetAside {
         const res = await (sessionId !== null
           ? flowsApi.retrySetAside(group, sessionId)
           : flowsApi.retrySetAside(group));
-        if (alive.current) setNote(retryWords(res));
+        if (alive.current) {
+          setNote(retryWords(res));
+          if (sessionId === null) setQueued(res?.queued ?? []);
+        }
       } catch (e) {
         if (alive.current) setNote(`The retry was refused: ${(e as Error)?.message ?? e}`);
       }
@@ -80,5 +90,12 @@ export function useRetrySetAside(): RetrySetAside {
     })();
   }, [retrying, refresh]);
 
-  return { retrying, note, press };
+  const forget = useCallback((listed: readonly string[]) => {
+    setQueued((was) => {
+      const kept = was.filter((q) => listed.includes(q));
+      return kept.length === was.length ? was : kept;
+    });
+  }, []);
+
+  return { retrying, note, queued, forget, press };
 }

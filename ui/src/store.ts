@@ -2127,18 +2127,20 @@ export const useStore = create<AppState>((set, get, storeApi) => ({
           // first fix (diagnoseFailure) instead of just a humanized sentence,
           // and deep-links "How to fix →" into the matching Help topic when one
           // exists — falling back to "View log" for a generic (topic-null) failure.
-          const diag = diagnoseFailure(seq.detail);
+          // With the engine's own words (`end_cause`, #1313) the toast states
+          // them and no longer sends the operator to the log for a message it holds.
+          const diag = diagnoseFailure(seq.detail, { state: "error", endCause: seq.end_cause });
           get().enqueueToast({
             level: "error",
             kind: "sequence",
             ttl: 0,
             title: diag.title,
-            detail: `${diag.cause} ${diag.fix}`,
+            detail: diag.fix ? `${diag.cause} ${diag.fix}` : diag.cause,
             action: diag.topic
               ? { label: "How to fix →", kind: "openHelp", topic: diag.topic }
               : { label: "View log", kind: "openLog" },
           });
-          announce(get(), diag.title, diag.fix);
+          announce(get(), diag.title, diag.fix || diag.cause);
         } else if (seq.state === "complete" && prevState !== "complete") {
           announce(
             get(),

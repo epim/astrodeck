@@ -18,7 +18,7 @@ import { Panel, EmptyState, Stat, Toggle, Disclosure, InfoDot, LockedChip } from
 import { Icon } from "../components/icons";
 import { TrendLine } from "../components/graphs";
 import { fmtDuration } from "../lib/eta";
-import { endReasonMeta } from "../lib/reportChart";
+import { endCauseLine, endReasonMeta } from "../lib/reportChart";
 import {
   masterChips,
   bundleDisabledReason,
@@ -352,8 +352,8 @@ function BundleAdvanced(p: {
 
 /** End-reason word+tone chip — Icon + WORD always (never color-only), same
  *  idiom as monitor.tsx's StateBadge. */
-function ReasonChip({ reason }: { reason: string | null }) {
-  const m = endReasonMeta(reason);
+function ReasonChip({ reason, windowEnd }: { reason: string | null; windowEnd?: string | null }) {
+  const m = endReasonMeta(reason, windowEnd);
   const cls = m.tone === "good" ? "text-good" : m.tone === "warn" ? "text-warn" : "text-bad";
   const glyph = m.tone === "good" ? "check" : m.tone === "bad" ? "x" : "alert";
   return (
@@ -577,7 +577,12 @@ export default function ReportView() {
           <Panel title={report.plan_name}>
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="flex flex-col gap-1.5">
-                <ReasonChip reason={report.end_reason} />
+                <ReasonChip reason={report.end_reason} windowEnd={report.window_end} />
+                {endCauseLine(report.end_reason, report.end_cause) && (
+                  <div className="text-xs text-ink/85" data-testid="report-end-cause">
+                    {endCauseLine(report.end_reason, report.end_cause)}
+                  </div>
+                )}
                 <div className="text-xs text-dim mono">
                   started {new Date(report.started_at * 1000).toLocaleString()}
                   {report.ended_at != null && (

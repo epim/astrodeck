@@ -3125,7 +3125,9 @@ class WcsStampBody(BaseModel):
     version bump — a half-applied state can never be broadcast. MUST be
     module-level (PEP 563 / FastAPI annotation resolution — see
     IgnoreTonightBody below)."""
-    solve_saved_lights: bool = False
+    #: None leaves the option alone: a knob save does not say anything about it
+    #: (#1311). A value equal to what the run uses now is not a choice either.
+    solve_saved_lights: bool | None = None
     wcs_stamp: WcsStampConfig = Field(default_factory=WcsStampConfig)
     #: Hand the master option back to the plate solver (#826): the stored
     #: choice is cleared and ``solve_saved_lights`` is not read.

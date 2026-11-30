@@ -375,6 +375,7 @@ export default function SequenceView() {
     state: sequence.state,
     framesDone: sequence.progress?.frames_done,
     framesTotal: sequence.progress?.frames_total,
+    endCause: sequence.end_cause,
   });
   const stoppedByUser = !!endDiag.userInitiated;
 
@@ -735,14 +736,14 @@ export default function SequenceView() {
                       ? diag.title
                       : sequence.state === "error" ? "Sequence failed" : "Sequence aborted"}
                   </p>
-                  <p className="text-xs text-ink/85 leading-snug mt-0.5">
+                  <p className="text-xs text-ink/85 leading-snug mt-0.5" data-testid="end-cause">
                     {diag.cause}{diag.fix ? ` ${diag.fix}` : ""}
                   </p>
                   {diag.topic && (
                     <button type="button" onClick={() => openHelp(diag.topic!)}
                       className="text-[11px] text-accent hover:underline mt-1">How to fix →</button>
                   )}
-                  {sequence.detail && !stoppedByUser && (
+                  {sequence.detail && !stoppedByUser && !sequence.end_cause && (
                     <p className="text-[10px] mono text-dim leading-snug mt-1 break-words">
                       {sequence.detail}
                     </p>

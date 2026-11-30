@@ -15,6 +15,7 @@ import math
 import time
 
 import pytest
+from _wall_clock import _WallClock
 
 import astrodeck.config as configmod
 from astrodeck.guide.native import GP_MIN_MEASURED_POINTS, NativeGuider
@@ -306,20 +307,6 @@ def test_real_wheel_roundtrip_engine_dump_file_restore_engine(
 # and restored byte-identical; the observed failure is quoted verbatim.
 
 
-class _WallClock:
-    """``guide.native``'s ``time`` module with a settable ``time()``;
-    ``monotonic`` and the rest delegate to the real module."""
-
-    def __init__(self, wall: float = 50_000.0) -> None:
-        self.wall = wall
-
-    def time(self) -> float:
-        return self.wall
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 class _StarCam:
     """A guide camera that serves ``serve`` star frames, advancing the virtual
     clock one 5 s exposure per frame, and then STARVES: the next exposure
@@ -386,7 +373,7 @@ def _reuse_rig(tmp_path, monkeypatch):
     reusable, on the virtual clock. Returns ``(guider, clock)``."""
     import astrodeck.guide.native as nativemod
     monkeypatch.setattr(configmod, "CONFIG_DIR", tmp_path)
-    clock = _WallClock()
+    clock = _WallClock(real_monotonic=True)
     monkeypatch.setattr(nativemod, "time", clock)
     # #1079: a real start waits for the calibration's probation (#848), up to
     # the engine's start bound less this margin, in REAL seconds (150 s of the
@@ -570,7 +557,7 @@ async def test_a_star_lost_frame_does_not_feed_the_model(tmp_path, monkeypatch):
     """
     import asyncio
     import astrodeck.guide.native as nativemod
-    clock = _WallClock()
+    clock = _WallClock(real_monotonic=True)
     monkeypatch.setattr(nativemod, "time", clock)
     lost = {"action": "lock_lost", "reason": "star_lost"}
     # (Action, whether the engine accepted a measurement on that frame)
@@ -712,7 +699,7 @@ async def _drive(monkeypatch, frames, dt: float, frame_ts: float | None = None):
     """Run the real ``_guide_loop`` over ``frames`` on a fresh live PPEC
     engine and the virtual clock. Returns ``(engine, cam)``."""
     import astrodeck.guide.native as nativemod
-    clock = _WallClock()
+    clock = _WallClock(real_monotonic=True)
     monkeypatch.setattr(nativemod, "time", clock)
     g = NativeGuider(None, _Mount(),
                      config={"ra_algorithm": "ppec", "image_scale_arcsec": 2.0,
