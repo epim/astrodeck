@@ -817,7 +817,7 @@ export function NowEmpty({ compact = false }: { compact?: boolean }): JSX.Elemen
             {last && (
               <Mono size={10} tone="dim">
                 Last night: {last.plan_name} - {fmtIntegration(last.integration_s)} captured,{" "}
-                {endReasonMeta(last.end_reason).word.toLowerCase()}.
+                {endReasonMeta(last.end_reason, last.window_end).word.toLowerCase()}.
               </Mono>
             )}
             {state.kind === "ready" && !last && (

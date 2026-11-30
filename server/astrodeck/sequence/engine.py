@@ -1616,6 +1616,48 @@ _WINDOW_END_WORDS = {
     "none": "stopped",
 }
 
+#: THE WORDS FOR WHAT ENDED A RUN (#1313, #1302), stored beside ``end_reason``
+#: as ``end_cause`` on the run state and the report. Fixed words with no figure
+#: and no site value in them: a viewer reads them. The endings that carry an
+#: exception's text take it through `_exception_cause`: the text the run's log
+#: line and state detail already serve to every reader.
+#:
+#: Every `abort()` caller is an operator's request (a STOP, a disconnect, a
+#: forced connect, a forced profile apply or activate), so the default says
+#: that and no more; a caller that knows better passes ``cause``.
+_CAUSE_OPERATOR = "stopped on an operator's request"
+_CAUSE_SHUTDOWN = "the server was shut down while the run was in progress"
+_CAUSE_SET_ASIDE = "targets were set aside with frames remaining"
+#: The longest cause kept, after whitespace is collapsed. A runaway exception
+#: text must not bloat a report file or a state frame.
+_END_CAUSE_MAX = 400
+
+
+def _clip_cause(text: str) -> str:
+    """``text`` on one line, at most `_END_CAUSE_MAX` characters."""
+    one = " ".join(str(text).split())
+    return one if len(one) <= _END_CAUSE_MAX else one[:_END_CAUSE_MAX - 3] + "..."
+
+
+def _exception_cause(exc: BaseException) -> str:
+    """The words an exception ends a run with: its message, the text the
+    ending's log line and state detail carry, on one line and clipped. An
+    exception with no message says its class name, so the cause is never
+    empty; one that is not the engine's own (`DeviceError` messages are
+    written as words) leads with its class name, since a library's bare message
+    ("'x'") does not say what it is."""
+    name = type(exc).__name__
+    message = _clip_cause(str(exc))
+    if not message:
+        return name
+    return message if isinstance(exc, DeviceError) else _clip_cause(f"{name}: {message}")
+
+
+def _state_cause(words: str | None) -> dict[str, str]:
+    """``end_cause`` for a terminal `_set_state`, and nothing when there is no
+    cause: a complete run publishes the keys it always did."""
+    return {"end_cause": words} if words else {}
+
 
 class TargetTimeUp(StopTarget):
     """The target's own maximum time is spent (``Target.max_time_min``, #1094,
@@ -2496,6 +2538,9 @@ class SequenceEngine:
         # that is being killed. Read by the second-caller guard and by the ETA
         # suppression — see abort() and _set_state().
         self._aborting = False
+        #: The words an `abort()` ends the run with (`_CAUSE_OPERATOR` unless
+        #: its caller named one), read by the arms that finalize "aborted".
+        self._abort_cause = _CAUSE_OPERATOR
         # AlertDispatcher for the external dead-man's-switch + progress heartbeat
         # (§1.8/§1.9-F). Injected by the app wiring (set hub.dispatcher); the
         # engine looks it up lazily via self.hub so there's no import cycle. When
@@ -3270,7 +3315,11 @@ class SequenceEngine:
         # the ETA of a short run.
         return 0 < (ttf_h * 3600.0) <= remaining_window_s
 
-    async def abort(self) -> None:
+    async def abort(self, *, cause: str | None = None) -> None:
+        # ``cause`` is what the run's ending says ended it (`end_cause`,
+        # #1313). Every caller today is an operator's request and passes none,
+        # which says exactly that (`_CAUSE_OPERATOR`).
+        #
         # SAY IT BEFORE DOING IT. Everything below -- cancelling the run, its
         # `_safe_stop` (abort the exposure, stop the guider, panel/cover off),
         # the report finalize, then draining every in-flight thumbnail render --
@@ -3307,6 +3356,7 @@ class SequenceEngine:
         if self._aborting:
             return
         self._aborting = True
+        self._abort_cause = _clip_cause(cause) if cause else _CAUSE_OPERATOR
         try:
             # The intermediate state is guarded on a LIVE task, like `pause()`'s
             # "nothing to pause": announcing a teardown that isn't running
@@ -3359,9 +3409,12 @@ class SequenceEngine:
                 # A task cancelled before its first turn never enters _run's
                 # cancellation handler. Finalization is idempotent and must
                 # still disarm the operator-stopped session in that case.
-                self._finalize_report("aborted")
+                words, window = self._ending_cause("aborted")
+                self._finalize_report("aborted", end_cause=words,
+                                      window_end=window)
                 self._set_state(state="aborted", detail="sequence aborted",
-                                end_reason="aborted", schedule=None, session=None)
+                                end_reason="aborted", schedule=None, session=None,
+                                **_state_cause(words))
                 # #668 FOLLOW-UP (backlog wave 13 integration): this is the
                 # SEVENTH terminal path -- a run cancelled before its own
                 # task ever took a turn, so `_run`'s try body (and its own
@@ -3610,6 +3663,7 @@ class SequenceEngine:
         state = kw.get("state")
         if state and state not in _TERMINAL_STATES:
             self.state.pop("end_reason", None)
+            self.state.pop("end_cause", None)
         elif state in _TERMINAL_STATES:
             kw.setdefault("end_reason", state)
             # THE WORDS SETTLE WITH THE RUN (#1231). No stage is running once
@@ -4151,12 +4205,15 @@ class SequenceEngine:
                         already_ending=not spell_ran_out)
 
             if skip_detail is not None:
+                words, window = self._ending_cause("cooling_skip",
+                                                   words=skip_detail)
                 self._set_state(state="complete", detail=skip_detail,
                                 end_reason="cooling_skip", schedule=None,
-                                session=None)
+                                session=None, **_state_cause(words))
                 bus.log("warning", f"sequence '{plan.name}' skipped — cooling "
                                    "required but not reached", "sequence")
-                self._finalize_report("cooling_skip")
+                self._finalize_report("cooling_skip", end_cause=words,
+                                      window_end=window)
                 await self._wind_down(
                     plan.park_when_done, plan.warm_cooler_when_done,
                     close_dome=bool(self._cfg
@@ -4180,11 +4237,14 @@ class SequenceEngine:
                 # the session machine and auto-resume read it. The words come
                 # from the boundary that closed the LAST window.
                 said = self._window_end_phrase()
+                words, window = self._ending_cause("dawn_cutoff")
                 self._set_state(state="complete", detail=f"{said} (windows closed)",
-                                end_reason="dawn_cutoff", schedule=None, session=None)
+                                end_reason="dawn_cutoff", schedule=None, session=None,
+                                **_state_cause(words))
                 bus.log("info", f"sequence '{plan.name}' {said}: "
                                 f"{self._shortfall_phrase(owed)}", "sequence")
-                self._finalize_report("dawn_cutoff")
+                self._finalize_report("dawn_cutoff", end_cause=words,
+                                      window_end=window)
             elif owed:
                 # The run did everything it was told to do and the plan is STILL
                 # short: a target set aside by its altitude floor, a start that
@@ -4192,12 +4252,15 @@ class SequenceEngine:
                 # Reporting that as "complete" is the same lie as the dawn case
                 # in a smaller font — the session is dormant either way, and the
                 # two would disagree.
+                words, window = self._ending_cause("incomplete")
                 self._set_state(state="complete",
                                 detail="targets set aside — frames remaining",
-                                end_reason="incomplete", schedule=None, session=None)
+                                end_reason="incomplete", schedule=None, session=None,
+                                **_state_cause(words))
                 bus.log("info", f"sequence '{plan.name}' ended with targets set "
                                 f"aside: {self._shortfall_phrase(owed)}", "sequence")
-                self._finalize_report("incomplete")
+                self._finalize_report("incomplete", end_cause=words,
+                                      window_end=window)
             else:
                 self._set_state(state="complete", detail="all targets complete",
                                 schedule=None, session=None)
@@ -4229,8 +4292,9 @@ class SequenceEngine:
             # so the inner park/warm finishes before we re-raise (§1.9-G "completes
             # before cancellation takes effect").
             bus.log("error", f"sequence stopped (unsafe): {e}", "sequence")
+            words, window = self._ending_cause("unsafe", exc=e)
             self._set_state(state="aborted", detail=str(e), end_reason="unsafe",
-                            schedule=None, session=None)
+                            schedule=None, session=None, **_state_cause(words))
             # Before the finalize, which disarms the session's auto-resume on
             # it: a ResumeArm restart would aim its ladder, and the next
             # setup's goto, from the position this stop says nobody knows.
@@ -4240,7 +4304,7 @@ class SequenceEngine:
             # so no ResumeArm tick can see the engine idle with it unmarked.
             if self._ended_position_unknown:
                 self._mark_rig_position_unknown()
-            self._finalize_report("unsafe")
+            self._finalize_report("unsafe", end_cause=words, window_end=window)
             # THE MOUNT'S POSITION IS UNKNOWN (#851, ruling R9): nothing may
             # be aimed from it. No park (on the AM5 a park goes to the MODEL's
             # home, which is the thing in doubt) and no roof close (onto a
@@ -4287,10 +4351,12 @@ class SequenceEngine:
             bus.log("error", f"sequence '{plan.name}' stopped early — {e}"
                              + (" (clouds?)" if getattr(e, "cloudlike", True)
                                 else ""), "sequence")
+            words, window = self._ending_cause("quality", exc=e)
             self._set_state(state="complete",
                             detail="stopped early: consecutive quality rejects",
-                            end_reason="quality", schedule=None, session=None)
-            self._finalize_report("quality")
+                            end_reason="quality", schedule=None, session=None,
+                            **_state_cause(words))
+            self._finalize_report("quality", end_cause=words, window_end=window)
             await self._wind_down(
                 plan.park_when_done, plan.warm_cooler_when_done,
                 close_dome=bool(self._cfg and self._cfg.safety.close_dome_when_done))
@@ -4314,7 +4380,8 @@ class SequenceEngine:
                     "sequence aborted" if self._aborting
                     else "sequence cancelled by a server shutdown", "sequence")
             await self._safe_stop()
-            self._finalize_report(reason)
+            words, window = self._ending_cause(reason)
+            self._finalize_report(reason, end_cause=words, window_end=window)
             # #668 FOLLOW-UP (backlog wave 13 integration): THIS ARM NEVER
             # CALLS `_wind_down`, so its own end-of-wind-down `await
             # self.reporter.flush()` never runs for it -- `_finalize_report`'s
@@ -4334,9 +4401,11 @@ class SequenceEngine:
             raise
         except Exception as e:
             bus.log("error", f"sequence failed: {e}", "sequence")
-            self._set_state(state="error", detail=str(e), schedule=None, session=None)
+            words, window = self._ending_cause("error", exc=e)
+            self._set_state(state="error", detail=str(e), schedule=None, session=None,
+                            **_state_cause(words))
             await self._safe_stop()
-            self._finalize_report("error")
+            self._finalize_report("error", end_cause=words, window_end=window)
             # #668 FOLLOW-UP (backlog wave 13 integration): same reasoning as
             # the `CancelledError` arm just above -- this is the OTHER
             # terminal path `_finalize_report`'s docstring names as never
@@ -4382,9 +4451,44 @@ class SequenceEngine:
             return
         self._session.auto_resume = stored.auto_resume
 
-    def _finalize_report(self, reason: str) -> None:
+    def _ending_cause(self, reason: str, exc: BaseException | None = None,
+                      words: str | None = None) -> tuple[str | None, str | None]:
+        """What ended the run, as ``(end_cause, window_end)`` for the one
+        ending ``reason`` names (#1313, #1302): the words the terminal state
+        publishes and the report stores, and, for a ``dawn_cutoff`` only, the
+        boundary that closed the last window. Built once per ending and handed
+        to BOTH, so the state and the report cannot disagree. ``exc`` is the
+        exception that ended the run, ``words`` the words a skip already had.
+
+        ``complete`` has nothing to say. Never reads `SlewRefused.site_detail`:
+        the message is words (#233) and is all this takes from an exception."""
+        if reason == "complete":
+            return None, None
+        if reason == "aborted":
+            return self._abort_cause, None
+        if reason == "shutdown":
+            return _CAUSE_SHUTDOWN, None
+        if reason == "cooling_skip":
+            return (words or "").removeprefix("skipped: ") or None, None
+        if reason == "dawn_cutoff":
+            kind = self._window_kind()
+            return _WINDOW_END_WORDS[kind], kind
+        if reason == "incomplete":
+            return _CAUSE_SET_ASIDE, None
+        if reason == "quality":
+            return _clip_cause(str(exc)) or None, None
+        if exc is not None:
+            return _exception_cause(exc), None
+        return None, None
+
+    def _finalize_report(self, reason: str, *, end_cause: str | None = None,
+                         window_end: str | None = None) -> None:
         """Finalize the session report (guard None) and publish a ``report``
         event on EVERY terminal path (§1.9-G).
+
+        ``end_cause`` and ``window_end`` (`_ending_cause`) are stored with
+        ``reason``; both optional, so a caller with nothing to say (a test
+        stand-in, an ending that has no cause) finalizes as it always did.
 
         Idempotent per run (P3-18): if ``_wind_down`` raises AFTER a successful
         finalize on the complete/dawn path, the outer ``except Exception`` would
@@ -4423,7 +4527,8 @@ class SequenceEngine:
         rid = None
         if self.reporter is not None:
             try:
-                self.reporter.finalize(reason)
+                self.reporter.finalize(reason, end_cause=end_cause,
+                                       window_end=window_end)
             except Exception as e:
                 bus.log("warning", f"report finalize failed: {e}", "sequence")
             rid = self.reporter.id
@@ -9130,8 +9235,12 @@ class SequenceEngine:
         several targets' windows closed for different reasons the run's end
         is the last of them, as the night ended when it closed. With no
         window recorded the targets set or never rose (#1239)."""
-        cause = self._window_end[1] if self._window_end else "set"
-        return _WINDOW_END_WORDS[cause]
+        return _WINDOW_END_WORDS[self._window_kind()]
+
+    def _window_kind(self) -> str:
+        """The boundary that closed the last window, a key of
+        `_WINDOW_END_WORDS`: ``set`` with no window recorded (#1239)."""
+        return self._window_end[1] if self._window_end else "set"
 
     def _enforce_stop_boundary(self, target: Target) -> None:
         """Raise :class:`WindowClosed`, a :class:`StopTarget`, when the

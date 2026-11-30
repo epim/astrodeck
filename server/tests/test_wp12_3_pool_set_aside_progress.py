@@ -195,7 +195,7 @@ def test_for_now_follows_the_engines_flag():
 
 def _nothing_listed(answer) -> bool:
     block = _pool_block(answer)
-    return "set_aside" not in block and "group_id" not in block
+    return "set_aside" not in block
 
 
 def test_with_no_clock_nothing_is_listed():
@@ -262,19 +262,42 @@ def test_a_pool_the_compile_ungrouped_lists_nothing():
         session.note_set_aside(t.id, REASON, night=TONIGHT, kind="floor")
     assert _nothing_listed(_answer(compiled, plan, session)), (
         "a plan group is what the retry takes")
+    assert "group_id" not in _pool_block(_answer(compiled, plan, session)), (
+        "a pool in no plan group names none")
 
 
 def test_a_pool_with_nothing_set_aside_is_the_answer_before():
-    """The pool block's key set is exactly what it was before the change, with
-    a standing record on the MOSAIC beside it."""
+    """The pool block's key set is what it was before #1245 plus the one key
+    #1336 added, ``group_id``: no ``set_aside``, nothing else moves, with a
+    standing record on the MOSAIC beside it."""
     compiled, plan, session = _world()
     panel = next(t for t in plan.targets if t.panel_row is not None)
     session.note_set_aside(panel.id, REASON, night=TONIGHT, kind="rejects")
     answer = _answer(compiled, plan, session)
     assert set(_pool_block(answer)) == {
-        "node_id", "name", "kind", "banked", "owed", "total", "panels"}
+        "node_id", "name", "kind", "banked", "owed", "total", "panels",
+        "group_id"}
     assert [e["target_id"] for e in _mosaic_block(answer)["set_aside"]] == [
         panel.id]
+
+
+@pytest.mark.parametrize("status", ["dormant", "active", "complete"])
+@pytest.mark.parametrize("clock", [NOW, None])
+def test_a_pool_block_names_its_group_whatever_the_session_or_clock(status,
+                                                                   clock):
+    """#1336: a RUNNING session's pool block has no ``set_aside`` and still
+    names the group a live ``state.group.id`` is, so the control can find its
+    pool by id. RED under mutant "group_id published only for a dormant
+    session with a record" (the pre-#1336 rule), observed:
+
+        KeyError: 'group_id'
+    """
+    compiled, plan, session = _world(status=status)
+    answer = flow_progress(compiled, plan, session, flow_id=FLOW, now=clock)
+    block = _pool_block(answer)
+    member = _pool_members(plan)[0]
+    assert block["group_id"] == member.mosaic_group
+    assert "set_aside" not in block
 
 
 def test_the_entry_carries_words_and_flags_only():

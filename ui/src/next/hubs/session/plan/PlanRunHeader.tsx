@@ -118,6 +118,7 @@ export function PlanRunHeader({ plan, recoverable, onStart, startLockedReason }:
     state: seq.state,
     framesDone: seq.progress?.frames_done,
     framesTotal: seq.progress?.frames_total,
+    endCause: seq.end_cause,
   });
   const failed = seq.state === "error" || seq.state === "aborted";
   const stoppedByUser = !!diag.userInitiated;
@@ -212,7 +213,7 @@ export function PlanRunHeader({ plan, recoverable, onStart, startLockedReason }:
               {stoppedByUser ? diag.title
                 : seq.state === "error" ? "Sequence failed" : "Sequence aborted"}
             </Mono>
-            <p className="nx-plan-note" data-tone="ink">
+            <p className="nx-plan-note" data-tone="ink" data-testid="end-cause">
               {diag.cause}{diag.fix ? ` ${diag.fix}` : ""}
             </p>
             {diag.topic && (
@@ -220,7 +221,7 @@ export function PlanRunHeader({ plan, recoverable, onStart, startLockedReason }:
                 onPress={() => nav.go(`/settings/help?topic=${encodeURIComponent(diag.topic!)}`)}
                 data-testid="plan-run-help">HOW TO FIX</ActionButton>
             )}
-            {seq.detail && !stoppedByUser && (
+            {seq.detail && !stoppedByUser && !seq.end_cause && (
               <Mono size={10} tone="dim">{seq.detail}</Mono>
             )}
           </div>

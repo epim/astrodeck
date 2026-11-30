@@ -175,6 +175,23 @@ export function groupForBlock(sequence: SequenceState | null | undefined,
   return group.id === groupId ? group : null;
 }
 
+/** The published group of the POOL block whose `group_id` is `groupId`, or
+ *  null (#1336): `groupForBlock`'s counterpart for the one kind it refuses.
+ *
+ *  Same rules: live run only, by id and never by name, null for an empty id.
+ *  It answers only a group of kind "pool", so a mosaic's state is never a
+ *  pool's, as a pool's is never a mosaic's. The engine publishes `state.group`
+ *  only while the scheduler is on one of the group's members, so a pool that
+ *  is not the active group has none here. */
+export function poolGroupForBlock(sequence: SequenceState | null | undefined,
+                                  groupId: string | null | undefined): SequenceGroupState | null {
+  if (typeof groupId !== "string" || groupId === "") return null;
+  if (!runIsLive(sequence)) return null;
+  const group = sequence?.group;
+  if (!group || typeof group !== "object" || group.kind !== "pool") return null;
+  return group.id === groupId ? group : null;
+}
+
 /** The live run states in which the group's panel is the current one and no
  *  exposure of it is being made: `runIsLive`'s three states besides
  *  "running". */

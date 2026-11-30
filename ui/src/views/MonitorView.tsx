@@ -86,7 +86,7 @@ import {
 } from "../lib/eta";
 import SessionStack from "../components/preview/SessionStack";
 import { ClassicSkyDomePanel } from "../components/cloudmap/ClassicSkyDomePanel";
-import { diagnoseFailure, runFailureLog } from "../lib/troubleshoot";
+import { diagnoseFailure, runFailureLog, withoutCause } from "../lib/troubleshoot";
 import type { MonitorSnapshot, PreviewInfo } from "../types";
 
 // ---------------------------------------------------------------- thumb dimmer
@@ -475,6 +475,7 @@ export default function MonitorView() {
     state,
     framesDone: progress?.frames_done,
     framesTotal: progress?.frames_total,
+    endCause: seq.end_cause,
   });
   const stoppedByUser = state === "aborted" && !!endDiag.userInitiated;
 
@@ -971,7 +972,8 @@ export default function MonitorView() {
                   const diag = endDiag;
                   const lines = stoppedByUser
                     ? []
-                    : runFailureLog(logs, runStartedAtRef.current);
+                    : withoutCause(runFailureLog(logs, runStartedAtRef.current),
+                                   seq.end_cause);
                   return (
                   <div className={`flex items-start gap-2 border px-3 py-2 ${
                     stoppedByUser ? "border-line bg-line2/20" : "border-bad/50 bg-bad/5"}`}>
@@ -983,7 +985,7 @@ export default function MonitorView() {
                           ? diag.title
                           : state === "error" ? "Sequence failed" : "Sequence aborted"}
                       </p>
-                      <p className="text-xs text-ink/85 mt-0.5">
+                      <p className="text-xs text-ink/85 mt-0.5" data-testid="end-cause">
                         {diag.cause}{diag.fix ? ` ${diag.fix}` : ""}
                       </p>
                       {diag.topic && (

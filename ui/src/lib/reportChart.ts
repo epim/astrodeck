@@ -101,6 +101,43 @@ export function pickSeries(
 
 export interface EndReasonMeta { word: string; tone: "good" | "warn" | "bad"; }
 
+/** What closed the last window of a `dawn_cutoff` run (#1302): the keys are the
+ *  server's `_WINDOW_END_WORDS` (held to it by test_w13_1_window_end_mirror.py).
+ *  `end_reason` is `dawn_cutoff` for every one of them. */
+export const WINDOW_END_WORDS: Record<string, string> = {
+  dawn: "DAWN CUTOFF",
+  time: "STOP TIME",
+  max_run: "RUN-LENGTH CAP",
+  set: "TARGETS SET",
+  none: "WINDOW CLOSED",
+};
+
+/** The `dawn_cutoff` label for the boundary the report names. A report with
+ *  no `window_end` (written before the field) keeps the label it always had;
+ *  a word this build does not know reads as the plain WINDOW CLOSED. */
+function windowEndWord(windowEnd: string | null | undefined): string {
+  if (windowEnd == null) return WINDOW_END_WORDS.dawn;
+  return Object.prototype.hasOwnProperty.call(WINDOW_END_WORDS, windowEnd)
+    ? WINDOW_END_WORDS[windowEnd] : WINDOW_END_WORDS.none;
+}
+
+/** The endings whose label does not already say what ended them: an unsafe
+ *  stop, an error, a quality stop, a cooling skip and an unfinished night.
+ *  DAWN CUTOFF and its kin name the boundary, and ABORTED and SERVER SHUTDOWN
+ *  are the cause. */
+const CAUSE_LINE_REASONS = new Set(["unsafe", "error", "quality", "cooling_skip", "incomplete"]);
+
+/** The sentence under a report's end-reason label: the engine's words for what
+ *  ended the run (#1313), or null where the label says it already or the
+ *  report carries none (written before the field). */
+export function endCauseLine(
+  reason: string | null, cause: string | null | undefined,
+): string | null {
+  const words = (cause ?? "").trim();
+  if (!words || !reason || !CAUSE_LINE_REASONS.has(reason)) return null;
+  return words.charAt(0).toUpperCase() + words.slice(1) + (/[.!?]$/.test(words) ? "" : ".");
+}
+
 /** Maps the engine's real end reasons (complete, dawn_cutoff, incomplete,
  *  aborted, error, quality, cooling_skip, unsafe, shutdown) to a labelled
  *  tone. Unknown/null reasons fall back to an honest "IN PROGRESS" /
@@ -111,10 +148,12 @@ export interface EndReasonMeta { word: string; tone: "good" | "warn" | "bad"; }
  *  word differing by one glanced-over prefix is the wrong word — and the
  *  fallback below would render exactly that one by uppercasing, which would
  *  make the case dead code behind a test that could not fail. */
-export function endReasonMeta(reason: string | null): EndReasonMeta {
+export function endReasonMeta(
+  reason: string | null, windowEnd?: string | null,
+): EndReasonMeta {
   switch (reason) {
     case "complete":     return { word: "COMPLETE", tone: "good" };
-    case "dawn_cutoff":  return { word: "DAWN CUTOFF", tone: "good" };
+    case "dawn_cutoff":  return { word: windowEndWord(windowEnd), tone: "good" };
     // Warn, not good: a dawn cutoff is the sky running out and needs no
     // attention, while this one means the run set targets aside and the
     // operator may want to know why.
