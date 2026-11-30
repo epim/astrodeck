@@ -2215,11 +2215,17 @@ def brief(graph: FlowGraph | None, *, hop_cost_s: float | None = None,
     # night ignores. Before S2 this sentence promised more than engine memory
     # kept. test_set_aside_promises.py maps it to the tests that prove each
     # half.
+    #
+    # THE LAST CLAUSE FOLLOWS RESUME (#1196): an Off flow starts nothing by
+    # itself, so the sentence says CONTINUE, read off ``facts.resumes`` as the
+    # dawn note reads it.
     if facts.advance_floor_deg is not None:
+        by_hand = ("" if facts.resumes
+                   else " only when CONTINUE is pressed by hand")
         seg.append(f"If the active target sinks to the "
                    f"{facts.advance_floor_deg:g}° floor, it is set aside for "
                    f"tonight - a restart tonight does not retry it, the next "
-                   f"night does - and the next best takes over.")
+                   f"night does{by_hand} - and the next best takes over.")
 
     if cw is not None:
         # NO PERCENTAGE (#707). The CLOUD WATCH node's threshold dial never

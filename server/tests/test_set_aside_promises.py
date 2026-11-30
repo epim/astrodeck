@@ -268,6 +268,11 @@ STEP_LINES = ("tests/test_set_aside_copy.py::"
               "test_the_step_lines_say_tonight_and_the_nights_bear_them_out")
 FLOOR_LINE = ("tests/test_set_aside_copy.py::"
               "test_the_altitude_floor_line_says_what_the_code_does")
+#: The floor sentence's `{by_hand}` (#1196): with Automatic resume Off it says
+#: the next night does only when CONTINUE is pressed by hand.
+FLOOR_NEEDS_CONTINUE = ("tests/test_w12_4_next_night_promise.py::"
+                        "test_the_tonight_floor_sentence_says_what_the_next_"
+                        "night_needs")
 #: The POOL's dial reaching ``Schedule.on_floor == "advance"``, which is
 #: the setting the floor test drives.
 POOL_DIAL = ("tests/test_altitude_floor.py::TestTheCampaignFlowNowCarriesIt::"
@@ -303,8 +308,9 @@ PROMISES: tuple[Promise, ...] = (
     # The Tonight brief, for a POOL whose dial says Advance.
     Promise(TONIGHT,
             "it is set aside for tonight - a restart tonight does not retry "
-            "it, the next night does - and the next best takes over.",
-            1, FLOOR_BOTH_NIGHTS, FLOOR_BOTH_NIGHTS, (FLOOR_LINE, POOL_DIAL)),
+            "it, the next night does{by_hand} - and the next best takes over.",
+            1, FLOOR_BOTH_NIGHTS, FLOOR_BOTH_NIGHTS,
+            (FLOOR_LINE, POOL_DIAL, FLOOR_NEEDS_CONTINUE)),
     # The POOL node's comment on its `floor` port.
     Promise(NODES,
             "a restart tonight does not retry it and the next night does",
@@ -489,7 +495,10 @@ def test_the_tonight_brief_says_its_row_when_the_dial_says_advance():
                          for n in pools), (
         f"premise: the campaign's POOL holds the stored Advance value: "
         f"{[n.params.get('onFloor') for n in pools]}")
-    assert _prose(rows[0].says) in _prose(brief(graph)), (
+    # The campaign resumes, so the row's `{by_hand}` is empty here; the Off
+    # reading is test_w12_4_next_night_promise.py's.
+    assert _prose(rows[0].says.replace("{by_hand}", "")) in _prose(
+            brief(graph)), (
         "the Tonight brief does not say its row's sentence for a POOL whose "
         "dial says Advance")
     for n in pools:
