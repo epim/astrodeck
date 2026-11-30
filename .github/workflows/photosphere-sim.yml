@@ -42,7 +42,11 @@ jobs:
     # trajectory.jsonl) differed in the last digits, because the two
     # platforms' maths libraries round sin and cos differently. Until those
     # files are compared with a tolerance the suite is graded where it was
-    # recorded.
+    # recorded. Even there it is not stable (#1331): runs 43145501204 (main)
+    # and 46473836416 (a pull request) failed the same 12 byte-comparison
+    # tests on this runner image, and run 43143628119 passed them all, so the
+    # verdict follows the runner and not the tree. That is why this workflow
+    # is not part of `ci-ok` until #1331 is fixed.
     runs-on: windows-latest
     # The suite took 646 s here (607 tests, on a machine shared with three
     # other agents); a cold runner adds the Chromium download. 30 leaves room.
