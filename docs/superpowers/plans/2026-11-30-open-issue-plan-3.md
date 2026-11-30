@@ -55,7 +55,7 @@ Merge order: 13.6, 13.5, 13.7, 13.2, 13.4, 13.1, 13.3 (13.3 last: it shares `eng
 | WP | Issue | Covers | Size |
 |---|---|---|---|
 | 16.1 | #1058, #1117 | The false-open Measured bins left after WP 11.3 (chart yard 18, treeline 2) | L, design-first |
-| 16.2 | follow-up WP 12.1 names (its part C) | The lock adopts the edges it re-measured at its own focal instead of re-solving the stored ones; measured first, built only if the raw overlay improves | M, design-first |
+| 16.2 | #1344, then #1201 | The ring closure recovers the focal from a lock 5 % off (re-measure the chain's edges at the closure's candidate focal and adopt them; rig sweep of the prior 0.90 to 1.10). When it holds, the prior-free lock WP 12.1 built and held (branch `wave12/wp-12-1-part-a-held`, c0ee1a6c) lands with it, with the scorer's before-closure figure and the lock's error recorded. The raw overlay gate's threshold stays the owner's (#1341) | L, design-first |
 
 ## Not scheduled, and why
 
@@ -81,3 +81,14 @@ Other:
 ## Release
 
 0.3.51 after wave 12 is the owner's call (plan 2). No release is cut in this plan without the owner's word, and nothing is deployed to the rig.
+
+## Changes since this plan was written
+
+Recorded 2026-11-30, after wave 13 closed.
+
+- Wave 13 is closed: seven pull requests merged (#1347, #1348, #1351, #1356, #1360, #1365, #1366), ten issues closed. Usage is in `program/usage-wave13.md` on the dev machine.
+- WP 15.4 (#1292, the simulated-night harness cost) was brought forward into wave 14's window, because that harness failed two unrelated pull requests on 2026-11-30.
+- WP 15.7 (#1296, the shard weights) runs after 15.3 and 15.4 merge: both change what the server tests cost, so weights recorded before them would be stale.
+- WP 16.2 was re-scoped by WP 12.1's outcome: the ring closure (#1344) comes first, then the held prior-free lock (#1201).
+- WP 14.6's design changed its premise: the visiting order was not what failed on 2026-10-19. A 56-step grid cannot give two measured points a side on a field that measures 84 steps out, so the package caps the outer point inward instead of re-ordering the sweep.
+- WP 14.4's design found the guide focal length already on the profile's optics: only the guide camera's pixel size is new, and the derived scale serves PHD2 only.

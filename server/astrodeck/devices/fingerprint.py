@@ -23,6 +23,7 @@ reason to skip a check that must never be skipped.
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import threading
 import time
@@ -401,6 +402,17 @@ def record_nowait(*, focuser_position: int | None, filter_slot: int | None,
         _submit(staged)
 
 
+def _thread_clause() -> str:
+    """Which thread ran the write that is being reported (#1297): the 2026-11-10
+    log held eight multi-second warnings and could not say whether the loop had
+    waited for them. A thread running an event loop is the loop's thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return "off the event loop"
+    return "on the event loop"
+
+
 def _write(path: Path, fields: dict) -> None:
     """Put one staged write on disk, timed. Swallows its own errors."""
     with _io_lock:
@@ -436,7 +448,7 @@ def _write(path: Path, fields: dict) -> None:
                 if elapsed >= FINGERPRINT_SLOW_WRITE_S:
                     _set_slow_write_notice(
                         f"device fingerprint write {outcome} "
-                        f"{elapsed:.1f}s ({path.name})"
+                        f"{elapsed:.1f}s ({path.name}), {_thread_clause()}"
                     )
         except Exception:  # noqa: BLE001 — telemetry must never break a run
             pass

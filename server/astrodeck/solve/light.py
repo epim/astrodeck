@@ -468,6 +468,18 @@ def no_light_just_now(hub: Any,
     return NO_LIGHT_WORDS if _clock() - last[0] < max_age_s else None
 
 
+def clear_no_light(hub: Any) -> None:
+    """Forget ``hub``'s no-light verdict: one of its solves just succeeded, so
+    the sky it judged dark has light (#1307). Without this the verdict was
+    replaced only by a later FAILED solve's, and a sweep could be skipped for
+    up to ``NO_LIGHT_FRESH_S`` under a sky that had just solved. Another hub's
+    verdict, and a verdict that is not no light, are left alone."""
+    global _LAST_VERDICT
+    last = _LAST_VERDICT
+    if last is not None and last[1] == NO_LIGHT and last[2]() is hub:
+        _LAST_VERDICT = None
+
+
 @dataclass(frozen=True)
 class LightVerdict:
     """What ``classify`` found, with the numbers behind it.

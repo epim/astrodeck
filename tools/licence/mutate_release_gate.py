@@ -20,7 +20,7 @@ MUTANTS = [
     ("frozen-private-metadata-bypass", GATE, 'if re.fullmatch(r"(?:astrodeck|astrodeck[_-]native)-[^/]+\\.dist-info/direct_url\\.json", name):', 'if False:', "AdditionalBoundaryTests.test_frozen_app_and_native_direct_url_block_even_with_verified_record"),
     ("native-installer-url-auto-approved", GATE, 'accepted = path in extensions or path in sbom_paths', 'accepted = path.endswith("/direct_url.json") or path in extensions or path in sbom_paths', "NativeFixture.test_frozen_native_direct_url_is_rejected_even_with_wheel_hash"),
     ("ignore-runtime-code-names", PROOF, 'code.co_code.hex(), code.co_name, code.co_qualname,', 'code.co_code.hex(),', "AdditionalBoundaryTests.test_code_name_and_qualname_are_runtime_visible_proof"),
-    ("pyz-duplicate-member-bypass", PROOF, ' or name in seen:', ':', "AdditionalBoundaryTests.test_pyz_duplicate_member_is_rejected_before_dict_conversion"),
+    ("pyz-duplicate-member-bypass", PROOF, '    if name in seen:\n        return "PYZ member name is a duplicate', '    if False:\n        return "PYZ member name is a duplicate', "AdditionalBoundaryTests.test_pyz_duplicate_member_is_rejected_before_dict_conversion"),
     ("pyz-hidden-gap-bypass", PROOF, 'if start != cursor or end <= start:', 'if end <= start:', "AdditionalBoundaryTests.test_pyz_unexplained_payload_bytes_are_rejected"),
     ("native-machine-header-bypass", GATE, 'if not native_machine_matches(binary, platform_id):', 'if False:', "NativeFixture.test_pe_machine_cannot_be_arm_with_x64_tag"),
     ("replace-root-notices-and-reseal", GATE, 'if provenance.normalized_source(notice["THIRD-PARTY-NOTICES.md"]).strip() != provenance.normalized_source((root / "THIRD-PARTY-NOTICES.md").read_bytes()).strip():', 'if False:', "NativeFixture.test_root_notices_cannot_be_replaced_and_resealed"),
@@ -49,52 +49,71 @@ MUTANTS = [
     ("ignore-python-exception-table", PROOF, 'getattr(code, "co_exceptiontable", b"").hex()', '""', "ArchiveAndPolicyTests.test_exception_handlers_are_part_of_python_proof"),
 ]
 
-def run_test(name, cache):
-    return subprocess.run([sys.executable, "-B", "-X", "pycache_prefix=" + str(cache), "-m", "unittest", name, "-q"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+KILLED, SURVIVED, BROKEN = "KILLED", "SURVIVED", "BROKEN"
 
-def main():
-    original = {name: (ROOT / name).read_bytes() for name in {m[1] for m in MUTANTS}}
-    results = []
-    scratch = ROOT / ".probe/release"
+def run_test(root, name, cache):
+    return subprocess.run([sys.executable, "-B", "-X", "pycache_prefix=" + str(cache), "-m", "unittest", name, "-q"], cwd=root, capture_output=True, text=True, encoding="utf-8")
+
+def mutated_text(text, name, before, after):
+    """The source with one row's mutation applied, or ValueError saying why the row cannot apply."""
+    # Git may restore CRLF on Windows. Match the source's newline
+    # style without changing unrelated bytes or restoration data.
+    newline = "\r\n" if "\r\n" in text else "\n"
+    before = before.replace("\n", newline)
+    after = after.replace("\n", newline)
+    found = text.count(before)
+    if found != 1:
+        raise ValueError(f"{name}: anchor {'is missing' if not found else 'is ambiguous (' + str(found) + ' matches)'}")
+    return text.replace(before, after, 1)
+
+def run_row(root, original, cache, prefix, row):
+    name, filename, before, after, test = row
+    result = {"name": name, "test": prefix + test}
+    try:
+        mutated = mutated_text(original[filename].decode("utf-8"), name, before, after)
+    except ValueError as error:
+        return dict(result, status=BROKEN, killed_by_assertion=False, returncode=None, reason=str(error))
+    path = root / filename
+    try:
+        path.write_bytes(mutated.encode("utf-8"))
+        run = run_test(root, prefix + test, cache)
+    finally:
+        path.write_bytes(original[filename])
+    killed = run.returncode != 0 and "FAIL: " + test.split(".")[-1] in run.stderr and "FAILED (failures=" in run.stderr
+    return dict(result, status=KILLED if killed else SURVIVED, killed_by_assertion=killed, returncode=run.returncode)
+
+def run_mutants(root, mutants, prefix, baseline, report_path):
+    """Run every row and always reach the end: a row that cannot apply is BROKEN, one nothing fails on is SURVIVED."""
+    original = {name: (root / name).read_bytes() for name in {m[1] for m in mutants}}
+    scratch = root / ".probe/release"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="gate-mutation-cache-", dir=scratch) as directory:
-        cache=Path(directory)
-        baseline=run_test("tools.licence.test_release_gate",cache)
-        if baseline.returncode:
+        cache = Path(directory)
+        if run_test(root, baseline, cache).returncode:
             raise RuntimeError("unmodified gate tests are not green")
         try:
-            for name, filename, before, after, test in MUTANTS:
-                path=ROOT/filename
-                text=original[filename].decode("utf-8")
-                # Git may restore CRLF on Windows. Match the source's newline
-                # style without changing unrelated bytes or restoration data.
-                newline="\r\n" if "\r\n" in text else "\n"
-                before=before.replace("\n",newline)
-                after=after.replace("\n",newline)
-                if text.count(before)!=1:
-                    raise RuntimeError("ambiguous mutation anchor: "+name)
-                try:
-                    path.write_bytes(text.replace(before,after,1).encode("utf-8"))
-                    result=run_test(PREFIX+test,cache)
-                    failed_test="FAIL: "+test.split(".")[-1]
-                    killed=result.returncode!=0 and failed_test in result.stderr and "FAILED (failures=" in result.stderr
-                    results.append({"name":name,"test":PREFIX+test,"killed_by_assertion":killed,"returncode":result.returncode})
-                    if not killed:
-                        raise RuntimeError("mutant survived or did not fail by its target assertion: "+name)
-                finally:
-                    path.write_bytes(original[filename])
+            results = [run_row(root, original, cache, prefix, row) for row in mutants]
         finally:
             for name, raw in original.items():
-                (ROOT/name).write_bytes(raw)
-        restored=all((ROOT/name).read_bytes()==raw for name,raw in original.items())
-        green=run_test("tools.licence.test_release_gate",cache)
+                (root / name).write_bytes(raw)
+        restored = all((root / name).read_bytes() == raw for name, raw in original.items())
+        green = run_test(root, baseline, cache)
         if not restored or green.returncode:
             raise RuntimeError("exact restoration or restored green suite failed")
-    report={"schema_version":1,"mutants":results,"baseline_green":True,"restored_green":True,"exact_bytes_restored":True,
-            "source_sha256":{n:hashlib.sha256(b).hexdigest() for n,b in original.items()}}
-    (ROOT/'tools/licence/release-gate-mutations.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
-    print(f"Release gate mutants: {len(results)} killed by named assertions; exact bytes restored; restored suite green")
-    return 0
+    report = {"schema_version": 1, "mutants": results, "baseline_green": True, "restored_green": True, "exact_bytes_restored": True,
+              "all_killed": all(r["status"] == KILLED for r in results),
+              "source_sha256": {n: hashlib.sha256(b).hexdigest() for n, b in original.items()}}
+    report_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    return report
 
-if __name__=='__main__':
+def main():
+    report = run_mutants(ROOT, MUTANTS, PREFIX, "tools.licence.test_release_gate", ROOT / 'tools/licence/release-gate-mutations.json')
+    for row in report["mutants"]:
+        if row["status"] != KILLED:
+            print(f"{row['status']}: {row['name']}" + (f" ({row['reason']})" if "reason" in row else f" (test {row['test']} did not fail by its own assertion)"))
+    counts = {s: sum(r["status"] == s for r in report["mutants"]) for s in (KILLED, SURVIVED, BROKEN)}
+    print(f"Release gate mutants: {len(report['mutants'])} rows, {counts[KILLED]} KILLED, {counts[SURVIVED]} SURVIVED, {counts[BROKEN]} BROKEN; exact bytes restored; restored suite green")
+    return 0 if report["all_killed"] else 1
+
+if __name__ == '__main__':
     raise SystemExit(main())

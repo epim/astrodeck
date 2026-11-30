@@ -264,7 +264,14 @@ await test("n2 and n3 running: n2 reads BUSY on both canvases, n4 reads nothing,
   open([SESSION]);
   mount();
   frame(0);
+  // The TARGET block is named at setup start, before any stage of its lane
+  // (#1321): one frame in which n2 runs and n3 has no word yet.
   frame(1);
+  for (const c of ["classic", "next"] as const) {
+    eq(word(c, "n2"), "busy", `the ${c} dot of n2 at setup start`);
+    eq(word(c, "n3"), "none", `the ${c} dot of n3 before its block's setup is over`);
+  }
+  frame(2);
   for (const c of ["classic", "next"] as const) {
     eq(word(c, "n2"), "busy", `the ${c} dot of n2`);
     eq(word(c, "n3"), "busy", `the ${c} dot of n3`);
@@ -284,9 +291,9 @@ await test("n2 and n3 running: n2 reads BUSY on both canvases, n4 reads nothing,
 await test("n3 done while n2 still runs: the pill of n3 changes from BUSY to DONE, n4 draws nothing yet", () => {
   open([SESSION]);
   mount();
-  for (let i = 0; i <= 1; i++) frame(i);
+  for (let i = 0; i <= 2; i++) frame(i);
   eq(word("classic", "n3"), "busy", "premise: n3 was busy");
-  frame(2);
+  frame(3);
   for (const c of ["classic", "next"] as const) {
     eq(word(c, "n3"), c === "classic" ? "ok" : "done",
       `the ${c} dot of n3 once its frames are in`);
@@ -301,12 +308,12 @@ await test("n3 done while n2 still runs: the pill of n3 changes from BUSY to DON
 await test("n4 running, then everything the engine runs done; the AUTOFOCUS and the REPORT draw nothing", () => {
   open([SESSION]);
   mount();
-  for (let i = 0; i <= 3; i++) frame(i);
+  for (let i = 0; i <= 4; i++) frame(i);
   for (const c of ["classic", "next"] as const) {
     eq(word(c, "n4"), "busy", `the ${c} dot of n4 while its frames are shot`);
   }
   eq(pill("n4"), "BUSY", "the #/next pill of n4");
-  frame(4);
+  frame(5);
   for (const c of ["classic", "next"] as const) {
     eq(WORDS(c, ["n2", "n3", "n4"]).replace(/ok|done/g, "D"), "n2:D n3:D n4:D",
       `the ${c} stages the engine runs, all done`);
@@ -314,7 +321,7 @@ await test("n4 running, then everything the engine runs done; the AUTOFOCUS and 
       `the ${c} AUTOFOCUS and REPORT, which the engine does not run as stages`);
   }
   eq(JSON.stringify(useStore.getState().flows.statuses),
-    JSON.stringify({ n3: "ok", n2: "ok", n4: "ok" }), "the store's statuses, in the canvases' words");
+    JSON.stringify({ n2: "ok", n3: "ok", n4: "ok" }), "the store's statuses, in the canvases' words");
 });
 
 // ======================================================= 5. the run ends
@@ -369,12 +376,15 @@ await test("the phone stage list shows the engine's words through the same strea
   eq(rows(), "TARGET=none, AUTOFOCUS=none, CAPTURE LOOP=none, CAPTURE LOOP=none, SESSION REPORT=none",
     "the stage list through the live run before the engine has named a stage");
   replay(1, 1);
+  eq(rows(), "TARGET=BUSY, AUTOFOCUS=none, CAPTURE LOOP=none, CAPTURE LOOP=none, SESSION REPORT=none",
+    "the stage list at setup start: the TARGET runs before any stage of its lane (#1321)");
+  replay(2, 2);
   eq(rows(), "TARGET=BUSY, AUTOFOCUS=none, CAPTURE LOOP=BUSY, CAPTURE LOOP=none, SESSION REPORT=none",
     "the stage list with n2 and n3 running");
-  replay(2, 3);
+  replay(3, 4);
   eq(rows(), "TARGET=BUSY, AUTOFOCUS=none, CAPTURE LOOP=DONE, CAPTURE LOOP=BUSY, SESSION REPORT=none",
     "the stage list with n3 done and n4 running");
-  replay(4, 4);
+  replay(5, 5);
   eq(rows(), "TARGET=DONE, AUTOFOCUS=none, CAPTURE LOOP=DONE, CAPTURE LOOP=DONE, SESSION REPORT=none",
     "the stage list with everything the engine runs done");
 });

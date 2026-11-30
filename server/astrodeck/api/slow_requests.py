@@ -42,7 +42,8 @@ Why each design point:
   a key carries the count of the lines it stood for (``+N earlier``).
 * A loop-lateness probe that runs only while at least one HTTP request is
   waiting for its first byte (a ``call_later`` chain every ``LOOP_TICK_S``).
-  An idle server pays nothing. A stall figure counts only lateness after the
+  An idle server pays this probe nothing (the watchdog below does not share
+  that, see "What the watchdog costs"). A stall figure counts only lateness after the
   request entered: lateness from a stall that began earlier is left out. A ``TimerHandle`` left pending on a loop that has closed is dropped
   silently, where a pending Task would warn, which is why it is not a Task.
 * The bookkeeping is guarded. Telemetry must never replace a handler's answer
@@ -57,6 +58,42 @@ on its own work, OR on a worker thread queued behind a lock or a busy default
 executor (#858 N6: ``/api/status`` used to wait for the fingerprint write, #884;
 a route that parks a thread on a lock reads the same way). "No loop
 stall" does not mean the route's own code is slow.
+
+Who held the loop (#1297). The probe above can say THAT the loop stalled, not
+what held it: it runs on the loop, so it learns of a stall only after it has
+ended, and it runs only while a request waits. On 2026-11-10 a 27.9 s stall
+was logged as "loop stall 27.9 s" and the blocking call was never named.
+``LoopStallWatchdog`` runs on a thread of its own. Once a second it asks the
+loop to answer a ping (``call_soon_threadsafe``); a ping still unanswered
+after ``LOOP_STALL_DUMP_S`` is a stall in progress, and the watchdog writes the
+loop thread's stack (``sys._current_frames``) as ONE log entry, once per
+stall, then one line when the loop answers saying how long it was away. All of
+it runs on the watchdog thread: the loop being diagnosed is never waited on,
+and ``bus.log`` queues the night-file line for the bus's own writer thread.
+The stack names file, line and function only (a repository path is relative to
+the install root, a library path to its package root, nothing else is
+absolute), never a local or an argument value. The entry keeps the
+``LOOP_STALL_DUMP_FRAMES`` INNERMOST frames, the holder being the innermost,
+and one line above them counts the outer frames it leaves out, so a loop stuck
+in deep recursion cannot put a thousand lines into the ring, the WebSocket and
+the night file in one entry. 60 is about twice the 27 frames a request handler
+sits under (measured on the app under a TestClient; uvicorn's own loop frames
+are of the same order), which leaves a third of the frames to the app's own
+call chain below the handler.
+
+What the watchdog costs. Unlike the probe, it costs the loop something while
+the server is idle: once per ``LOOP_WATCHDOG_POLL_S`` its thread wakes the loop
+with ``call_soon_threadsafe`` to run one callback that assigns a tuple,
+whether or not a request is in flight. That is the price of seeing a stall
+that no request is waiting through. Its own thread sleeps between polls and
+does nothing else.
+
+When it starts and ends. ``ensure_loop_watchdog`` starts one daemon thread per
+loop, from the first request the middleware sees on that loop (not at server
+start; a stall before the first request is not dumped). The thread ends when
+that loop is closed, or when ``stop_loop_watchdogs`` is called at tear-down. A
+loop that is stopped but not closed keeps its idle thread, which asks nothing
+of it until it runs again.
 
 The line is a log line only (drawer and night file). It carries no figures in
 any fixed-words field, names no operator action and no movement, and never
@@ -77,7 +114,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
+import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from .. import events
@@ -106,6 +146,18 @@ LOOP_TICK_S = 0.25
 #: Loop lateness at or above this is named in the line: 4 tick periods, 64 x
 #: the 15.6 ms Windows timer resolution, a third of SLOW_REQUEST_S.
 LOOP_STALL_REPORT_S = 1.0
+#: A loop that has not answered the watchdog's ping for this long has its stack
+#: written to the night log (#1297). Past the 1.2 s and 2.3 s stalls of
+#: 2026-11-10 that the rig rode out, and a fifth of the 27.9 s that dropped the
+#: relay.
+LOOP_STALL_DUMP_S = 5.0
+#: Real seconds between the watchdog thread's looks at the loop.
+LOOP_WATCHDOG_POLL_S = 1.0
+LOOP_WATCHDOG_THREAD = "loop-stall-watchdog"
+#: Frames one dump may carry (the innermost). A request handler sits under 27
+#: frames (measured through the app's middleware under a TestClient), so 60
+#: shows the whole path to the holder and leaves room for its own call chain.
+LOOP_STALL_DUMP_FRAMES = 60
 SLOW_REQUEST_SOURCE = "http"
 UNROUTED_LABEL = "(unrouted)"
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
@@ -288,6 +340,7 @@ class SlowRequestLog:
 
     def _enter(self) -> int:
         loop = asyncio.get_running_loop()
+        ensure_loop_watchdog(loop)
         token = self._next_token
         self._next_token += 1
         self._watch[token] = [loop.time(), 0.0]
@@ -397,3 +450,190 @@ class SlowRequestLog:
             stall_s=stall, remote=scope_is_remote(scope), others=others,
             earlier=earlier), SLOW_REQUEST_SOURCE)
         return True
+
+
+# ------------------------------------------------------- loop stall watchdog
+
+#: Where the repository's own frames sit: the directory holding ``astrodeck``.
+_INSTALL_ROOT = Path(__file__).resolve().parents[2]
+_REPO_MARK = " (repo)"
+
+
+def _display_path(filename: str) -> tuple[str, bool]:
+    """``filename`` as the stack writes it, and whether it is the repository's
+    own. Never absolute: a library path starts at its ``site-packages`` (or at
+    the Python install), the repository's at the install root, and a path
+    under neither is reduced to its file name."""
+    path = Path(filename)
+    if "site-packages" in path.parts:
+        return "/".join(path.parts[path.parts.index("site-packages"):]), False
+    for root, own in ((_INSTALL_ROOT, True), (Path(sys.base_prefix), False),
+                      (Path(sys.prefix), False)):
+        try:
+            return path.relative_to(root).as_posix(), own
+        except ValueError:
+            continue
+    return path.name, False
+
+
+def _stack_lines(thread_id: int) -> list[str]:
+    """The thread's stack, outermost first: file, line and function only. The
+    frame's locals and the call's arguments are never read."""
+    frame = sys._current_frames().get(thread_id)
+    lines: list[str] = []
+    left_out = 0
+    while frame is not None:
+        # Innermost first, so the cap keeps the holder and drops the outer end.
+        if len(lines) < LOOP_STALL_DUMP_FRAMES:
+            code = frame.f_code
+            shown, own = _display_path(code.co_filename)
+            lines.append(f"  {shown}:{frame.f_lineno} in {code.co_name}"
+                         f"{_REPO_MARK if own else ''}")
+        else:
+            left_out += 1
+        frame = frame.f_back
+    lines.reverse()
+    if left_out:
+        lines.insert(0, f"  ... {left_out} outer frames not shown")
+    return lines
+
+
+def _say_on_bus(level: str, message: str) -> None:
+    """Callable from any thread: the ring and the night-file queue take the
+    line on the caller's thread, and the bus hands the subscribers' copies to
+    their own loops."""
+    events.bus.log(level, unpaired_label(message), SLOW_REQUEST_SOURCE)
+
+
+class LoopStallWatchdog:
+    """Names what holds the event loop (#1297). See the module docstring.
+
+    ``check`` is called from the watchdog thread, and nothing else is: it asks
+    the loop to answer a ping (``ping`` is handed a callback to run on the
+    loop) and, when the answer is ``threshold_s`` overdue, says the loop
+    thread's stack once. The loop's only part is ``_pong``, one assignment."""
+
+    def __init__(self, loop_thread_id: int, ping: Callable[[Callable[[], None]], Any],
+                 *, clock: Callable[[], float] = time.monotonic,
+                 say: Callable[[str, str], None] = _say_on_bus,
+                 threshold_s: float = LOOP_STALL_DUMP_S) -> None:
+        self._thread_id = loop_thread_id
+        self._ping = ping
+        self._clock = clock
+        self._say = say
+        self._threshold_s = threshold_s
+        self._seq = 0
+        #: when the outstanding ping went out, None when none is outstanding
+        self._sent_at: float | None = None
+        #: (seq, loop time) of the last ping the loop ran; written by the loop
+        self._answer: tuple[int, float] | None = None
+        #: whether this stall has been dumped already
+        self._dumped = False
+
+    def check(self) -> None:
+        now = self._clock()
+        if self._sent_at is not None:
+            if not self._answered():
+                self._dump_if_overdue(now - self._sent_at)
+                return
+            self._end_stall()
+        self._send(now)
+
+    def rearm(self) -> None:
+        """The loop is not running (stopped between runs): that is not a stall,
+        so drop the outstanding ping and start fresh when it runs again."""
+        self._sent_at = None
+        self._dumped = False
+
+    def _answered(self) -> bool:
+        answer = self._answer
+        return answer is not None and answer[0] == self._seq
+
+    def _send(self, now: float) -> None:
+        self._seq += 1
+        self._sent_at = now
+        seq = self._seq
+        self._ping(lambda: self._pong(seq))
+
+    def _pong(self, seq: int) -> None:
+        # Runs on the loop.
+        self._answer = (seq, self._clock())
+
+    def _dump_if_overdue(self, stalled_s: float) -> None:
+        if self._dumped or stalled_s < self._threshold_s:
+            return
+        self._dumped = True
+        frames = _stack_lines(self._thread_id)
+        head = (f"event loop stalled {stalled_s:.1f} s; stack of the loop "
+                f"thread, innermost last:" if frames else
+                f"event loop stalled {stalled_s:.1f} s; the loop thread has "
+                f"no stack to read")
+        self._say("warning", "\n".join([head, *frames]))
+
+    def _end_stall(self) -> None:
+        if self._dumped and self._answer is not None and self._sent_at is not None:
+            lasted = self._answer[1] - self._sent_at
+            self._say("info", f"event loop stall over: the loop was away "
+                              f"{lasted:.1f} s")
+        self._dumped = False
+        self._sent_at = None
+
+
+def loop_pinger(loop: asyncio.AbstractEventLoop) -> Callable[[Callable[[], None]], Any]:
+    """The ping for ``loop``: runs the callback on the loop's next turn."""
+    return loop.call_soon_threadsafe
+
+
+def watch_loop(dog: Any, loop: Any, stopped: Callable[[], bool]) -> None:
+    """The watchdog thread's body. ``stopped()`` waits one poll period and says
+    whether the watch has been told to end; the watch also ends with the loop."""
+    while not stopped():
+        if loop.is_closed():
+            return
+        if not loop.is_running():
+            dog.rearm()
+            continue
+        try:
+            dog.check()
+        except RuntimeError:
+            return      # the loop closed between the look and the ping
+        except Exception:
+            # A failed look must not end the watch; the next poll looks again.
+            pass
+
+
+_WATCH_LOCK = threading.Lock()
+#: loop -> (its watchdog thread, the Event that stops it)
+_WATCHES: dict[Any, tuple[threading.Thread, threading.Event]] = {}
+
+
+def ensure_loop_watchdog(loop: asyncio.AbstractEventLoop) -> None:
+    """Start the watchdog for ``loop`` unless one is running. Called ON the
+    loop's thread, which is the thread whose stack a stall dumps."""
+    with _WATCH_LOCK:
+        for gone in [k for k, (t, _) in _WATCHES.items() if not t.is_alive()]:
+            del _WATCHES[gone]
+        if loop in _WATCHES:
+            return
+        stop = threading.Event()
+        dog = LoopStallWatchdog(threading.get_ident(), loop_pinger(loop))
+        thread = threading.Thread(
+            target=watch_loop,
+            args=(dog, loop, lambda: stop.wait(LOOP_WATCHDOG_POLL_S)),
+            name=LOOP_WATCHDOG_THREAD, daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            return      # no thread to spare; the next request tries again
+        _WATCHES[loop] = (thread, stop)
+
+
+def stop_loop_watchdogs() -> None:
+    """End every watchdog thread and wait for it. For tests and tear-down."""
+    with _WATCH_LOCK:
+        running = list(_WATCHES.values())
+        _WATCHES.clear()
+    for _, stop in running:
+        stop.set()
+    for thread, _ in running:
+        thread.join(5.0)
