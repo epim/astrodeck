@@ -45,7 +45,18 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .stars import Star, detect_stars, find_obstruction, median_and_mad
+from .stars import (Obstruction, Star, detect_stars, find_obstruction,
+                    median_and_mad)
+
+
+class _NotSearched:
+    """The type of ``NOT_SEARCHED``."""
+
+
+#: ``cloud_score``'s ``obstruction`` default: the caller has not looked for
+#: one, so ``cloud_score`` does. ``None`` is the other answer, "looked, found
+#: none", and must not be searched for again.
+NOT_SEARCHED = _NotSearched()
 
 
 @dataclass
@@ -138,6 +149,7 @@ def cloud_score(
     data: np.ndarray,
     *,
     stars: list[Star] | None = None,
+    obstruction: Obstruction | None | _NotSearched = NOT_SEARCHED,
     bright_sigma: float = 8.0,
     clear_bright_density: float = 4.0,
     clear_contrast: float = 25.0,
@@ -152,6 +164,13 @@ def cloud_score(
         stars: pre-detected stars if the caller already ran ``detect_stars`` (the
             capture path has them); ``None`` detects here. Peaks are inspected,
             so the ``Star`` objects are needed (not just a count).
+        obstruction: what ``find_obstruction(data, stars)`` returned, when the
+            caller has already searched (the preview does, for its own
+            readouts): an ``Obstruction``, or ``None`` for "searched, none
+            found". ``NOT_SEARCHED`` (the default) searches here. Handing it
+            over saves the block statistics pass and, on an obstructed frame,
+            a second block-by-block detection: the lit stars are the
+            obstruction's own.
         bright_sigma: a star counts as "bright" when its peak stands at least
             this many noise-sigma above background. Noise peaks sit ~5-6 sigma;
             real stars clear this by a wide margin.
@@ -184,7 +203,8 @@ def cloud_score(
     # neither clear nor cloudy, and a background, noise, star density and
     # contrast measured over them and the sky together describe neither
     # (#1145); so they are left out, and the result says so.
-    obstruction = find_obstruction(data, stars)
+    if isinstance(obstruction, _NotSearched):
+        obstruction = find_obstruction(data, stars)
     if obstruction is None:
         sky = img
         # ``_background`` of the whole frame, read from the histogram when the
@@ -199,8 +219,7 @@ def cloud_score(
         # The stars handed in, or found, were measured against the whole
         # frame's median and MAD, which are wrong behind a tree: the faint
         # stars of the lit side are missing and the edge has false ones.
-        stars = [s for s in detect_stars(data, obstruction=obstruction)
-                 if not obstruction.covers(s)]
+        stars = obstruction.lit_stars
     bright = sum(1 for s in stars if (s.peak - bg) / noise >= bright_sigma)
 
     megapixels = max(sky.size / 1_000_000.0, 1e-6)
