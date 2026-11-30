@@ -4,150 +4,210 @@
     {
       "name": "frozen-private-metadata-bypass",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_frozen_app_and_native_direct_url_block_even_with_verified_record",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "native-installer-url-auto-approved",
       "test": "tools.licence.test_release_gate.NativeFixture.test_frozen_native_direct_url_is_rejected_even_with_wheel_hash",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "ignore-runtime-code-names",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_code_name_and_qualname_are_runtime_visible_proof",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "pyz-duplicate-member-bypass",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_pyz_duplicate_member_is_rejected_before_dict_conversion",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "pyz-hidden-gap-bypass",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_pyz_unexplained_payload_bytes_are_rejected",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "native-machine-header-bypass",
       "test": "tools.licence.test_release_gate.NativeFixture.test_pe_machine_cannot_be_arm_with_x64_tag",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "replace-root-notices-and-reseal",
       "test": "tools.licence.test_release_gate.NativeFixture.test_root_notices_cannot_be_replaced_and_resealed",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "replace-native-license-expression",
       "test": "tools.licence.test_release_gate.NativeFixture.test_native_license_expression_must_match_reviewed_project",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "runtime-directory-authenticates-any-bytes",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_interpreter_directory_does_not_authenticate_added_source",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "binary-license-file",
       "test": "tools.licence.test_release_gate.NativeFixture.test_declared_license_file_must_be_utf8",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "nul-license-file",
       "test": "tools.licence.test_release_gate.NativeFixture.test_declared_license_file_cannot_contain_binary_nul",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "record-hash-bypass",
       "test": "tools.licence.test_release_gate.NativeFixture.test_record_hash_is_checked",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "engine-seal-bypass",
       "test": "tools.licence.test_release_gate.NativeFixture.test_extension_seal_is_checked_even_after_record_rewrite",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "source-digest-bypass",
       "test": "tools.licence.test_release_gate.NativeFixture.test_source_digest_is_checked",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "source-archive-seal-bypass",
       "test": "tools.licence.test_release_gate.NativeFixture.test_source_archive_seal_is_checked",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "metadata-dll-smuggling",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_server_wheel_cannot_hide_binary_in_dist_info",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "new-data-auto-approved",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_frozen_new_data_stays_unaccounted_even_with_record",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "fetch-only-grants-retained-use",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_fetch_only_does_not_clear_retained_service_or_artwork",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "pending-owner-cleared",
       "test": "tools.licence.test_release_gate.ArchiveAndPolicyTests.test_pending_vendor_decision_preserves_binary_but_blocks_clearance",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "dss2-policy-bypass",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_dss2_fetch_only_policy_rejects_tiles",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "review-current-source-automatically",
       "test": "tools.licence.test_release_gate.ArchiveAndPolicyTests.test_fresh_source_is_not_automatically_a_reviewed_delta",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "runtime-exception-applies-to-every-module",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_runtime_exception_does_not_cover_arbitrary_pyinstaller_modules",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "python-cargo-credit-collision",
       "test": "tools.licence.test_release_gate.AdditionalBoundaryTests.test_python_and_cargo_names_do_not_overwrite_each_other",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "inject-auditor-future-flags",
       "test": "tools.licence.test_release_gate.ArchiveAndPolicyTests.test_code_proof_compiles_but_never_executes",
+      "status": "KILLED",
+      "killed_by_assertion": true,
+      "returncode": 1
+    },
+    {
+      "name": "stale-ledger-digest-accepted",
+      "test": "tools.licence.test_release_gate.LedgerTests.test_a_stale_ledger_digest_is_not_approval",
+      "status": "KILLED",
+      "killed_by_assertion": true,
+      "returncode": 1
+    },
+    {
+      "name": "sync-approves-changed-files",
+      "test": "tools.licence.test_release_gate.LedgerCommandTests.test_sync_never_writes_a_digest",
+      "status": "KILLED",
+      "killed_by_assertion": true,
+      "returncode": 1
+    },
+    {
+      "name": "approve-without-a-named-path",
+      "test": "tools.licence.test_release_gate.LedgerCommandTests.test_approve_refuses_without_naming_what_it_approves",
+      "status": "KILLED",
+      "killed_by_assertion": true,
+      "returncode": 1
+    },
+    {
+      "name": "stale-row-falls-back-to-base",
+      "test": "tools.licence.test_release_gate.LedgerTests.test_a_stale_row_poisons_a_path_equal_to_the_base",
+      "status": "KILLED",
+      "killed_by_assertion": true,
+      "returncode": 1
+    },
+    {
+      "name": "carry-unapproved-head-copy",
+      "test": "tools.licence.test_release_gate.VersionCarryTests.test_carry_refuses_when_heads_copy_was_not_approved",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     },
     {
       "name": "ignore-python-exception-table",
       "test": "tools.licence.test_release_gate.ArchiveAndPolicyTests.test_exception_handlers_are_part_of_python_proof",
+      "status": "KILLED",
       "killed_by_assertion": true,
       "returncode": 1
     }
@@ -155,8 +215,11 @@
   "baseline_green": true,
   "restored_green": true,
   "exact_bytes_restored": true,
+  "all_killed": true,
   "source_sha256": {
-    "tools/licence/release_provenance.py": "b4989f11a63d30ebe51fd70b436e9eb55838baa2dd94f3fdcab9f15cdddc9fa1",
-    "tools/licence/audit_release.py": "d43121163d0fec2662d588f09657e07a0842d5b1ac4069bd5c6cf8ffc02b0f32"
+    "tools/licence/version_bump_evidence.py": "a86ee6a833ec6d3aa75587649bb884e32ed60708b98f43ef6d2ee20b8feec844",
+    "tools/licence/release_provenance.py": "5dbf33955a92ed0e1e6245f246dab9778503f6fb0369960bf70b653a49d67ba7",
+    "tools/licence/audit_release.py": "a28361f571842d5ce736cc6eafc344caecfe788d0135a91847dceab73e9c4193",
+    "tools/licence/release_evidence.py": "ea0323a0dee14ac2d66d809567fb36810a95276bb915320066281b7d88d5c8ad"
   }
 }

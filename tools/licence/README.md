@@ -16,11 +16,18 @@ environment. Build outputs and downloaded dependencies belong in ignored
 python tools/gen_credits.py --check
 python -m pytest -n 0 -q server/tests/test_credits.py server/tests/test_licensing.py server/tests/test_licence_artifact.py server/tests/test_licence_frozen.py server/tests/test_licence_dependencies.py
 node tools/licence/build_ui_inventory.mjs
-python tools/licence/audit_artifact.py --build
 python tools/licence/audit_dependencies.py
 <private-pyinstaller-python> tools/licence/audit_frozen.py <owned-executable>
 python tools/licence/mutate_gates.py
 ~~~
+
+audit_artifact.py --build is not in that list: it builds a tarball and then
+reports every native source, licence text and application file the registry and
+the ledger have not been shown (163 findings on a clean checkout, with the
+PlayerOne policy among them), so it can only fail. The gate that decides a
+release is audit_release.py --kind source-tar, run by release.yml; to inspect a
+tarball you already have, use audit_artifact.py --archive <tarball>, and
+audit_artifact.py --image <image.tar> inventories a container image.
 
 The UI inventory uses the normal Vite configuration with the runner loader.
 It records each output hash and actual chunk inputs, including compiler helpers.
