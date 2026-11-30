@@ -26,6 +26,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from _wall_clock import _WallClock
 
 import astrodeck.config as configmod
 import astrodeck.guide.native as nativemod
@@ -53,20 +54,6 @@ _IDENT_CAL = {"x_rate": 0.01, "y_rate": 0.01, "x_angle": 0.0,
               "declination": 0.0, "pier_side": "west",
               "ra_parity": "even", "dec_parity": "even",
               "rotator_angle": 0.0, "binning": 1, "is_valid": True}
-
-
-class _WallClock:
-    """``guide.native``'s ``time`` module with a settable ``time()``;
-    everything else delegates to the real module."""
-
-    def __init__(self, wall: float = 50_000.0) -> None:
-        self.wall = wall
-
-    def time(self) -> float:
-        return self.wall
-
-    def __getattr__(self, name):
-        return getattr(time, name)
 
 
 class _ScriptCam:
@@ -125,7 +112,7 @@ def rig(tmp_path, monkeypatch):
     reusable, on a virtual clock, and with NO persisted PPEC model, so no
     restore re-seeds the feed time. Returns ``(guider, clock)``."""
     monkeypatch.setattr(configmod, "CONFIG_DIR", tmp_path)
-    clock = _WallClock()
+    clock = _WallClock(real_monotonic=True)
     monkeypatch.setattr(nativemod, "time", clock)
     # #1079: a real start waits for the calibration's probation (#848), up to
     # the engine's start bound less this margin, in REAL seconds (150 s of the
