@@ -96,9 +96,15 @@ here is a number an operator acts on:
   wave 12). The retry route clears a pool's candidates as it clears a
   mosaic's panels, but only a block with a ``grid`` listed any, so no surface
   could offer it. A pool block of a dormant session now carries ``set_aside``
-  too, one row per candidate with ``row`` and ``col`` null, and ``group_id``,
-  the pool group's id, which the retry needs. Both are absent where nothing
-  is set aside, so every other pool answer is the answer before.
+  too, one row per candidate with ``row`` and ``col`` null; absent where
+  nothing is set aside.
+* A POOL BLOCK NAMES ITS GROUP (#1336), as a mosaic block does: ``group_id``,
+  the id of the plan group its candidates are members of, which a live run
+  publishes as ``state.group.id`` and the retry names (``group`` null would
+  retry every mosaic as well). Present whatever the session's status and with
+  or without ``now``; absent when the candidates are in no plan group. It is
+  the one key a pool block gained at #1336; ``set_aside`` is still the
+  dormant session's alone.
 * A PANEL SET ASIDE NIGHT AFTER NIGHT SAYS SO (#180 part A, backlog WP-131).
   A panel that cannot centre or start guiding is set aside every night and
   never completes, and every night looked like a transient failure. A panel
@@ -243,7 +249,7 @@ def flow_progress(compiled: dict, plan: "SequencePlan",
 
     ``now`` (#727) is the clock the ROUTE hands in, as it does for
     ``continue_night``, and with it a DORMANT session's mosaic block (and,
-    since #1245, its pool block, which then also carries ``group_id``) adds
+    since #1245, its pool block) adds
     one key no other block carries::
 
         set_aside: [{target_id, name, row, col, for_now}]
@@ -318,23 +324,41 @@ def flow_progress(compiled: dict, plan: "SequencePlan",
         block["panels"].append(panel)
         for field in ("banked", "owed", "total"):
             block[field] += panel[field]
+    group_ids = {g.id for g in plan.groups}
     for block in blocks:
         if block["kind"] == "pool":
             # A POOL node has no name of its own: its members ARE what the
             # operator typed on it, so the block reads as its members box.
             block["name"] = ", ".join(p["name"] for p in block["panels"])
+            _name_pool_group(block, by_id, group_ids)
         else:
             lock = _block_lock(block["panels"])
             if lock is not None:
                 block["locked_angle"] = lock
     _refuse_a_foreign_plan(compiled, plan, blocks, flow_id)
     if now is not None:
-        _set_aside_tonight(blocks, by_id, {g.id for g in plan.groups},
-                           session, now)
+        _set_aside_tonight(blocks, by_id, group_ids, session, now)
     return {"flow_id": flow_id,
             "session": _summary(session),
             "blocks": blocks,
             "orphaned": _orphaned(plan, session)}
+
+
+def _name_pool_group(block: dict, by_id: dict[str, "Target"],
+                     group_ids: set[str]) -> None:
+    """Add ``group_id`` to a POOL block: the id of the plan group its
+    candidates are members of, which a live run publishes as
+    ``state.group.id`` while it is on the pool (#1336), as a mosaic block's
+    ``group_id`` is. Whatever the session's status, and with or without a
+    clock. Absent when the candidates are in no plan group (the compile
+    takes a pool out of its group when a candidate name repeats), so no run
+    publishes one and the UI offers nothing for it.
+
+    A group id is a hash of the flow, the node and the block key: nothing
+    of the site, and ``state.group.id`` serves it to every principal."""
+    first = by_id.get(block["panels"][0]["target_id"]) if block["panels"] else None
+    if first is not None and first.mosaic_group in group_ids:
+        block["group_id"] = first.mosaic_group
 
 
 def _refuse_a_foreign_plan(compiled: dict, plan: "SequencePlan",
@@ -455,10 +479,8 @@ def _set_aside_tonight(blocks: list[dict], by_id: dict[str, "Target"],
     Nothing is added for any other session or block.
 
     A POOL block lists its candidates by name, each with ``row`` and ``col``
-    null as its entry in ``panels`` has them, and adds ``group_id``, the id of
-    the pool's plan group, beside ``set_aside`` and only then: the retry
-    names the group (``group`` null would retry every mosaic too), and every
-    pool answer without a standing record stays what it was. A candidate is
+    null as its entry in ``panels`` has them. The block's ``group_id``, which
+    the retry names, is `_name_pool_group`'s and is there already. A candidate is
     listed only while it is a member of a plan group (``group_ids``): the
     compile takes a pool out of its group when a candidate name repeats, and
     the route's ``t.mosaic_group in groups`` then skips those candidates, so
@@ -527,8 +549,6 @@ def _set_aside_tonight(blocks: list[dict], by_id: dict[str, "Target"],
                             and expired.get(tid, 0) == 0)})
         if listed:
             block["set_aside"] = listed
-            if pool:
-                block["group_id"] = by_id[listed[0]["target_id"]].mosaic_group
 
 
 def _locked(session: "Session | None",

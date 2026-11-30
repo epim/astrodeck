@@ -1472,6 +1472,8 @@ class AsiairCamera(_AsiairDevice, Camera):
                               what="start exposure")
         path: str | None = None
         decoded = False
+        save_issued = False
+        save_refused = False
         try:
             try:
                 await self._wait_capture_done(seconds)
@@ -1480,7 +1482,14 @@ class AsiairCamera(_AsiairDevice, Camera):
                 # than leaving the camera busy, then report the real reason.
                 await self.abort_exposure()
                 raise
-            await self._link.call(images.save_current, what="save frame")
+            save_issued = True
+            try:
+                await self._link.call(images.save_current, what="save frame")
+            except AsiairCallError as exc:
+                # Anything but a lost link is the box answering: it says it did
+                # not save, so a new file in the folder is not ours.
+                save_refused = exc.cause_kind != "link"
+                raise
             path = await self._find_new_file(before)
             raw = await self._download_fits(path)
             data, hdr = await asyncio.to_thread(_decode_fits, raw)
@@ -1495,6 +1504,16 @@ class AsiairCamera(_AsiairDevice, Camera):
             # this task, so it never holds up the abort or the error (#1193).
             if path is not None and not decoded and self._wants_cleanup(save):
                 self._discard_preview_later(path)
+            # An ending between the save command and the name (#1281): the box
+            # may have written the file already, so look once more. Not after
+            # an error reply to the save itself: the box then says it wrote
+            # nothing. A lost reply (``cause_kind`` "link") may hide a write, so
+            # it is swept; an error reply that is not recognised as one is
+            # left alone, because a leftover file costs less than a wrong
+            # delete.
+            elif (path is None and save_issued and not save_refused
+                  and self._wants_cleanup(save)):
+                self._spawn_cleanup(self._remove_unnamed_preview(before))
         # A throwaway frame's file on the box is the one we just wrote, and
         # keeping it would fill the user's card at one file per preview tick.
         # Best-effort: a failed delete is logged, never an exposure failure (we
@@ -1523,9 +1542,39 @@ class AsiairCamera(_AsiairDevice, Camera):
         """Delete a preview file in a task of its own, kept referenced until it
         ends. ``_remove_preview`` never raises, so the task has no outcome to
         retrieve."""
-        task = asyncio.ensure_future(self._remove_preview(path))
+        self._spawn_cleanup(self._remove_preview(path))
+
+    def _spawn_cleanup(self, coro: Any) -> None:
+        task = asyncio.ensure_future(coro)
         self._cleanups.add(task)
         task.add_done_callback(self._cleanups.discard)
+
+    async def _remove_unnamed_preview(self, before: set[str]) -> None:
+        """Delete the file this exposure wrote when its name was never learned.
+
+        Attribution is ``_find_new_file``'s rule and nothing looser: exactly one
+        name in the save directory that was not in the listing taken before the
+        exposure. No new name, or more than one (another client is saving
+        there), deletes nothing. If the box cannot be listed nothing more is
+        attempted. Never raises."""
+        images = self._link.client.images
+        try:
+            after = await asyncio.wait_for(
+                self._link.call(images.list_filenames, self._save_dir,
+                                what="list save directory"),
+                PREVIEW_DELETE_BOUND_S)
+        except (DeviceError, TimeoutError) as exc:
+            _log.warning("asiair: could not list the save folder after an "
+                         "interrupted save, nothing was removed (%s)",
+                         exc or "timed out")
+            return
+        new = set(after) - set(before)
+        if len(new) > 1:
+            _log.warning("asiair: an interrupted save left %d new files in "
+                         "the save folder and AstroDeck cannot tell which is "
+                         "its own, nothing was removed", len(new))
+        elif new:
+            await self._remove_preview(f"{self._save_dir}{new.pop()}")
 
     async def _remove_preview(self, path: str) -> bool:
         """Delete our preview file from the box, bounded. True when it is gone.
