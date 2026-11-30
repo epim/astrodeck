@@ -477,6 +477,9 @@ const STORE_ACTIONS: string[] = [
   //   clears it: flowsSetSetting is a store slice the auth gate has never
   //   been told what to do with. ...
   "flowsApplyFraming", "flowsSetSetting",
+  // WP 12.3 (#1335): re-reads the open flow's progress after a dormant retry.
+  // Writes `flows`, which ClearedRigState already classifies; not state.
+  "flowsRefreshProgress",
 ];
 
 /** The store's data slices as they actually are at cold boot: every member that
