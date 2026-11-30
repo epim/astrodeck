@@ -131,6 +131,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes
+import dataclasses
 import faulthandler
 import heapq
 import itertools
@@ -145,6 +146,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import pytest
 
 import astrodeck.config as config_mod
@@ -156,10 +158,50 @@ from astrodeck.devices.base import DeviceError
 from astrodeck.devices.sim import SimTelescope
 from astrodeck.guide.base import GuideStats
 from astrodeck.hub import Hub
+from astrodeck.imaging.processing import frame_stats
 from astrodeck.sequence import SequenceEngine, schedule
 from astrodeck.sequence.models import ExposureStep, SequencePlan, Target
 
 LAT, LON = 40.0, -74.0
+
+#: THE STUB CAMERA'S FRAMES (#1324). The stub's capture result carries the
+#: ``stats`` block the real one does, built by the product's own
+#: ``imaging.processing.frame_stats`` over the pixels the stub made for the
+#: frame, so what the flat metering reads (``stats["median"]``) is the median
+#: of those pixels. A flat reads ``FRAME_BIAS_ADU + FLAT_ADU_PER_S * exposure``
+#: (a panel's light is proportional to the exposure), a light or any other
+#: frame a dim sky, a dark or a bias the bias alone; a small fixed texture
+#: sits on top so the pixels are not one value.
+FRAME_SHAPE = (48, 64)
+FRAME_FULL_WELL = 65535
+FRAME_BIAS_ADU = 100
+FRAME_SKY_ADU = 300
+FLAT_ADU_PER_S = 2000.0
+_TEXTURE = (np.arange(FRAME_SHAPE[0] * FRAME_SHAPE[1]) * 7 % 11
+            - 5).reshape(FRAME_SHAPE)
+
+
+def stub_pixels(exposure_s: float, frame_type: str) -> np.ndarray:
+    """The pixels the stub camera returns for one exposure."""
+    kind = str(frame_type).lower()
+    level = float(FRAME_BIAS_ADU)
+    if kind == "flat":
+        level += FLAT_ADU_PER_S * float(exposure_s)
+    elif kind not in ("dark", "bias"):
+        level += FRAME_SKY_ADU
+    return np.clip(level + _TEXTURE, 0, FRAME_FULL_WELL).astype(np.uint16)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class StubFrame:
+    """One stub capture as the night recorded it: what was asked, the pixels
+    the stub made and the result it returned. Compared by identity: the
+    pixels are an array."""
+    exposure_s: float
+    frame_type: str
+    save: bool
+    data: np.ndarray
+    result: dict
 #: 2026-09-02 01:48:09 UTC: dark at the fixture site, NGC 7331 at HA -3 h.
 T0 = 1788313689.0
 #: The golden flow plan's night, an hour before ``T0``: NGC 7331 at HA -4.0 h,
@@ -971,6 +1013,8 @@ class Night:
         self.on_capture: Callable[[dict], None] | None = None
         self.trace: list[list] = []
         self.captures: list[dict] = []
+        #: One `StubFrame` per capture, in order, parallel to `captures`.
+        self.frames: list[StubFrame] = []
         self.gotos: list[tuple[float, str]] = []
         self.gates: list[tuple[float, str]] = []
         self.states: list[dict] = []
@@ -1104,8 +1148,16 @@ class Night:
                 k = self._frame_n.get(name, 0) + 1
                 self._frame_n[name] = k
                 self._write_sky(self.frame_sky_script(name, filt, k), rec["t"])
-            return {"hfr": 2.0, "stars": int(self.stars(name, filt)),
-                    "saved_path": None, "data_width": 64, "data_height": 48}
+            frame_type = str(kw.get("frame_type", "Light"))
+            data = stub_pixels(exposure_s, frame_type)
+            result = {"hfr": 2.0, "stars": int(self.stars(name, filt)),
+                      "saved_path": None, "data_width": int(data.shape[1]),
+                      "data_height": int(data.shape[0]),
+                      "stats": frame_stats(data, FRAME_FULL_WELL)}
+            self.frames.append(StubFrame(float(exposure_s), frame_type,
+                                         bool(kw.get("save", False)), data,
+                                         result))
+            return result
 
         monkeypatch.setattr(hub, "capture", capture)
 
