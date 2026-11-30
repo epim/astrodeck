@@ -130,6 +130,13 @@ pub struct FocusSweep {
     sweep_positions: Vec<i32>,
     sweep_idx: usize,
 
+    /// The initial-pass position most recently emitted: the one a host that
+    /// calls [`FocusSweep::next`] without a measurement left unmeasured.
+    last_initial_point: Option<i32>,
+    /// How many times the initial pass has shrunk itself
+    /// ([`FocusConfig::max_outer_caps`]).
+    caps_used: u32,
+
     /// Set once a left-extension move has clamped to and measured position 0
     /// (dossier §3.1/§12: "focuser reached position 0" break). Checked at the
     /// start of the next extension decision so repeated left extensions at
@@ -161,6 +168,8 @@ impl FocusSweep {
             last_measurement: None,
             sweep_positions: Vec::new(),
             sweep_idx: 0,
+            last_initial_point: None,
+            caps_used: 0,
             hit_focuser_zero: false,
             final_point: None,
             final_fits: None,
@@ -173,6 +182,14 @@ impl FocusSweep {
     /// The attempt number currently in progress (1-based).
     pub fn attempt(&self) -> u32 {
         self.attempts
+    }
+
+    /// The sweep's current `(step_size, offset_steps)`. It is what the host
+    /// configured until the initial pass caps itself
+    /// ([`FocusConfig::max_outer_caps`]), after which it is the smaller sweep
+    /// the machine is now running, so a host can say what the sweep became.
+    pub fn geometry(&self) -> (i32, i32) {
+        (self.cfg.step_size, self.cfg.offset_steps)
     }
 
     /// The focus points collected so far (position-sorted).
@@ -231,6 +248,9 @@ impl FocusSweep {
     /// Named `next` per the sweep protocol; it is not an [`Iterator`].
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Step {
+        if self.pending == PendingKind::Point && self.last_measurement.is_none() {
+            self.cap_outer_point();
+        }
         if let Some(m) = self.last_measurement.take() {
             match self.pending {
                 PendingKind::Baseline => {
@@ -272,6 +292,39 @@ impl FocusSweep {
         self.sweep_idx = 0;
     }
 
+    /// The host asked for the next step without a measurement for the last
+    /// initial-pass position: it could not measure it. While no point has
+    /// measured, and caps remain, the pass restarts with its outer point at half
+    /// the unmeasured distance from `start` (the step to match, floored at
+    /// `min_step`), so the next point is nearer the start and the pass still
+    /// only descends. The cost is stated here and not hidden: an outer frame
+    /// that is unmeasurable for a passing reason (a satellite, a gust) halves
+    /// the sweep, which leaves a narrower V and not a failure. At most
+    /// `max_outer_caps` caps, so a sweep stays above wings 1.5x the tip. With
+    /// no cap left, or none that would shrink the sweep, the unmeasured
+    /// position is skipped, as NINA does.
+    fn cap_outer_point(&mut self) {
+        let Some(unmeasured) = self.last_initial_point else {
+            return;
+        };
+        if self.stage != Stage::InitialSweep
+            || !self.points.is_empty()
+            || self.caps_used >= self.cfg.max_outer_caps
+        {
+            return;
+        }
+        let distance = (unmeasured - self.start).abs();
+        let Some((step, sides)) =
+            capped_geometry(distance, self.cfg.offset_steps, self.cfg.min_step)
+        else {
+            return;
+        };
+        self.caps_used += 1;
+        self.cfg.step_size = step;
+        self.cfg.offset_steps = sides;
+        self.setup_initial_sweep();
+    }
+
     fn decide(&mut self) -> Step {
         match self.stage {
             Stage::Init => {
@@ -287,6 +340,7 @@ impl FocusSweep {
                 if self.sweep_idx < self.sweep_positions.len() {
                     let pos = self.sweep_positions[self.sweep_idx];
                     self.sweep_idx += 1;
+                    self.last_initial_point = Some(pos);
                     self.pending = PendingKind::Point;
                     Step::MoveTo(pos)
                 } else {
@@ -476,6 +530,25 @@ impl FocusSweep {
             self.stage = Stage::RestoreFail;
         }
     }
+}
+
+/// The `(step, offset_steps)` an initial pass shrinks to when the point
+/// `distance` steps from `start` cannot be measured, or `None` when no
+/// smaller sweep exists. The outer point goes to half `distance`, no nearer
+/// than two `min_step`s; the step follows (`outer / offset_steps`), and when
+/// that falls under `min_step` the step is `min_step` and the sweep has fewer
+/// sides, never under 2 (or the configured count when it is smaller).
+fn capped_geometry(distance: i32, offset_steps: i32, min_step: i32) -> Option<(i32, i32)> {
+    let min_step = min_step.max(1);
+    let offset_steps = offset_steps.max(1);
+    let outer = (distance / 2).max(2 * min_step);
+    let mut new_step = (outer as f64 / offset_steps as f64).round() as i32;
+    let mut sides = offset_steps;
+    if new_step < min_step {
+        new_step = min_step;
+        sides = (outer / min_step).max(2).min(offset_steps);
+    }
+    (new_step * sides < distance).then_some((new_step, sides))
 }
 
 #[cfg(test)]
@@ -778,5 +851,185 @@ mod tests {
             PendingKind::None,
             "Failed leaves nothing pending"
         );
+    }
+    // ---- the initial pass shrinks when its outer point cannot be measured ----
+
+    const CAP_START: i32 = 11_170;
+
+    fn capping_cfg(max_outer_caps: u32) -> FocusConfig {
+        FocusConfig {
+            step_size: 56,
+            offset_steps: 4,
+            curve_fitting: CurveFitting::Hyperbolic,
+            r_squared_threshold: 0.7,
+            max_outer_caps,
+            min_step: 25,
+            ..FocusConfig::default()
+        }
+    }
+
+    /// The 2026-10-19 field: a hyperbola with a 3.3 px waist at `CAP_START`
+    /// that the host can measure out to `limit` steps either side and not
+    /// beyond (a position outside it is never handed to `add_measurement`).
+    fn drive_limited(sweep: FocusSweep, limit: i32) -> (Vec<i32>, Step, FocusSweep) {
+        drive_field(sweep, limit, 3.3, 0.106)
+    }
+
+    /// The same, for a hyperbola of waist `waist` px and `slope` px per step.
+    fn drive_field(
+        mut sweep: FocusSweep,
+        limit: i32,
+        waist: f64,
+        slope: f64,
+    ) -> (Vec<i32>, Step, FocusSweep) {
+        let mut emitted = Vec::new();
+        for _ in 0..500 {
+            match sweep.next() {
+                Step::MoveTo(pos) => {
+                    emitted.push(pos);
+                    if emitted.len() >= 3 && emitted[emitted.len() - 3..].iter().all(|p| *p == pos)
+                    {
+                        // The extension asks for an unmeasurable position again
+                        // and again; the host gives up on it after three tries.
+                        return (emitted, Step::Failed(FailReason::FitUnavailable), sweep);
+                    }
+                    let d = (pos - CAP_START) as f64;
+                    if d.abs() <= limit as f64 {
+                        let hfr = (waist * waist + (slope * d) * (slope * d)).sqrt();
+                        sweep.add_measurement(pos, hfr, 0.1, 30);
+                    }
+                }
+                end => return (emitted, end, sweep),
+            }
+        }
+        panic!("sweep did not terminate");
+    }
+
+    fn offsets_of(emitted: &[i32]) -> Vec<i32> {
+        emitted.iter().map(|p| p - CAP_START).collect()
+    }
+
+    #[test]
+    fn without_caps_an_unmeasured_initial_point_is_skipped() {
+        // The default (max_outer_caps 0) is NINA's order, unchanged: the three
+        // unmeasured outer points are tried once each, then the pass goes on
+        // and the engine gives up with one point on the high side.
+        let (emitted, end, sweep) = drive_limited(FocusSweep::new(capping_cfg(0), CAP_START), 84);
+        assert_eq!(
+            offsets_of(&emitted),
+            [224, 168, 112, 56, 0, 0],
+            "the last move is the restore to the start"
+        );
+        assert!(
+            matches!(end, Step::Failed(FailReason::NotEnoughSpread)),
+            "{end:?}"
+        );
+        assert_eq!(sweep.geometry(), (56, 4));
+    }
+
+    #[test]
+    fn two_caps_then_a_clean_sweep() {
+        // The first unmeasured outer point (+224) halves the sweep, the second
+        // (+112) halves it again down to the 25 step floor, and the sweep that
+        // is left runs clean: every point measured, none counted against the
+        // runaway guard, the pivot found on the fresh points.
+        let (emitted, end, sweep) = drive_limited(FocusSweep::new(capping_cfg(2), CAP_START), 84);
+        assert!(matches!(end, Step::Done(_)), "{end:?}");
+        assert_eq!(sweep.geometry(), (25, 2));
+        let offsets = offsets_of(&emitted);
+        assert_eq!(
+            offsets[..7],
+            [224, 112, 50, 25, 0, -25, -50],
+            "capped twice, then the unchanged descending pass: {offsets:?}"
+        );
+        assert_eq!(sweep.points().len(), 5, "the 25 x 2 sweep and nothing else");
+        assert_eq!(offsets.len(), 8, "the validation move is the last");
+        assert!(offsets[7].abs() <= 1, "fitted at the waist: {}", offsets[7]);
+        // The direction rule: a capped pass still only descends until the
+        // validation move, so no point is approached from a new side.
+        assert!(
+            offsets[..7].windows(2).all(|w| w[1] < w[0]),
+            "emitted positions rise before the validation move: {offsets:?}"
+        );
+    }
+
+    #[test]
+    fn a_cap_is_one_halving_not_a_walk_to_the_floor() {
+        // The 350 step default on a field that reaches 700 out (2026-10-17):
+        // one cap puts the outer point at 700 and the pass measures all of it.
+        let cfg = FocusConfig {
+            step_size: 350,
+            ..capping_cfg(2)
+        };
+        let (emitted, end, sweep) = drive_field(FocusSweep::new(cfg, CAP_START), 800, 2.9, 0.0764);
+        let emitted = offsets_of(&emitted);
+        assert!(matches!(end, Step::Done(_)), "{end:?}");
+        assert_eq!(emitted[..6], [1400, 700, 525, 350, 175, 0], "{emitted:?}");
+        assert_eq!(sweep.geometry(), (175, 4));
+    }
+
+    #[test]
+    fn caps_stop_when_they_are_spent() {
+        // With one cap the second unmeasured point (+112 of the 28 step pass)
+        // is skipped as in NINA, and the geometry stays at the first cap.
+        let (emitted, _end, sweep) = drive_limited(FocusSweep::new(capping_cfg(1), CAP_START), 84);
+        assert_eq!(offsets_of(&emitted)[..3], [224, 112, 84]);
+        assert_eq!(sweep.geometry(), (28, 4));
+    }
+
+    #[test]
+    fn a_sweep_that_measures_nothing_pays_its_caps_and_fails_as_before() {
+        let (emitted, end, sweep) = drive_limited(FocusSweep::new(capping_cfg(2), CAP_START), -1);
+        assert_eq!(
+            offsets_of(&emitted),
+            [224, 112, 50, 25, 0, 0],
+            "two caps, the 25 x 2 pass, then the restore to the start"
+        );
+        assert!(
+            matches!(end, Step::Failed(FailReason::NotEnoughSpread)),
+            "{end:?}"
+        );
+        assert_eq!(sweep.geometry(), (25, 2));
+    }
+
+    #[test]
+    fn a_sweep_that_measures_everywhere_never_caps() {
+        let (emitted, end, sweep) =
+            drive_limited(FocusSweep::new(capping_cfg(2), CAP_START), i32::MAX);
+        assert!(matches!(end, Step::Done(_)), "{end:?}");
+        assert_eq!(sweep.geometry(), (56, 4));
+        assert_eq!(
+            offsets_of(&emitted)[..9],
+            [224, 168, 112, 56, 0, -56, -112, -168, -224]
+        );
+        let plain = drive_limited(FocusSweep::new(capping_cfg(0), CAP_START), i32::MAX).0;
+        assert_eq!(
+            emitted, plain,
+            "caps enabled changes nothing when none fires"
+        );
+    }
+
+    #[test]
+    fn a_peek_never_caps() {
+        let mut sweep = FocusSweep::new(capping_cfg(2), CAP_START);
+        let Step::MoveTo(first) = sweep.next() else {
+            panic!("first step is a move");
+        };
+        let _ = sweep.peek_next(first, 24.0, 0.1, 30);
+        let _ = sweep.peek_next(first, 0.0, 0.1, 0);
+        assert_eq!(sweep.geometry(), (56, 4));
+    }
+
+    #[test]
+    fn the_capped_geometry_rule() {
+        // (distance, offset_steps, min_step) -> (step, offset_steps)
+        assert_eq!(capped_geometry(224, 4, 25), Some((28, 4)));
+        assert_eq!(capped_geometry(112, 4, 25), Some((25, 2)));
+        assert_eq!(capped_geometry(1400, 4, 25), Some((175, 4)));
+        // Nothing smaller left: a sweep already at the floor stays.
+        assert_eq!(capped_geometry(50, 2, 25), None);
+        assert_eq!(capped_geometry(0, 4, 25), None);
+        // The side count never rises past the configured one.
+        assert_eq!(capped_geometry(300, 1, 25), Some((150, 1)));
     }
 }
