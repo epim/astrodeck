@@ -575,6 +575,43 @@ def group_field(group: TargetGroup) -> tuple[float, float] | None:
     return fov_x, fov_y
 
 
+def light_frames_by_target(plan: SequencePlan,
+                           frames: list[SessionFrame]
+                           ) -> dict[str, list[SessionFrame]]:
+    """The effective Light frames of ``frames`` by target id, in ledger order."""
+    steps = {step.id: step for target in plan.targets for step in target.steps}
+    by_target: dict[str, list[SessionFrame]] = {}
+    for frame in frames:
+        if not frame.effective():
+            continue
+        step = steps.get(frame.step_id)
+        # A dark or flat has no stars to solve and no tile to cover. A frame
+        # whose step is gone from the plan keeps the benefit of the doubt: it
+        # was shot for its panel, and a dormant session's plan is editable.
+        if step is not None and step.frame_type != "Light":
+            continue
+        by_target.setdefault(frame.target_id, []).append(frame)
+    return by_target
+
+
+def solved_footprints(plan: SequencePlan, frames: list[SessionFrame]
+                      ) -> dict[str, FrameFootprint]:
+    """One solved light's outline per target that has one: the first effective
+    Light, in ledger order, whose header carries a usable solution. The first
+    is the frame a panel's stack aligns every later one to, and one is enough
+    to read the solution's parity; each read is memoised by
+    ``frame_footprint``, so a panel with no solved light costs one header read
+    per frame once. A target with none is absent."""
+    out: dict[str, FrameFootprint] = {}
+    for target_id, lights in light_frames_by_target(plan, frames).items():
+        for frame in lights:
+            footprint = frame_footprint(frame.path)
+            if footprint is not None:
+                out[target_id] = footprint
+                break
+    return out
+
+
 def _panel_row(member: Target, group: TargetGroup,
                field: tuple[float, float] | None, threshold: float,
                frames: list[SessionFrame]) -> dict:
@@ -634,18 +671,7 @@ def coverage_report(session: Session) -> dict:
     Pure and read-only: header reads and arithmetic, and no write to the
     session or the ledger."""
     plan = session.plan
-    steps = {step.id: step for target in plan.targets for step in target.steps}
-    by_target: dict[str, list[SessionFrame]] = {}
-    for frame in session.frames:
-        if not frame.effective():
-            continue
-        step = steps.get(frame.step_id)
-        # A dark or flat has no stars to solve and no tile to cover. A frame
-        # whose step is gone from the plan keeps the benefit of the doubt: it
-        # was shot for its panel, and a dormant session's plan is editable.
-        if step is not None and step.frame_type != "Light":
-            continue
-        by_target.setdefault(frame.target_id, []).append(frame)
+    by_target = light_frames_by_target(plan, session.frames)
     groups = []
     for group in plan.groups:
         if group.kind != "mosaic":
