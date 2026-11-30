@@ -641,7 +641,10 @@ export const setStandardsConfig = (standards: StandardsConfig):
 
 export const setWcsStampConfig = (
   body: {
-    solve_saved_lights: boolean;
+    /** The toggle's new value. Left out by a knob save: omitted leaves the
+     *  option alone (#1311), and a value equal to what the run uses is not a
+     *  choice either. */
+    solve_saved_lights?: boolean;
     wcs_stamp: WcsStampConfig;
     /** Hand the master option back to the plate solver (#826): the server
      *  clears the operator's choice and does not read `solve_saved_lights`. */

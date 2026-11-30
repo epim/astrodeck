@@ -32,6 +32,7 @@ import { NODE_DEFS, fieldValue } from "./nodeDefs";
 import { FLOW_SETTINGS, flowSetting } from "./flowsTypes";
 import { isMultiPanel } from "./panelLane";
 import CalibrationMatrix from "./CalibrationMatrix";
+import PoolSetAside from "./PoolSetAside";
 import FlowFieldRow, { type FieldVariant } from "./FlowFieldRow";
 // `FlowIssue` / `FlowUnmapped` live in the api client — flowsTypes re-exports
 // only the second of the pair, so both are taken from their one home.
@@ -210,6 +211,9 @@ function InspectorNode({ id, variant }: { id: string; variant: FieldVariant }) {
       {node.type === "target" && door && (
         <FrameOnSkyRow id={node.id} variant={variant} door={door} />
       )}
+      {/* A POOL's set-aside candidates and their retry (#1245): drawn only for
+          a dormant session that holds one, nothing otherwise. */}
+      {node.type === "pool" && <PoolSetAside nodeId={node.id} />}
 
       {def.fields.map((f) => (
         <FlowFieldRow

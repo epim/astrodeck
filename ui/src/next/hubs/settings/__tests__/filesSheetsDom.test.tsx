@@ -158,7 +158,7 @@ const { namingPreview, syncSummary, formatBytes, pushBlockedReason, tokenText } 
   await import("../tuning/files");
 const { DEFAULT_TEMPLATE, NAMING_TOKENS } = await import("../../../../lib/naming");
 const { STANDARDS_NUMBER_FIELDS } = await import("../../../../lib/standards");
-const { WCS_FOLLOWS_SOLVER, WCS_FOLLOW_AGAIN } = await import("../../../../lib/wcsStamp");
+const { wcsStampState, WCS_FOLLOW_AGAIN } = await import("../../../../lib/wcsStamp");
 
 // ------------------------------------------------------------------ harness
 let passed = 0;
@@ -431,8 +431,8 @@ await test("wcs: the star floor commits on blur and REJECTS a blank", async () =
   const wrote = writes(before).filter((p) => p.url.includes("/api/config/wcs"));
   eq(wrote.length, 1, `blur did not post exactly once: ${JSON.stringify(writes(before))}`);
   eq(wrote[0].body.wcs_stamp.min_stars, 45, "the committed star floor is wrong");
-  eq(wrote[0].body.solve_saved_lights, true,
-    "the master enable was not carried with the advanced block");
+  assert(!("solve_saved_lights" in wrote[0].body),
+    `a knob save carried the toggle (#1311): ${JSON.stringify(wrote[0].body)}`);
 
   // (b) a blank commits NOTHING and the box goes back to the last real value.
   before = posts.length;
@@ -463,7 +463,7 @@ await test("wcs: the sheet says in one sentence that the option follows the plat
   await settle();
   const note = byId(m.host, "wcs-follows-solver");
   assert(note != null, "the sheet does not say it follows the plate solver");
-  eq(note.textContent, WCS_FOLLOWS_SOLVER, "the sentence is not the shared one");
+  eq(note.textContent, wcsStampState(true, false), "the sentence is not the shared one");
   assert(byId(m.host, "wcs-follow-again") == null,
     "the sheet offers FOLLOW AGAIN before anything was changed by hand");
   await unmount(m);
@@ -484,6 +484,33 @@ await test("wcs: once changed by hand, FOLLOW AGAIN hands the option back to the
   eq(wrote[0].body.follow_solver, true, "the press posted no follow_solver");
   eq(wrote[0].body.wcs_stamp.min_stars, 30, "the advanced block was not carried with it");
   await unmount(m);
+});
+
+await test("wcs: the sheet says which way a followed option resolves, and moving the toggle posts the choice", async () => {
+  const want: [boolean, boolean, string][] = [
+    [true, false, "On because a plate solver is installed"],
+    [false, false, "Off because no plate solver was found"],
+    [true, true, "On, set by you"],
+    [false, true, "Off, set by you"],
+  ];
+  for (const [on, hand, start] of want) {
+    seed("admin", { config: { ...BASE_CONFIG, solve_saved_lights: on, solve_saved_lights_by_hand: hand } });
+    const m = mount(WcsSheet);
+    await settle();
+    const text = byId(m.host, "wcs-follows-solver").textContent.trim();
+    assert(text.startsWith(start), `on=${on} byHand=${hand}: said "${text}"`);
+    await unmount(m);
+  }
+  seed("admin", { config: { ...BASE_CONFIG, solve_saved_lights: true, solve_saved_lights_by_hand: false } });
+  const m2 = mount(WcsSheet);
+  await settle();
+  const before = posts.length;
+  click(byId(m2.host, "wcs-enabled"));
+  await settle();
+  const wrote = writes(before).filter((p) => p.url.includes("/api/config/wcs"));
+  eq(wrote.length, 1, `the toggle did not post exactly once: ${JSON.stringify(writes(before))}`);
+  eq(wrote[0].body.solve_saved_lights, false, "the toggle did not post its new value");
+  await unmount(m2);
 });
 
 await test("wcs: a viewer cannot hand the option back, and nothing is written", async () => {

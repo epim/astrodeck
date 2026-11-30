@@ -23,7 +23,7 @@ import { accessPhrase, useCan } from "../../lib/caps";
 import { Panel, Field, LockedNote, SegmentedControl, Toggle, lockedProps } from "../ui";
 import {
   DOWNSAMPLE_CHOICES, downsampleLabel, wcsChosenByHand, wcsStampAdvisory,
-  wcsStampOrDefault, wcsStampSummary, WCS_FOLLOWS_SOLVER, WCS_FOLLOW_AGAIN,
+  wcsStampOrDefault, wcsStampSummary, wcsStampState, WCS_FOLLOW_AGAIN,
 } from "../../lib/wcsStamp";
 import type { WcsStampConfig } from "../../types";
 
@@ -50,12 +50,15 @@ export default function WcsStampPanel(): JSX.Element {
 
   const advisory = wcsStampAdvisory(providers?.solve);
 
-  const save = async (nextEnabled: boolean, next: WcsStampConfig, followSolver = false) => {
+  const save = async (
+    nextEnabled: boolean | undefined, next: WcsStampConfig, followSolver = false,
+  ) => {
     if (busy || !canEdit) return;
     setBusy(true); setErr(null);
     try {
       await setWcsStampConfig({
-        solve_saved_lights: nextEnabled, wcs_stamp: next,
+        ...(nextEnabled === undefined ? {} : { solve_saved_lights: nextEnabled }),
+        wcs_stamp: next,
         ...(followSolver ? { follow_solver: true } : {}),
       });
       await useStore.getState().loadConfig();
@@ -66,7 +69,7 @@ export default function WcsStampPanel(): JSX.Element {
     } finally { setBusy(false); }
   };
 
-  const patch = (p: Partial<WcsStampConfig>) => void save(enabled, { ...stamp, ...p });
+  const patch = (p: Partial<WcsStampConfig>) => void save(undefined, { ...stamp, ...p });
   const commitStars = () => {
     const n = Math.max(0, Math.round(Number(starsDraft) || 0));
     setStarsDraft(String(n));
@@ -108,7 +111,7 @@ export default function WcsStampPanel(): JSX.Element {
               again. Costs a little time per photo.
             </p>
             <p className="text-[11px] text-dim leading-snug mt-1" data-testid="wcs-follows-solver">
-              {WCS_FOLLOWS_SOLVER}
+              {wcsStampState(enabled, byHand)}
             </p>
             {byHand && (
               <span {...lockWrap("inline-block mt-1")}>
@@ -117,7 +120,7 @@ export default function WcsStampPanel(): JSX.Element {
                   className="btn !px-2 !py-1 text-[11px]"
                   data-testid="wcs-follow-again"
                   aria-disabled={!canEdit || busy || undefined}
-                  onClick={canEdit ? () => void save(enabled, stamp, true) : undefined}>
+                  onClick={canEdit ? () => void save(undefined, stamp, true) : undefined}>
                   {WCS_FOLLOW_AGAIN}
                 </button>
               </span>

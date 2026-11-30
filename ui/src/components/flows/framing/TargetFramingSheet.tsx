@@ -84,7 +84,7 @@ import { useStore } from "../../../store";
 import { accessPhrase, useCapability } from "../../../lib/caps";
 import { effectiveOptics, opticsOverrideProfile } from "../../../lib/effective";
 import { fovFromOptics, mosaicGrid, mosaicTotalFov } from "../../../lib/framing";
-import { flowsApi, type FlowCompileResult } from "../../../lib/flowsApi";
+import type { FlowCompileResult } from "../../../lib/flowsApi";
 import type { CatalogEntry, FramingSession, MosaicPanel } from "../../../types";
 import { groupForBlock, type PanelRunState } from "../flowRunState";
 import { MosaicNightCard } from "../../../next/hubs/sky/frame/MosaicNightCard";
@@ -117,6 +117,7 @@ import { WhereSection, NO_OBJECT, NO_SIZE } from "./sections/WhereSection";
 import { GridSection } from "./sections/GridSection";
 import { AngleSection } from "./sections/AngleSection";
 import { PanelsSection, panelRows, runLine } from "./sections/PanelsSection";
+import { RETRY_IN_FLIGHT, retryWords, useRetrySetAside } from "../retrySetAside";
 import { RunSection } from "./sections/RunSection";
 import { CentringSection } from "./sections/CentringSection";
 
@@ -148,20 +149,10 @@ export const GONE = "That stage is no longer in this flow.";
  *  `control.mount` (#600): a retried panel is slewed to by the run. */
 export const RETRY_NEEDS_ACCESS =
   `retrying set-aside panels hands them back to the run, which slews to them, and needs ${accessPhrase("control.mount")}`;
-/** Why it is locked between a press and the server's answer. */
-export const RETRY_IN_FLIGHT = "a retry is on its way to the run";
-
-/** What a retry's answer says, in words (#600): the panels queued, which the
- *  run takes up at its next selection and judges as any other panel's, so one
- *  still unfit is set aside again; or, for a stored session, the ones cleared. */
-export function retryWords(res: { queued?: string[]; cleared?: string[] } | null | undefined): string {
-  const q = res?.queued ?? [];
-  if (q.length > 0) {
-    return `Retry queued for ${q.join(", ")}: the run takes ${q.length === 1 ? "it" : "them"} up at its next selection and sets ${q.length === 1 ? "it" : "them"} aside again if still unfit.`;
-  }
-  const c = res?.cleared ?? [];
-  return c.length > 0 ? `Cleared ${c.join(", ")} for tonight.` : "Nothing was set aside.";
-}
+// The retry's lock reason and its words are shared with the pool inspector's
+// control (`../retrySetAside`, light enough for the classic flows view to
+// import); re-exported so this module keeps naming them.
+export { RETRY_IN_FLIGHT, retryWords };
 
 // ------------------------------------------------------------------ props
 
@@ -427,18 +418,9 @@ function FramingSheetBody({ node, onClose, viewWhy, runMode }: {
     ? progress.session.id : null;
   const retryGroupId = runMode ? runGroupId
     : dormantRetrySession !== null ? progressBlock?.group_id ?? null : null;
-  const [retrying, setRetrying] = useState(false);
-  const [retryNote, setRetryNote] = useState<string | null>(null);
+  const { retrying, note: retryNote, press } = useRetrySetAside();
   const onRetry = () => {
-    if (retrying || retryGroupId === null) return;
-    setRetrying(true);
-    setRetryNote(null);
-    (dormantRetrySession !== null
-      ? flowsApi.retrySetAside(retryGroupId, dormantRetrySession)
-      : flowsApi.retrySetAside(retryGroupId)).then(
-      (res) => { if (alive.current) setRetryNote(retryWords(res)); },
-      (e) => { if (alive.current) setRetryNote(`The retry was refused: ${(e as Error)?.message ?? e}`); },
-    ).finally(() => { if (alive.current) setRetrying(false); });
+    if (retryGroupId !== null) press(retryGroupId, dormantRetrySession);
   };
 
   // ---- the panels, in run order, and as the sky draws them
