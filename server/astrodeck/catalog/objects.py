@@ -22,6 +22,7 @@ reason.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from bisect import bisect_right
@@ -447,16 +448,44 @@ def shape_fields(obj: DSO) -> dict:
     return {"minor_arcmin": round(minor, 3), "pa_deg": pa}
 
 
-def _star_hits(q: str, qs: str) -> list[tuple[int, dict]]:
+@functools.lru_cache(maxsize=1)
+def _star_indexes() -> tuple[_SubstringIndex, _SubstringIndex]:
+    """Substring indexes over the named stars' squashed keys and prose-keyed
+    descriptions, built on first use (``brightstars`` imports this module, so
+    it cannot be imported at the top of it). Row numbers are positions in
+    ``brightstars.INDEX``."""
     from . import brightstars
 
-    hits: list[tuple[int, dict]] = []
+    return (_SubstringIndex((i, k) for i, (_s, keys, _d)
+                            in enumerate(brightstars.INDEX) for k in keys),
+            _SubstringIndex((i, _prose_key(d)) for i, (_s, _k, d)
+                            in enumerate(brightstars.INDEX)))
+
+
+def _star_hits(q: str, qs: str) -> list[tuple[int, dict]]:
+    """Named-star rows for this query, ranked, in catalogue order. The indexes
+    name CANDIDATES (as ``_candidate_rows`` does for the deep-sky list); each
+    candidate is ranked by the same functions a scan of every star used."""
+    from . import brightstars
+
+    key_index, desc_index = _star_indexes()
+    qk = _prose_key(q)
     # A TYPE match ("star", "planet", "galaxy") is the weakest kind of hit
     # wherever it comes from — it says nothing about WHICH object was meant —
     # so it is pinned to RANK_TYPE rather than scored as prose, exactly as the
     # deep-sky branch does.
     type_rank = RANK_TYPE if q and q in brightstars.TYPE_NAME.lower() else None
-    for star, keys, described in brightstars.INDEX:
+    rows: set[int] = set()
+    if type_rank is not None:
+        rows.update(range(len(brightstars.INDEX)))
+    else:
+        if qs:
+            rows |= key_index.rows_containing(qs)
+        if qk and any(c.isalnum() for c in qk):
+            rows |= desc_index.rows_containing(qk)
+    hits: list[tuple[int, dict]] = []
+    for i in sorted(rows):
+        star, keys, described = brightstars.INDEX[i]
         rank = _best(_rank_keys(qs, keys), _rank_prose(q, (described,)), type_rank)
         if rank is not None:
             hits.append((rank, brightstars.row(star)))
