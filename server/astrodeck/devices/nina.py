@@ -906,6 +906,15 @@ class NinaGuider(Guider):
         self._pixel_scale = 1.0
         self._pixel_scale_known = False
         self._recent: list[dict] = []
+        # The raw (RA, DEC) of each step in _recent, to match the next poll's
+        # window against it, and the last DATABLE look at the graph: a step
+        # that cannot be dated is stamped with it (#1283). _unaligned counts
+        # successive polls that matched the last window in neither direction.
+        self._keys: list[tuple[float, float]] = []
+        self._seen_at = 0.0
+        self._unaligned = 0
+        self._warned = False
+        self._newest_first = False   # observed order of NINA's window
         self._poll_task: asyncio.Task | None = None
 
     async def connect(self) -> None:
@@ -956,6 +965,7 @@ class NinaGuider(Guider):
                 f"NINA guider did not start (state: {state or 'unknown'}); "
                 "check that PHD2 has a star selected and is calibrated")
         self._guiding = True
+        self._begin_session()
         if self._poll_task is None or self._poll_task.done():
             self._poll_task = asyncio.create_task(self._poll_graph())
         bus.log("info", "NINA guider started", "guide")
@@ -1056,28 +1066,120 @@ class NinaGuider(Guider):
         while self._guiding and self.connected:
             try:
                 g = await self.client.get("/equipment/guider/graph") or {}
-                steps = pick(g, "GuideSteps", "Steps", default=[]) or []
-                recent = []
-                for s in steps[-120:]:
-                    ra = pick(s, "RADistanceRawDisplay", "RADistanceRaw",
-                              "RADistanceArcsec", "RADistance", default=0) or 0
-                    dec = pick(s, "DECDistanceRawDisplay", "DECDistanceRaw",
-                               "DECDistanceArcsec", "DECDistance", default=0) or 0
-                    recent.append({"t": time.time(),
-                                   "ra": round(float(ra) * self._pixel_scale, 3),
-                                   "dec": round(float(dec) * self._pixel_scale, 3)})
-                self._recent = recent
+                self._absorb_steps(
+                    pick(g, "GuideSteps", "Steps", default=[]) or [])
                 bus.publish("guide", **self.stats().__dict__)
             except Exception:
                 pass
             await asyncio.sleep(1.5)
 
+    def _begin_session(self) -> None:
+        """A guiding session begins: nothing seen yet, the warning armed."""
+        self._seen_at = time.time()
+        self._keys = []
+        self._unaligned = 0
+        self._warned = False
+        self._newest_first = False
+
+    def _absorb_steps(self, steps: list) -> None:
+        """Fold one poll's window into ``_recent``, stamping each step once.
+
+        NINA's graph is a rolling window (its own history setting) whose steps carry no time
+        of their own (the ``Id`` is a position in the window, not an identity).
+        The new window is the old one shifted, so the steps already seen are
+        found by the overlap of the two sequences and keep their stamp; only
+        the steps outside the overlap arrived since the last poll and take this
+        poll's time. NINA's documentation does not say which end is newest, so
+        both are handled: the new steps are the new window's tail (oldest
+        first) or its head (newest first), and ``_recent`` keeps the order NINA
+        sent.
+
+        A step that cannot be dated (the first poll, a restarted guider, more
+        than a window passed, a window that lines up in neither direction) is
+        stamped with ``_seen_at``, the last DATABLE look: an overlapping poll,
+        an empty window (the steps after it are later), or the start of
+        guiding. A poll that cannot be dated leaves it where it was. While
+        windows do not line up every step therefore carries that time, and an
+        exposure that began after it reads the guider as silent, the safe
+        reading (#1283)."""
+        now = time.time()
+        keys: list[tuple[float, float]] = []
+        for s in steps:
+            ra = pick(s, "RADistanceRawDisplay", "RADistanceRaw",
+                      "RADistanceArcsec", "RADistance", default=0) or 0
+            dec = pick(s, "DECDistanceRawDisplay", "DECDistanceRaw",
+                       "DECDistanceArcsec", "DECDistance", default=0) or 0
+            keys.append((float(ra), float(dec)))
+        old_keys = self._keys
+        shared, newest_first = self._overlap(keys)
+        if shared and keys != old_keys:
+            # Direction is learned only from a window that moved: an unchanged
+            # one is matched forward first and says nothing about it.
+            self._newest_first = newest_first
+
+        def fresh(ks, t):
+            return [{"t": t, "ra": round(ra * self._pixel_scale, 3),
+                     "dec": round(dec * self._pixel_scale, 3)}
+                    for ra, dec in ks]
+
+        if shared:
+            if newest_first:
+                recent = (fresh(keys[:len(keys) - shared], now)
+                          + self._recent[:shared])
+            else:
+                recent = (self._recent[len(self._recent) - shared:]
+                          + fresh(keys[shared:], now))
+            self._seen_at = now
+            self._unaligned = 0
+        else:
+            recent = fresh(keys, self._seen_at)
+            if not keys:
+                self._seen_at = now
+            elif old_keys:
+                self._note_unaligned()
+        self._recent = recent
+        self._keys = keys
+
+    def _note_unaligned(self) -> None:
+        self._unaligned += 1
+        if self._unaligned >= 3 and not self._warned:
+            self._warned = True
+            bus.log("warning",
+                    "successive NINA guide graphs do not line up, so guide "
+                    "steps cannot be dated and exposures will not be judged "
+                    "on guiding until they do", "guide")
+
+    def _overlap(self, keys: list[tuple[float, float]]
+                 ) -> tuple[int, bool]:
+        """How many steps the new window shares with the last one, and whether
+        the new steps are at its head (newest first): ``(0, False)`` when they
+        share less than a coincidence could explain (three steps, or the whole
+        last window). The forward shift (old tail equals new head) is tried
+        first, then the reverse (old head equals new tail), the longest run
+        each way."""
+        old = self._keys
+        floor = max(min(len(old), 3), 1)
+        longest = min(len(old), len(keys))
+        for n in range(longest, floor - 1, -1):
+            if old[len(old) - n:] == keys[:n]:
+                return n, False
+        for n in range(longest, floor - 1, -1):
+            if old[:n] == keys[len(keys) - n:]:
+                return n, True
+        return 0, False
+
+    def _newest(self, steps: list, n: int) -> list:
+        """The newest ``n`` of ``steps``, in the order NINA sent: the head when
+        the window was observed newest first, else the tail."""
+        return steps[:n] if self._newest_first else steps[-n:]
+
     def stats(self) -> GuideStats:
         import math
-        recent = self._recent
+        recent = self._newest(self._recent, 120)
         if recent:
-            ras = [s["ra"] for s in recent[-100:]]
-            decs = [s["dec"] for s in recent[-100:]]
+            newest = self._newest(recent, 100)
+            ras = [s["ra"] for s in newest]
+            decs = [s["dec"] for s in newest]
             rms_ra = math.sqrt(sum(r * r for r in ras) / len(ras))
             rms_dec = math.sqrt(sum(d * d for d in decs) / len(decs))
         else:
@@ -1086,7 +1188,7 @@ class NinaGuider(Guider):
             guiding=self._guiding,
             rms_ra=round(rms_ra, 2), rms_dec=round(rms_dec, 2),
             rms_total=round(math.hypot(rms_ra, rms_dec), 2),
-            snr=0.0, recent=recent[-120:],
+            snr=0.0, recent=recent,
             # UX-15: label px vs arcsec honestly — arcsec only when NINA actually
             # reported a PixelScale (mirrors native's image_scale_known gate); the
             # UI's `is_arcsec !== false` fallback can't save us since we publish the
