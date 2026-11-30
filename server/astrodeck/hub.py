@@ -8309,6 +8309,13 @@ class Hub:
             # The frame rides the failure (`_solve_frame_keys`).
             e.solve_frame = frame
             raise
+        # A SOLVED SKY HAS LIGHT (#1307). The last failed solve's no-light
+        # verdict stands for 300 s and was replaced only by a later failed
+        # solve's, so a sweep could be skipped under a sky that had just
+        # solved. Cleared here, before the sync: a refused sync does not
+        # un-solve the sky.
+        from .solve import light as _light
+        _light.clear_no_light(self)
         # ASTAP returns J2000. Sync the mount in the frame IT expects (JNOW for a
         # real Alpaca mount, else unchanged) so a plate-solve sync does not corrupt
         # a JNOW mount's alignment model by ~20 arcmin. The returned dict stays

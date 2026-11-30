@@ -29,6 +29,7 @@ WITHOUT changing any existing ETA/resume bookkeeping:
 from __future__ import annotations
 
 import asyncio
+import enum
 import functools
 import logging
 import math
@@ -11616,6 +11617,11 @@ class SequenceEngine:
         # a prior gated wait published (wave-3 §2).
         self._set_state(target=target.name, target_index=ti, detail=f"slewing to {target.name}",
                         schedule=None)
+        # THE TARGET BLOCK IS RUNNING BEFORE ITS LANE IS (#1321): it was named
+        # by its first step, so SLEW, AUTOFOCUS and GUIDE showed a word through
+        # the whole setup that their own block did not.
+        if target.block:
+            self._publish_stages({target.block: "running"})
         # THE SLEW NODE IS RUNNING FROM HERE (#1231): it compiles to no step,
         # so it is named where the slew and the centring are done. It says how
         # they ended just before the group's checks below, or is failed by the
@@ -23820,7 +23826,12 @@ class SequenceEngine:
         dark. It asks `_autofocus`, which says why and owes the probe-gated
         re-sweep, before the mount goes to another panel for it, and answers
         False so the hop's first acquisition is given back and the next hop
-        owes the sweep again."""
+        owes the sweep again.
+
+        THE SAME FOR THE TRAILING-FIELD VETO (#855, #1307). A sweep that did
+        not start because the guider is trailing the stars swept nothing, so
+        whatever veto declined it, `_autofocus` answers None and the hop
+        answers False: the first acquisition is given back, not charged."""
         if _light.no_light_just_now(self.hub) is not None:
             res = await self._autofocus("initial autofocus", target=site)
             return res is not None
@@ -23838,7 +23849,7 @@ class SequenceEngine:
                         f"sweep waits for the next hop", "sequence")
                 return False
         try:
-            await self._autofocus("initial autofocus", target=site)
+            res = await self._autofocus("initial autofocus", target=site)
         except StopTarget as e:
             if member is None or not getattr(target, "autofocus_skip_if_fresh",
                                              False):
@@ -23847,7 +23858,15 @@ class SequenceEngine:
                     f"{target.name}: {e}; a focus failure does not defer a "
                     f"panel, so this visit goes on at the focus the run has",
                     "sequence")
-        return True
+            return True
+        return res is not None
+
+    class SweepDeclined(enum.Enum):
+        """What `_autofocus_sweep` answers for an owed re-sweep whose probe
+        was DECLINED (#558, #1321): the field is too thin to try, which is a
+        decision not to sweep. Neither True (focus found) nor False (tried and
+        found none); only `_autofocus` reads it."""
+        PROBE = "probe"
 
     async def _autofocus(self, label: str, *, step=None,
                          target: Target | None = None,
@@ -23858,7 +23877,14 @@ class SequenceEngine:
         frame loop's refocus, the post-flip one and a rule's. It reads
         "running" through the sweep, then "done", or "failed" when the sweep
         found no focus or raised. A sweep cut off by a cancel or a safety
-        abort says nothing more: the terminal settle reads it."""
+        abort says nothing more: the terminal settle reads it.
+
+        A DECLINED PROBE READS "done" (#1321), as a sweep a veto declined does
+        (None): nothing was swept, so nothing failed, and the night log says
+        the probe was declined. "skipped" draws amber and the lane keeps it
+        for nothing that merely was not due. Its callers still get False, as
+        they always did: only the frame loop's owed re-sweep can be declined,
+        and it does not read the answer."""
         self._say_lane(target, "autofocus", "running")
         try:
             found = await self._autofocus_sweep(label, step=step, target=target,
@@ -23868,18 +23894,23 @@ class SequenceEngine:
         except Exception:
             self._say_lane(target, "autofocus", "failed")
             raise
+        if found is self.SweepDeclined.PROBE:
+            self._say_lane(target, "autofocus", "done")
+            return False
         self._say_lane(target, "autofocus", "failed" if found is False
                        else "done")
         return found
 
     async def _autofocus_sweep(self, label: str, *, step=None,
                                target: Target | None = None,
-                               resweep: bool = False) -> bool | None:
+                               resweep: bool = False
+                               ) -> bool | None | SweepDeclined:
         """Run one autofocus. Returns True if it found focus, False if it tried
         and did not (including a second consecutive sweep abandoned on a
         trailing field, see MAX_TRAIL_ABANDONS), None if it did not try, or
         abandoned a first sweep, because the guider was trailing the stars
-        (#855).
+        (#855), or `SweepDeclined.PROBE` if the owed re-sweep's probe was
+        declined (#1321).
 
         The return exists for the instruction dispatcher: an edge-triggered rule
         has to know whether its action actually addressed the condition, or a
@@ -24038,7 +24069,7 @@ class SequenceEngine:
                 self._sparse_resweep_next = (time.monotonic()
                                              + SPARSE_RESWEEP_EVERY_S)
                 self._say_probe_declined(label, result)
-                return False
+                return self.SweepDeclined.PROBE
             # Read with a default: a provider's result that predates the
             # field (or a stand-in for one) is simply not a sparse failure.
             if not result.success and getattr(result, "sparse_field", False):
