@@ -167,6 +167,24 @@ def _release(barrier: threading.Barrier) -> None:
         pass
 
 
+async def _until_held(inside: asyncio.Event, tick: asyncio.Task) -> None:
+    """Wait for the tick to reach ``hold``, or for the tick to end first.
+
+    A tick that ends first never sets ``inside``, and a bare ``inside.wait()``
+    waits on it for ever: the tick's exception sat unretrieved on its task and
+    the test hung until CI cancelled the shard (#1310). When the tick is done
+    its own result is raised, so the test fails as the exception that ended
+    the tick and not as a hang."""
+    held = asyncio.ensure_future(inside.wait())
+    try:
+        await asyncio.wait({held, tick}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        held.cancel()
+    if not inside.is_set():
+        tick.result()
+        raise AssertionError("the tick ended without reaching the ladder")
+
+
 def _missing(session_id: str, frame_ids) -> list[str]:
     on_disk = {fid for fid, _t, _s in _file_frames(session_id)}
     return [f for f in frame_ids if f not in on_disk]
@@ -375,7 +393,7 @@ async def test_control_continue_starts_first_and_resume_arm_is_refused(
     arm.hooks["hold"] = hold
     tick = asyncio.create_task(arm.tick())
     try:
-        await inside.wait()               # ResumeArm holds its copy
+        await _until_held(inside, tick)   # ResumeArm holds its copy
         r = await rig.run(fid)
         assert r.status_code == 200, r.text
         banked = [f.id for f in rig.bank([0, 1])]
