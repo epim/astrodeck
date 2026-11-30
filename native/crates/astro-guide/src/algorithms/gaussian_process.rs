@@ -354,8 +354,7 @@ impl GaussianProcessGuider {
         let mut variances = Vec::with_capacity(n - 1);
         let mut gear_error = Vec::with_capacity(n - 1);
         let mut sum_control = 0.0;
-        for i in 0..n - 1 {
-            let p = self.buffer[i];
+        for p in self.buffer.iter().take(n - 1) {
             sum_control += p.control;
             timestamps.push(p.timestamp);
             variances.push(p.variance);
