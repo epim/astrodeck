@@ -69,7 +69,7 @@ const { createElement, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useStore } = await import("../../../store");
 const { default: WcsStampPanel } = await import("../WcsStampPanel");
-const { WCS_FOLLOWS_SOLVER, WCS_FOLLOW_AGAIN } = await import("../../../lib/wcsStamp");
+const { wcsStampState, WCS_FOLLOW_AGAIN } = await import("../../../lib/wcsStamp");
 
 let passed = 0;
 let failed = 0;
@@ -116,7 +116,7 @@ await test("the panel says it follows the plate solver, and no longer that it is
   await seed("admin", { solve_saved_lights: true });
   const note = q("wcs-follows-solver");
   assert(note, "the panel says nothing about following the plate solver: no sentence");
-  eq(note.textContent.trim(), WCS_FOLLOWS_SOLVER, "the sentence is not the shared one");
+  eq(note.textContent.trim(), wcsStampState(true, false), "the sentence is not the shared one");
   assert(!String(container.textContent).includes("off by default"),
     "the panel still says the option is off by default");
 });
@@ -147,6 +147,44 @@ await test("a viewer sees the control locked and its press writes nothing", asyn
   eq(again.getAttribute("aria-disabled"), "true", "the control is live for a viewer");
   await press(again);
   eq(wcsPosts().length, 0, "a viewer's press wrote");
+});
+
+// #1311: the sentence says what the option is now and why, in each of the four
+// states the server's effective value and by_hand make. NAMED MUTANT: the
+// sentence for a followed value that ignores `enabled` (always "On because...").
+await test("the sentence says which way the option resolves, and whether that was by hand", async () => {
+  const want: [boolean, boolean, string][] = [
+    [true, false, "On because a plate solver is installed"],
+    [false, false, "Off because no plate solver was found"],
+    [true, true, "On, set by you"],
+    [false, true, "Off, set by you"],
+  ];
+  for (const [on, hand, start] of want) {
+    await seed("admin", { solve_saved_lights: on, solve_saved_lights_by_hand: hand });
+    const text = q("wcs-follows-solver").textContent.trim();
+    assert(text.startsWith(start), `on=${on} byHand=${hand}: said "${text}"`);
+  }
+});
+
+await test("a knob save posts no solve_saved_lights, and the toggle posts it", async () => {
+  await seed("admin", { solve_saved_lights: true, solve_saved_lights_by_hand: false });
+  const adv = [...container.querySelectorAll("button")].find((b: any) => b.getAttribute("aria-expanded") === "false");
+  await press(adv);
+  const astap = [...container.querySelectorAll("button")].find((b: any) => b.textContent.trim() === "ASTAP");
+  assert(astap, "no ASTAP choice in the advanced block");
+  await press(astap);
+  const sent = wcsPosts();
+  eq(sent.length, 1, `the knob did not post exactly once: ${JSON.stringify(sent)}`);
+  assert(!("solve_saved_lights" in sent[0].body),
+    `a knob save carried the toggle: ${JSON.stringify(sent[0].body)}`);
+  eq(sent[0].body.wcs_stamp.solver, "astap", "the knob value was not posted");
+  await seed("admin", { solve_saved_lights: true, solve_saved_lights_by_hand: false });
+  const sw = container.querySelector('[role="switch"], input[type="checkbox"]');
+  assert(sw, "no toggle found");
+  await press(sw);
+  const after = wcsPosts();
+  assert(after.length === 1 && after[0].body.solve_saved_lights === false,
+    `the toggle did not post its new value: ${JSON.stringify(after)}`);
 });
 
 await act(async () => { root.unmount(); });
