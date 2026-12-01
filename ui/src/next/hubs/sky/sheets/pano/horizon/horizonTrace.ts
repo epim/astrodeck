@@ -492,7 +492,7 @@ function columnRuns(col: ColData, seed: SkyModel, lumFrac: number, blueFrac: num
       // pinned by a test: a glint on top of a dark roof is skipped the same way.
       while (top < end && !(betweenSkyAnd(lum[top], here.lum, bodyLum, here.lumTol)
         && betweenSkyAnd(blue[top], here.blue, bodyBlue, here.blueTol))) top++;
-      top = settleOnStep(lum, top, start, end, bodyLum);
+      top = settleOnStep(lum, top, start, end, bodyLum, noise.lum);
       runs.push({ top, end, from: Math.max(top, start), noticed: start, grounded, qualifies });
       if (qualifies) return runs;
       // Stepped over: the run's rows never enter the window, and the model at each is the one standing when the
@@ -525,13 +525,27 @@ function columnRuns(col: ColData, seed: SkyModel, lumFrac: number, blueFrac: num
  *  sky itself darkens a little beside a crisp edge: a lumpy background walked the boundary up to 6 degrees above a tree crown.
  *  When one step of at most STEP_ROWS rows between `top` and the row the departure was noticed at carries STEP_SHARE of the whole
  *  drop from the sky above to the surface below, the step is the boundary and the climb above it was the sky's own texture.
- *  A ramp has no such step and keeps its climb. Luma only: `bodyLum` is the surface's. */
-const STEP_ROWS = 3, STEP_SHARE = 0.6, STEP_REACH_ROWS = 5 * R;
-function settleOnStep(lum: Float32Array, top: number, start: number, end: number, bodyLum: number): number {
+ *  A ramp has no such step and keeps its climb. Luma only: `bodyLum` is the surface's.
+ *  And only where the drop is one the raster can show (#1058): a wall of the sky's luma that differs in colour alone has a drop of a
+ *  level or so, "60 per cent of it" is then noise, and some row in the next 15 meets it by chance (the chart yard's wall top, moved
+ *  12 rows down). Under STEP_DROP_SIGMAS luma-noise sigmas the walk's own top stands. 10 is measured, not the walk's 3-sigma
+ *  allowance: in a scene of a colour-only wall with luma noise (sigma 2, `noiseLum` measured 1.98; the sweep is WP 16.1's step-bar
+ *  sweep, 8 noise seeds, drops of 2 to 14 sigmas, finder forced on against forced off) the finder puts the boundary more than 1 degree
+ *  LOW (sky called open over the wall) in 63 per cent of the wall's columns at 2 sigmas, 7 at 6, 2 at 7 and 0.3 at 9, in up to 8 of
+ *  8 seeds, up to 3.9 degrees low, and in none at 10 and above; the walk's own top never was. Under a 4 degree dimming of the sky
+ *  (the case the finder is for) it is never low, and from 7 sigmas it brings the boundary from 4.1 to 4.5 degrees too high to within
+ *  1.1 degrees. What the bar costs is that dimmed case between 3 and 10 sigmas: the walk's own top stands, every column of the wall up
+ *  to 4.5 degrees high (closed, the safe direction), where the finder leaves 35 to 59 per cent of
+ *  them more than a degree high (all of them without it) and none low. The bar is applied to each column's own measured drop,
+ *  which scatters by a level or two around the scene's: in the dimmed scene some columns settle from 10 sigmas and all do at 12.
+ *  Only a recording can say whether real soft walls fall in that range. `noiseLum` is the raster's own measure, so the bar moves
+ *  with a noisier sensor (the sweep at luma noise 4 gives the same table in sigmas). */
+const STEP_ROWS = 3, STEP_SHARE = 0.6, STEP_REACH_ROWS = 5 * R, STEP_DROP_SIGMAS = 10;
+function settleOnStep(lum: Float32Array, top: number, start: number, end: number, bodyLum: number, noiseLum: number): number {
   if (!Number.isFinite(bodyLum)) return top;
   const sky = medianRange(lum, top - 2 * R, top - 1);
   const drop = sky - bodyLum;
-  if (!Number.isFinite(sky) || !(Math.abs(drop) > 0)) return top;
+  if (!Number.isFinite(sky) || !(Math.abs(drop) >= STEP_DROP_SIGMAS * noiseLum)) return top;
   let best = top, bestShare = 0;
   const last = Math.min(end, start + STEP_REACH_ROWS);
   for (let y = top; y + STEP_ROWS <= last; y++) {
@@ -917,10 +931,42 @@ const SKIPPED_ROWS_MAX = 4 * R;
  *     branch with sky under it. Whether it is one of those or a disc the size of one cannot be told from the raster, and the
  *     two errors are not alike: published open under it, a bin tells the planner a target is visible through a tree.
  *     A bright one is a stripe or a cloud edge (`floatingBright`, the call `standsOut` makes) and is not asked about.
+ *   - a shorter dark floating run, at least `SLIVER_MIN_ROWS`, that a structure stands beside (`vouchedSliver`).
  *  Either way the bin is not Measured: when unsure it is not. */
-function stepObserved(chosen: ColumnRun, col: ColData, sky: SkyModel, wide: readonly ColumnRun[], boundaryRow: number): boolean {
+function stepObserved(chosen: ColumnRun, col: ColData, sky: SkyModel, wide: readonly ColumnRun[], boundaryRow: number,
+  ex: Extraction, x: number): boolean {
   if (chosen.top - chosen.noticed > SKIPPED_ROWS_MAX) return false;
-  return !wide.some(r => r.end < boundaryRow && !r.qualifies && r.end - r.top + 1 >= AZ_PERSIST_ROWS && !floatingBright(col, sky, r));
+  const above = wide.filter(r => r.end < boundaryRow && darkFloating(col, sky, r));
+  if (above.some(r => r.end - r.top + 1 >= AZ_PERSIST_ROWS)) return false;
+  return !above.some(r => r.end - r.top + 1 >= SLIVER_MIN_ROWS && vouchedSliver(ex, x, r));
+}
+
+/** A departure that stands on nothing and is not brighter than the sky: the run `stepObserved` asks about. */
+const darkFloating = (col: ColData, sky: SkyModel, run: ColumnRun): boolean => !run.qualifies && !floatingBright(col, sky, run);
+
+/** A dark floating run is the end of a structure when a column beside it shows the structure at full height (#1058, B2). The
+ *  chart yard's roof ends in a slab 3.7 degrees tall that grows to 6.3 within a degree of azimuth; under `AZ_PERSIST_ROWS` it
+ *  is a marking to the column alone, and published open under a roof. Four thresholds, each measured on the simulator's four
+ *  chart yard and treeline rasters (WP 16.1's sweep), each moved only by a recording:
+ *   - `SLIVER_MIN_ROWS`, 2 degrees: the smallest run asked about. No fixture raster separates 1 degree from 2 (the neighbour
+ *     test alone holds their counts); a synthetic column does, and pins it: a 1.2 degree run beside a full-height slab stays a
+ *     marking, a 2.4 degree one is vouched. 2 degrees is the width of a chart disc and 6 rows: under it a run is the one or two
+ *     rows by which an edge column's texture already grows it, and a neighbour would be vouching for noise.
+ *   - `SLIVER_NEIGHBOUR_ROWS`, 6 degrees: what "full height" is, the floor of `AZ_PERSIST_ROWS` that the walk already uses.
+ *   - `SLIVER_REACH_COLS`, 4 degrees of azimuth: the reach `anchored` gives a neighbour's vote; the slab grew from 3.7 to 6.3
+ *     degrees in 1 degree, a structure's edge is steep. A real roofline at a shallow angle would want more.
+ *   - `SLIVER_TOP_ROWS`, 6 degrees: how far apart in altitude two runs may be and be one slab; the roof's top edge climbs
+ *     as its end recedes, a disc 15 degrees away is another object. */
+const SLIVER_MIN_ROWS = 2 * R, SLIVER_NEIGHBOUR_ROWS = 6 * R, SLIVER_REACH_COLS = AZ_REACH, SLIVER_TOP_ROWS = 6 * R;
+function vouchedSliver(ex: Extraction, x: number, run: ColumnRun): boolean {
+  for (let d = -SLIVER_REACH_COLS; d <= SLIVER_REACH_COLS; d++) {
+    const a = ex.analysis((((x + d) % PANO_W) + PANO_W) % PANO_W);
+    if (a.col === null || a.model === null) continue;
+    for (const r of a.wide) {
+      if (darkFloating(a.col, a.model, r) && r.end - r.top + 1 >= SLIVER_NEIGHBOUR_ROWS && Math.abs(r.top - run.top) <= SLIVER_TOP_ROWS) return true;
+    }
+  }
+  return false;
 }
 
 /** Rows of the wide pass that are inside a departure, by absolute row: the rows that do NOT match the sky. */
@@ -993,7 +1039,7 @@ function extract(p: BandPanoramaLike, o: ExtractOptions): ColumnHorizon {
     } else if ((chosen !== null && !(contrast >= TRACE.measuredContrast)) || skyAbove < TRACE.skyAboveMeasuredDeg
       || !(sigma <= TRACE.measuredMaxSigmaDeg)) {
       out.state[x] = ColState.Low;
-    } else if (!stepObserved(chosen, a.col, a.model, a.wide, boundaryRow)) {
+    } else if (!stepObserved(chosen, a.col, a.model, a.wide, boundaryRow, ex, x)) {
       // #1058: a bin is Measured only where the walk saw the sky end. Here the boundary is not that step: rows that
       // departed from the sky stand above it, or a structure the walk could not account for does. The column is Unknown,
       // as one whose boundary is too faint to read is. The traced altitude stays in `alt` and so in the draft's
