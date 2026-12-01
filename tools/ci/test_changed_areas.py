@@ -457,6 +457,15 @@ class WorkflowRatchetTests(unittest.TestCase):
         flags = {name for name in outputs if not name.startswith("already-green-")}
         self.assertEqual(sorted(flags), sorted(self.areas))
 
+    def test_each_area_flag_is_that_areas_own_answer_and_no_other(self):
+        # A flag wired to another area's answer (`photosphere-sim: ${{ steps.areas.outputs.ui }}`)
+        # would make its job follow the wrong area: a change that touches only the first
+        # would skip it, and ci-ok would stay green. The sibling for the already-green flags
+        # is test_already_green.py::test_changes_exposes_one_already_green_flag_per_gated_job_and_the_list.
+        outputs = self.jobs["changes"]["outputs"]
+        for name in self.areas:
+            self.assertEqual(outputs[name].strip(), "${{ steps.areas.outputs.%s }}" % name, name)
+
 
 if __name__ == "__main__":
     unittest.main()
