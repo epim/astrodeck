@@ -61,7 +61,8 @@ test('the closed focal is the root of Theta(f) = T_true - Theta_gyro over the re
   for (const [prior, lockPct, bound, formulaPct] of [[1.0, -3.38, 1.0, 1.135], [1.3, 3.49, 1.12, 1.229]] as const) {
     const r = run({ priorScale: prior });
     assert.equal(r.focal.state, 'closed');
-    const lock = (r.focal.fMeasure / r.fTrue - 1) * 100, closed = Math.abs(r.focal.fBest / r.fTrue - 1) * 100;
+    // WP 16.2: the lock was `fMeasure`, which the closure now moves to the closed focal; the lock is the tracker's record of it.
+    const lock = ((r.tracker.closureFocal as NonNullable<typeof r.tracker.closureFocal>).fLock / r.fTrue - 1) * 100, closed = Math.abs(r.focal.fBest / r.fTrue - 1) * 100;
     assert.ok(Math.abs(lock - lockPct) < 0.05, `the lock's error ${lock.toFixed(2)} % (expected ${lockPct})`);
     assert.ok(closed < bound, `prior ${prior}: closed focal ${closed.toFixed(3)} % off, the 1 / f value was ${formulaPct} % (bound ${bound})`);
     assert.ok(closed < Math.abs(lock) * 0.35, `a good part of the lock's error is gone: ${closed.toFixed(3)} against ${Math.abs(lock).toFixed(2)}`);

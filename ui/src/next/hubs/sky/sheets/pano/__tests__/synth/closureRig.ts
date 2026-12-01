@@ -22,7 +22,7 @@ import { FocalEstimator, PRIOR_SD_PCT } from '../../focal';
 import { PoseTrack } from '../../poseTrack';
 import { basisFromQuat, headingDeg, qinv, qrotate, quatFromBasis } from '../../rotation';
 import { Tracker } from '../../tracker';
-import type { AnalysisFrame, AxisMapping, FocalLike, Intrinsics, Keyframe, Quat } from '../../types';
+import type { AnalysisFrame, AxisMapping, FocalLike, Intrinsics, Keyframe, Quat, TrackerOptions } from '../../types';
 import { DEFAULT_PAN, makeSynthScene, synthPan, type SynthPan, type SynthPanOptions, type SynthScene } from './synth';
 
 export const W = 180, H = 320;
@@ -127,6 +127,8 @@ export function lockedAt<T extends FocalEstimator>(f: T): T {
   return f;
 }
 /** A focal whose closure leaves the focal alone (and reports nothing): it isolates what the tracker does with the residual. */
+// WP 16.2: this double misstates the focal by design: the solve measures its edges at its own focal and the double answers the lock's, so `reintegrate` re-solves them
+// at the lock. What a ring on it still isolates is the linear distribution of the residual along the chain (trackerClosure's `held` ring); its focal is not the closure's.
 export class NoRefocal extends SpyFocal {
   override closeLoop(thetaImgDeg: number, thetaGyroDeg: number, trueDeg: number): { fNorm: number; gyroScale: number } {
     this.calls.push({ state: this.state, args: [thetaImgDeg, thetaGyroDeg, trueDeg], result: { fNorm: this.fBest, gyroScale: 0 } });
@@ -156,6 +158,10 @@ export interface RunOptions {
   frameGain?: (readNo: number) => readonly [number, number, number];
   /** Frames the camera never delivers (a stall: the sensors keep running and the tracker sees the axis jump). */
   skip?: (frameIndex: number, truth: Quat) => boolean;
+  /** A tracker built from the same options (a subclass that perturbs or counts the closure solve's aligner calls). */
+  makeTracker?: (o: TrackerOptions) => Tracker;
+  /** Stop the run, with no drain, at the first commit after which this is true, before that frame's pump: the ring as that commit left it. */
+  until?: (tracker: Tracker, frameIndex: number) => boolean;
 }
 export interface Run {
   pan: SynthPan; tracker: Tracker; focal: FocalLike; pano: BandPanorama; fTrue: number;
@@ -184,7 +190,8 @@ export function run(o: RunOptions = {}): Run {
   const firstPose: Quat[] = [];
   const paint = pano.paint.bind(pano);
   pano.paint = (s, nowMs) => { if (firstPose[s.id] === undefined) firstPose[s.id] = s.pose; return paint(s, nowMs); };
-  const tracker = new Tracker({ pano, focal, latency, frameW: W, frameH: H });
+  const trackerOptions: TrackerOptions = { pano, focal, latency, frameW: W, frameH: H };
+  const tracker = o.makeTracker ? o.makeTracker(trackerOptions) : new Tracker(trackerOptions);
 
   type Item = { t: number; frame?: number; obs?: Record<string, unknown> };
   const items: Item[] = [];
@@ -193,6 +200,7 @@ export function run(o: RunOptions = {}): Run {
   items.sort((a, b) => a.t - b.t || (a.obs ? -1 : 1));   // a reading before a frame at the same millisecond (replay.ts)
 
   let begun = false, reads = 0, lock: Run['lock'] = null, closedAt: Run['closedAt'] = null;
+  const result = (): Run => ({ pan, tracker, focal, pano, fTrue, reads, lock, clears, firstPose, closedAt, truth: kf => pan.frames[kf.frameId - 1].truth });
   for (const item of items) {
     if (item.obs) {
       const ob = item.obs;
@@ -227,10 +235,19 @@ export function run(o: RunOptions = {}): Run {
       const kf = tracker.commit();
       if (before === 'prior' && focal.state !== 'prior' && lock === null) lock = { kf: kf.id, ratios: focal.ratios };
       if (!wasClosed && tracker.loop.closed && closedAt === null) closedAt = { kf: kf.id, pending: tracker.pendingSlices, clears, frameIndex: index };
+      if (o.until && o.until(tracker, index)) return result();
     }
     tracker.pump(30);
+    // An image closure finishes inside a pump (the closure solve runs a few aligner calls a tick), so its moment is the first pump after it:
+    // the keyframe it closed at is the match's late end, and the whole ring is then queued for the repaint.
+    if (closedAt === null && tracker.loop.closed && tracker.loop.match) closedAt = { kf: tracker.loop.match.late, pending: tracker.pendingSlices, clears, frameIndex: index };
   }
-  return { pan, tracker, focal, pano, fTrue, reads, lock, clears, firstPose, closedAt, truth: kf => pan.frames[kf.frameId - 1].truth };
+  // The frames after the ring's last keyframe are few; a solve still in flight and the repaint it queued run out here, as the following frames would run them.
+  for (let guard = 0; (tracker.closing || tracker.pendingSlices > 0) && guard < 1000; guard++) {
+    tracker.pump(30);
+    if (closedAt === null && tracker.loop.closed && tracker.loop.match) closedAt = { kf: tracker.loop.match.late, pending: tracker.pendingSlices, clears, frameIndex: pan.frames.length - 1 };
+  }
+  return result();
 }
 
 /** The chain's yaw error at a keyframe: its pose's heading relative to keyframe 0's, minus the truth's turn times `scale`. */

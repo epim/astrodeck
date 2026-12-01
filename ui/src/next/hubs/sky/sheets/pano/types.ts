@@ -120,7 +120,13 @@ export interface FocalLike {
   readonly ratios: number;
   addRatio(imgYawDeg: number, gyroYawDeg: number): 'collecting' | 'locked-now' | 'locked';
   closeLoop(thetaImgDeg: number, thetaGyroDeg: number, trueDeg: number): { fNorm: number; gyroScale: number };
+  /** What the closure solve needs to withdraw a provisional `closeLoop` exactly (WP 16.2): a focal that has neither cannot be withdrawn, and the
+   *  tracker then shows no provisional closure for it. */
+  snapshot?(): FocalSnapshot;
+  restore?(s: FocalSnapshot): void;
 }
+/** Every value `closeLoop` changes. */
+export interface FocalSnapshot { measure: number; lockedAt: number; best: number; phase: FocalState; sd: number }
 
 // [block: types:pyramid] PANO/types.ts (T02): pyramid and phase correlation
 export interface Level { w: number; h: number; px: Uint8Array }   // luma 0..255, Rec. 601 as pixelLuminance
@@ -165,9 +171,17 @@ export interface Edge {
   qBA: Quat; covRad2: Float64Array; corr: Correspondence[]; zncc: number;
   meanA: [number, number, number]; meanB: [number, number, number]; n: number;
 }
+/** Why a ring is not closed by image: the last reason a closure was refused while the ring is open, or the reason it closed by gyro
+ *  (or, at Finish, did not close). 'not-locked' the focal never locked; 'no-partner' no early keyframe came within reach of the newest;
+ *  'no-match' every candidate was refused by the aligner or the gyro gate; 'low-zncc' the best match read under ACCEPT.closureZnccMin;
+ *  'not-converged' the closure solve did not settle in its passes; 'not-a-ring' its numbers did not describe a ring;
+ *  'ring-short' Finish came with under CLOSURE_MIN_DEG turned. Null once a ring closed by image. */
+export type LoopWhy = 'not-locked' | 'no-partner' | 'no-match' | 'low-zncc' | 'not-converged' | 'not-a-ring' | 'ring-short';
 export interface LoopState {
   closed: boolean;
   method: 'image' | 'gyro' | null;
+  why?: LoopWhy | null;                         // set by the tracker (absent only in fixtures)
+  matchZncc?: number | null;                    // the zncc of the closure match: the settled one when closed by image, else the best refused read that reached the zncc test
   preDeg: V3 | null;                            // residual before correction, rotation vector in degrees
   postDeg: number | null;                       // after correction: angle between the corrected chain's early-to-late rotation and the match
   match: { early: number; late: number } | null;   // keyframe ids of the accepted closure match

@@ -107,7 +107,7 @@ const SHAPE: Desc<ReportInput> = {
     },
     loop: {
       object: {
-        closed: 'bool', method: 'str', preDeg: { array: 'num' }, postDeg: 'num',
+        closed: 'bool', method: 'str', why: 'str', matchZncc: 'num', preDeg: { array: 'num' }, postDeg: 'num',
         match: { object: { early: 'num', late: 'num' } },
         unwrappedDeg: 'num',
       },
