@@ -134,6 +134,7 @@ const BANNER_KEYS: [OpticsKey, string][] = [
   ["guide_focal_length_mm", "Guide scope focal length"],
   ["aperture_mm", "Aperture"],
   ["reducer", "Reducer"],
+  ["guide_pixel_size_um", "Guide camera pixel size"],
 ];
 
 const FMT: Record<OpticsKey, (v: unknown) => string> = {
@@ -146,6 +147,7 @@ const FMT: Record<OpticsKey, (v: unknown) => string> = {
   telescope_name: (v) => `"${v}"`,
   aperture_mm: (v) => `${v} mm`,
   reducer: (v) => `${v}x`,
+  guide_pixel_size_um: (v) => `${v} um`,
 };
 
 /** The label for a stored solve provider the rig no longer offers - a driver
@@ -825,7 +827,7 @@ export function OpticsSheet(): JSX.Element {
       </Card>
 
       <Card>
-        <Field label="GUIDE SCOPE FOCAL LENGTH (mm)" hint="The GUIDE train, not the imaging one. Without it, guiding RMS is reported in pixels at an assumed 1″/px rather than in real arcseconds. Leave blank if you don't guide.">
+        <Field label="GUIDE SCOPE FOCAL LENGTH (mm)" hint="The GUIDE train, not the imaging one. Without it, a native guider reports guide RMS in pixels, and so does a PHD2 guider that has no pixel scale of its own. Leave blank if you don't guide.">
           <TextInput
             value={draft.guide_focal_length_mm == null ? "" : String(draft.guide_focal_length_mm)}
             onChange={(v) => {
@@ -837,6 +839,23 @@ export function OpticsSheet(): JSX.Element {
             mono
             lockedReason={editLock.lockedReason}
             data-testid="optics-guide-fl"
+          />
+        </Field>
+      </Card>
+
+      <Card>
+        <Field label="GUIDE CAMERA PIXEL SIZE (um)" hint="Pixel size of the guide camera, unbinned. With the guide scope focal length it gives a PHD2 guider an arcsecond scale when PHD2 reports none. A native guider reads its own camera and a NINA guider does not use this.">
+          <TextInput
+            value={draft.guide_pixel_size_um == null ? "" : String(draft.guide_pixel_size_um)}
+            onChange={(v) => {
+              const raw = v.trim();
+              patch({ guide_pixel_size_um: raw === "" ? null : Number(raw) || null });
+            }}
+            placeholder="not set"
+            ariaLabel="Guide camera pixel size in micrometres"
+            mono
+            lockedReason={editLock.lockedReason}
+            data-testid="optics-guide-px"
           />
         </Field>
       </Card>

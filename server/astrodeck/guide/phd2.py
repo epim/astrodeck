@@ -21,6 +21,9 @@ from typing import Any
 from ..aio import reap
 from ..events import bus
 from .base import GUIDE_TRACE_S, Guider, GuideStats
+from .scale import (PLAUSIBLE_SCALE_MAX_ARCSEC_PX, PLAUSIBLE_SCALE_MIN_ARCSEC_PX,
+                    derive_scale_arcsec_px, in_plausible_band,
+                    profile_guide_optics, scales_disagree)
 
 SETTLE = {"pixels": 1.5, "time": 8, "timeout": 60}
 
@@ -60,6 +63,11 @@ class PHD2Guider(Guider):
     #: PHD2 can flip its calibration for a meridian flip (P1-6).
     can_flip_calibration = True
 
+    #: The engine's once-per-run line for pixels names what this guider can use
+    #: (``Guider.scale_hint``): the profile's guide optics, or PHD2's own scale.
+    scale_hint = ("Set the guide scope focal length and guide camera pixel size "
+                  "in Settings > Optics, or the pixel scale in PHD2")
+
     # Reconnect backoff schedule (seconds) after an unexpected socket drop.
     _RECONNECT_BACKOFF = (1, 2, 5, 10, 20, 30)
 
@@ -73,6 +81,20 @@ class PHD2Guider(Guider):
         # we do not know PHD2's arcsec/px — audit #20: a made-up 2.0 constant
         # used to be stamped as fact on every guide sample.
         self._scale_known = bool(pixel_scale_arcsec and pixel_scale_arcsec > 0)
+        # #1284: where the scale in force came from: "override" (the constructor
+        # argument), "phd2" (its get_pixel_scale), "profile" (the guide optics,
+        # derived at the first sample of a connection), or "" (pixels). Only a
+        # "profile" scale is ever replaced; an override is never touched.
+        self._scale_source = "override" if self._scale_known else ""
+        #: PHD2's camera binning, or None when PHD2 did not give a usable one,
+        #: and why not. A derived scale needs it: the profile's pixel size is
+        #: unbinned and PHD2's samples are in binned pixels.
+        self._binning: int | None = None
+        self._binning_why = "PHD2 was not asked"
+        self._profile_resolved = False
+        self._profile_pair: tuple[float, float] | None = None
+        self._profile_scale_binning: int | None = None
+        self._profile_unused_said = False
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._rpc_id = itertools.count(1)
@@ -108,6 +130,7 @@ class PHD2Guider(Guider):
         self.connected = True
         await self._refresh_app_state()
         await self._refresh_pixel_scale()
+        await self._begin_connection_scale()
         bus.log("info", f"connected to PHD2 at {self.host}:{self.port}", "guide")
 
     async def _refresh_app_state(self) -> None:
@@ -138,9 +161,157 @@ class PHD2Guider(Guider):
             scale = await self._rpc("get_pixel_scale", timeout=5)
         except Exception:
             return
-        if isinstance(scale, (int, float)) and scale > 0 and not self._scale_known:
+        if (isinstance(scale, (int, float)) and scale > 0
+                and self._scale_source != "override"):
+            # Its own report beats a scale derived from the profile (#1284).
             self.pixel_scale = float(scale)
             self._scale_known = True
+            self._scale_source = "phd2"
+
+    async def _begin_connection_scale(self) -> None:
+        """A (re)connection: ask the binning and let the first sample settle
+        the profile scale again, with one line per connection."""
+        await self._refresh_camera_binning()
+        self._profile_resolved = False
+        self._profile_unused_said = False
+        if self._scale_source == "profile":
+            await self._follow_binning(asked=True)
+
+    async def _refresh_camera_binning(self) -> None:
+        """Ask PHD2 for its guide camera binning (``get_camera_binning``).
+
+        Anything but a whole number of at least 1 leaves the binning UNKNOWN and
+        records why: an error reply, no answer, null, a non-integer, a value
+        below 1. Unknown binning means no scale is derived from the profile
+        (#1284), because a derived scale could be off by the binning factor.
+        Whether a live PHD2 answers this method is owed a live check, so every
+        way it can fail lands here. Never raises out of connect."""
+        self._binning = None
+        try:
+            binning = await self._rpc("get_camera_binning", timeout=5)
+        except asyncio.TimeoutError:
+            self._binning_why = "no answer"
+            return
+        except RuntimeError:
+            self._binning_why = "an error reply"
+            return
+        except Exception:
+            self._binning_why = "the request failed"
+            return
+        if binning is None:
+            self._binning_why = "null"
+        elif isinstance(binning, bool) or not isinstance(binning, int):
+            self._binning_why = "a value that is not a whole number"
+        elif binning < 1:
+            self._binning_why = "a value below 1"
+        else:
+            self._binning = binning
+
+    def _say_profile_unused(self, reason: str) -> None:
+        """One line per connection: the profile's guide scale was not used."""
+        if self._profile_unused_said:
+            return
+        self._profile_unused_said = True
+        bus.log("warning",
+                f"The profile's guide scale was not used: {reason}. Set the "
+                f"pixel scale in PHD2.", "guide")
+
+    def _derived_profile_scale(self, fl: float, px: float) -> float | None:
+        """The scale the profile pair gives at PHD2's binning, or None with the
+        one line saying why not."""
+        if self._binning is None:
+            self._say_profile_unused(
+                f"PHD2 did not report its camera binning ({self._binning_why})")
+            return None
+        scale = derive_scale_arcsec_px(fl, px, self._binning)
+        if scale is None or not in_plausible_band(scale):
+            got = ("no usable scale" if scale is None
+                   else f"{scale:.3g} arcsec/px")
+            self._say_profile_unused(
+                f"the guide optics ({fl:g} mm, {px:g} um, bin {self._binning}) "
+                f"give {got}, outside {PLAUSIBLE_SCALE_MIN_ARCSEC_PX:g} to "
+                f"{PLAUSIBLE_SCALE_MAX_ARCSEC_PX:g} arcsec/px")
+            return None
+        return scale
+
+    def _resolve_profile_scale(self) -> None:
+        """At the FIRST sample of a connection, settle where the scale comes
+        from (#1284).
+
+        Read here and not at connect: the hub connects the guider before the
+        active-profile pointer moves, so a connect-time read returns the profile
+        being switched AWAY from. The first sample arrives after activation.
+        Once per connection, never mid-stream: the trace holds one unit.
+
+        A scale PHD2 reported (or an override) always wins; the profile pair is
+        then only compared with it. Otherwise the pair, at PHD2's binning, is
+        installed. Never raises: this runs inside the socket reader, and a raise
+        there would be read as a dropped connection."""
+        if self._profile_resolved:
+            return
+        self._profile_resolved = True
+        try:
+            fl, px = profile_guide_optics()
+            if not (fl and px):
+                return
+            if self._scale_known:
+                self._compare_with_reported(fl, px)
+                return
+            scale = self._derived_profile_scale(fl, px)
+            if scale is None:
+                return
+            self.pixel_scale = scale
+            self._scale_known = True
+            self._scale_source = "profile"
+            self._profile_pair = (fl, px)
+            self._profile_scale_binning = self._binning
+            bus.log("info",
+                    f"PHD2 reported no pixel scale; using {scale:.2f} arcsec/px "
+                    f"from the profile's guide optics.", "guide")
+        except Exception as e:
+            bus.log("warning",
+                    f"The profile's guide scale could not be read "
+                    f"({type(e).__name__}); guide RMS stays as PHD2 reports it.",
+                    "guide")
+
+    def _compare_with_reported(self, fl: float, px: float) -> None:
+        """PHD2's scale is in force: say once if the profile pair disagrees.
+        Silent when the binning is unknown (the pair cannot be compared)."""
+        if self._binning is None:
+            return
+        derived = derive_scale_arcsec_px(fl, px, self._binning)
+        if derived is not None and scales_disagree(derived, self.pixel_scale):
+            bus.log("warning",
+                    f"PHD2 reports {self.pixel_scale:.2f} arcsec/px; the "
+                    f"profile's guide optics give {derived:.2f}. Using PHD2's "
+                    f"figure. Check the focal length, pixel size and binning.",
+                    "guide")
+
+    async def _follow_binning(self, asked: bool = False) -> None:
+        """With a derived scale in force, read the binning again (unless the
+        caller just did): a changed binning re-derives the scale (both are
+        arcsec, so the trace stays one unit); a binning that can no longer be
+        read drops back to pixels and clears the trace, which would otherwise
+        hold both units."""
+        if self._scale_source != "profile":
+            return
+        if not asked:
+            await self._refresh_camera_binning()
+        if self._binning == self._profile_scale_binning:
+            return
+        scale = (self._derived_profile_scale(*self._profile_pair)
+                 if self._profile_pair else None)
+        if scale is not None:
+            self.pixel_scale = scale
+            self._profile_scale_binning = self._binning
+            bus.log("warning",
+                    f"PHD2's camera binning changed; the guide scale is now "
+                    f"{scale:.2f} arcsec/px.", "guide")
+            return
+        self.pixel_scale = 1.0
+        self._scale_known = False
+        self._scale_source = ""
+        self._samples.clear()
 
     async def disconnect(self) -> None:
         self._closing = True
@@ -251,6 +422,7 @@ class PHD2Guider(Guider):
             self.connected = True
             await self._refresh_app_state()
             await self._refresh_pixel_scale()
+            await self._begin_connection_scale()
             bus.log("info", f"reconnected to PHD2 at {self.host}:{self.port}",
                     "guide")
             return
@@ -258,6 +430,7 @@ class PHD2Guider(Guider):
     def _handle_event(self, ev: dict[str, Any]) -> None:
         kind = ev.get("Event")
         if kind == "GuideStep":
+            self._resolve_profile_scale()
             # A GuideStep is emitted ONLY while PHD2 is actively guiding. Real
             # PHD2 sends AppState only in the initial connect burst, never on a
             # later StartGuiding, so treat an arriving GuideStep as proof of
@@ -343,6 +516,7 @@ class PHD2Guider(Guider):
     # -------------------------------------------------------------- commands
 
     async def start_guiding(self) -> None:
+        await self._follow_binning()
         self._settle_done.clear()
         self._settle_error = None
         await self._rpc("guide", [SETTLE, False])

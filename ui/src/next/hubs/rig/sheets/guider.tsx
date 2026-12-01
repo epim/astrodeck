@@ -56,8 +56,9 @@ import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { api } from "../../../../api";
 import {
   useStore, useStatus, useGuide, useProviders, useGuideRms, useGuideRecent,
-  useGuideRmsByKind, useGuideAssistant, useFrameSettings, usePlan,
+  useGuideRmsByKind, useGuideAssistant, useFrameSettings, usePlan, useConfig,
 } from "../../../../store";
+import { pixelsExplanation } from "../../../../lib/guideScaleNotice";
 import type { CalibrationReport, GuideStats } from "../../../../types";
 import { accessPhrase, resolveRoleConnected, useCan } from "../../../../lib/caps";
 import { useBusy, useBusyLanes, useBusyOrPending } from "../../../../lib/useBusy";
@@ -115,11 +116,6 @@ const FOOTER_NOTE =
   + "guide star between targets. Recalibration is only needed after you move the "
   + "guide camera.";
 
-/** Why the numbers are pixels. The fix lives in the Optics sheet, which is where
- *  the guide-scope focal length belongs (GAP-2 "Partial - imaging train"). */
-const PIXELS_NOTE =
-  "RMS is in guide-camera pixels, not arcsec - the guide scope's focal length is "
-  + "not set. Set it in Optics and these numbers become arcsec.";
 
 const OFFSET_NOTE =
   "Solves both cameras where the mount is pointing now and reports how far the "
@@ -254,6 +250,7 @@ function useGuideConfig(connected: boolean, canRead: boolean): {
 // ==================================================================== the sheet
 
 export function GuiderSheet(): JSX.Element {
+  const config = useConfig();
   const status = useStatus();
   const guide = useGuide();
   const providers = useProviders();
@@ -557,9 +554,11 @@ export function GuiderSheet(): JSX.Element {
           {narration.verdict && <Note tone={narration.tone === "neutral" ? "dim" : narration.tone}>{narration.verdict}</Note>}
           {stats && !isArcsec && (
             <>
-              <Note tone="warn" data-testid="guider-pixels-note">{PIXELS_NOTE}</Note>
+              <Note tone="warn" data-testid="guider-pixels-note">
+                {pixelsExplanation(config?.guide_scale)}
+              </Note>
               <ActionButton kind="ghost" onPress={() => nav.go("/settings/general/optics")}>
-                SET THE GUIDE SCOPE FL
+                SET GUIDE OPTICS
               </ActionButton>
             </>
           )}

@@ -103,6 +103,8 @@ const CONFIG = {
     // them; the banner had no row for either until the wave-2 review.
     "optics.aperture_mm": entry({ value: 106, layer: "profile", profile: 106, config: 72, ...PROFILE }),
     "optics.reducer": entry({ value: 0.8, layer: "profile", profile: 0.8, config: 1, ...PROFILE }),
+    // #1284: the guide camera pixel size joins the same whole-block swap.
+    "optics.guide_pixel_size_um": entry({ value: 2.9, layer: "profile", profile: 2.9, config: null, ...PROFILE }),
   },
 };
 
