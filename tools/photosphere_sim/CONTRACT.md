@@ -955,9 +955,14 @@ which scanners exist.
   the truth maximum of the bin), before to after: `chartyard-pan1-41` 18 to 14,
   `treeline-pan1-41` 2 to 2, `chartyard-pan1-41-sg0` 16 to 11, a chart yard
   without the stabiliser 4 to 1; Measured bins 377 to 372, 690 to 690, 362 to
-  357, 379 to 375. The bins that remain on the stabilised chart yard come from a
-  1.8 degree registration offset the tracer cannot see (the stabiliser, #1055);
-  the stabiliser-free control's missed roof is #1408.
+  357, 379 to 375. Of the 14 false-open Measured bins that remain on the
+  stabilised chart yard, 13 are explained by a 1.8 degree registration offset
+  the tracer cannot see (the stabiliser, #1055): each publishes what the truth is
+  1.8 degrees earlier in azimuth. The 14th, bin 217, is the first columns of the
+  roof, which the panorama shows at least 2.3 degrees late and, in those
+  columns, as open sky with no run for a rule to act on. The bins are listed in
+  `fixtures/README.md` of the tracer's tests; the stabiliser-free control's
+  missed roof is #1408.
 - `columns.json`: legacy only.
 - `events.jsonl`: the legacy fields
   `{t_ms, frame_id, compass_ready, tilt_ready, aim, basis, frame_count, cue}`,

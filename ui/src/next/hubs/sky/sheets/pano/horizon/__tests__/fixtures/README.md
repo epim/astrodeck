@@ -39,4 +39,31 @@ without it and 1.69 with it.
 The raster has no placement sigma (the PNG does not carry the sigma plane), so the test gives the tracer a flat 0.10 degree.
 The false-open counts through that path equal the full replay's (18, 2 and 4 before WP 16.1).
 
+## The false-open Measured bins that remain (pinned by `w16_1CaseRasters.test.ts`)
+
+A bin is false-open when it is Measured and published more than 2 degrees under the truth maximum of the bin. After B1 and B2:
+
+| fixture | bins |
+|---|---|
+| `chartyard-pan1-41` (14) | 48 49 50 213 214 215 216 217 583 584 585 620 621 622 |
+| `treeline-pan1-41` (2) | 591 707 |
+| `chartyard-pan1-41-noeis` (1) | 506 |
+
+The same lists come from the real scanner's replay of the four built cases (chart yard, treeline, noeis; the gyro-exact variant
+has 48 49 50 213 214 215 216 217 583 584 585). Before WP 16.1 the chart yard also had 51, 175, 218 and 219 (18 in all), the
+noeis fixture 213, 214 and 215 (4), the treeline the same two.
+
+Chart yard, against the truth at the azimuth 1.8 degrees earlier (the offset the stabiliser causes, #1055; measured by the
+landmarks, median 1.69 degrees): the published altitude of 13 of the 14 agrees with it to within 0.5 degree. Those are bins
+48 49 50 (west edge of the canopy sphere, published 10.4 to 12.7 where the hill stands), 213 214 215 216 (the wall top at 25
+degrees under the roof's end), 583 584 585 (the far end of the 4 degree hill) and 620 621 622 (the near pole, 0.6 degree wide,
+published 7.1 where the hill stands). Bin 217 is the roof's first columns: truth 48.1 at 1.8 degrees earlier, 24.7 only at 2.3
+or more; its columns hold the wall top and no run above it, and the first run (4.0 degrees tall) is in the next column. The
+other bins cannot be put down to an offset: noeis bin 506 is the roof's west end falling inside the bin (the case's offset
+is -0.1 degree and 0.1 degree either way leaves it 47.5 under: published 0.0 against truth 47.6 to 47.9) and treeline bin 591 is the notch between two crowns, whose
+edge stands in the panorama 0.2 to 0.3 degree later than the bin's columns (a 4.3 degree run in the next column); treeline bin
+707 agrees with the truth at the azimuth 0.6 degree later (the case's own offset is -0.6), and 591 is 10.7 under it either way. In none of the 17 bins' columns (28 chart yard columns, 4 treeline, 2 noeis) does a dark floating run of 2 degrees or more stand
+above the boundary: the floating runs there are bright (chart stripes, which the walk ignores, and at noeis 506 a 2.7 degree run it
+classed bright) or there is none, so neither WP 11.3's rule nor B2 has anything to act on.
+
 Also here: `chartyard-reference-720.json`, the truth of the committed `chartyard-shortpan-60` fixture, used by `simplify.test.ts`.

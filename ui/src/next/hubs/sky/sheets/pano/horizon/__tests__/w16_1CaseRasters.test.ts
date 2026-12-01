@@ -6,13 +6,14 @@
 // browser. The raster has no placement sigma (the PNG does not carry it), so a flat 0.10 degree stands in for it; the
 // false-open counts through this path equal the full replay's.
 //
-// What is pinned, per fixture, exactly: the false-open Measured bins (Measured and published more than 2 degrees under the
-// truth maximum of the bin), the Measured bins, the Low bins and the Unknown bins. Both directions are pinned. A rule that
-// reaches zero false-open by closing sky moves Measured down; a rule that lets a wall through moves false-open up; a vouched
-// sliver that becomes Unknown instead of Low moves the pair of them.
+// What is pinned, per fixture, exactly: WHICH bins are false-open Measured (Measured and published more than 2 degrees under
+// the truth maximum of the bin) and how many, and the counts of Measured, Low and Unknown bins. Both directions are pinned. A rule
+// that reaches zero false-open by closing sky moves Measured down; a rule that lets a wall through moves false-open up; a rule that
+// closes one false-open bin and opens another keeps the count and changes the list, which the message names; a vouched sliver that
+// becomes Unknown instead of Low moves the pair of them. The bins that stay false-open are the ones fixtures/README.md accounts for.
 //
 // Mutants this file must catch:
-//   - B1 removed (the step finder acting on any non-zero drop): the chart yard's false-open count moves from 14 to 15;
+//   - B1 removed (the step finder acting on any non-zero drop): bin 175 appears on the chart yard, 14 false-open bins to 15;
 //   - B2 removed: the chart yard's false-open count moves from 14 to 17 (B1 alone) and the noeis fixture's from 1 to 4;
 //   - B2's neighbour condition removed (every dark run of 2 degrees or more vetoes) and B2's reach widened to the whole
 //     panorama: the chart yard's Measured count moves down, 375 to 371;
@@ -34,21 +35,22 @@ let passed = 0;
 function test(name: string, fn: () => void) { fn(); passed++; console.log(`PASS ${name}`); }
 
 interface Counts { falseOpen: number; measured: number; low: number; unknown: number }
+interface Result extends Counts { falseOpenBins: number[] }
 
 /** Pinned on origin/main e430d497 plus WP 16.1 (B1 and B2). The first number of each comment is what main published before. */
-const PINNED: Record<string, Counts> = {
-  // before: false-open 18, Measured 380, Low 20, Unknown 30
-  'chartyard-pan1-41': { falseOpen: 14, measured: 375, low: 19, unknown: 36 },
+const PINNED: Record<string, Counts & { bins: number[] }> = {
+  // before: false-open 18 (the 14 below and 51, 175, 218, 219), Measured 380, Low 20, Unknown 30
+  'chartyard-pan1-41': { bins: [48, 49, 50, 213, 214, 215, 216, 217, 583, 584, 585, 620, 621, 622], falseOpen: 14, measured: 375, low: 19, unknown: 36 },
   // before: false-open 2, Measured 692, Low 15, Unknown 10 (two Low bins, 592 and 667, are Unknown now: a vouched sliver
   //   offers no traced suggestion, which under a crown edge would have been false-open if accepted)
-  'treeline-pan1-41': { falseOpen: 2, measured: 692, low: 13, unknown: 12 },
-  // before: false-open 4, Measured 383, Low 29, Unknown 25
-  'chartyard-pan1-41-noeis': { falseOpen: 1, measured: 379, low: 28, unknown: 30 },
+  'treeline-pan1-41': { bins: [591, 707], falseOpen: 2, measured: 692, low: 13, unknown: 12 },
+  // before: false-open 4 (506 and 213, 214, 215), Measured 383, Low 29, Unknown 25
+  'chartyard-pan1-41-noeis': { bins: [506], falseOpen: 1, measured: 379, low: 28, unknown: 30 },
 };
 
 const FIXTURES = new URL('./fixtures/', import.meta.url);
 
-function countsOf(id: string): Counts {
+function countsOf(id: string): Result {
   const png = decodePng(readFileSync(new URL(`${id}.panorama.png`, FIXTURES)));
   const rgba = new Uint8ClampedArray(png.pixels);
   const rowAlt = (y: number) => 90 - y * 100 / (PANO_H - 1);
@@ -65,11 +67,11 @@ function countsOf(id: string): Counts {
   const draft = binProfile(tracer.extract(pano, { focalSdPct: 0.6, axisAltDeg: 23 }));
   const truth = (JSON.parse(readFileSync(new URL(`${id}.truth720.json`, FIXTURES), 'utf8')) as { bins: number; alt: number[] }).alt;
   assert.equal(truth.length, 720);
-  const out: Counts = { falseOpen: 0, measured: 0, low: 0, unknown: 0 };
+  const out: Result = { falseOpen: 0, measured: 0, low: 0, unknown: 0, falseOpenBins: [] };
   for (let i = 0; i < 720; i++) {
     if (draft.state[i] === BinState.Measured) {
       out.measured++;
-      if (truth[i] - draft.alt[i] > 2) out.falseOpen++;
+      if (truth[i] - draft.alt[i] > 2) { out.falseOpen++; out.falseOpenBins.push(i); }
     } else if (draft.state[i] === BinState.Low) out.low++;
     else if (draft.state[i] === BinState.Unknown) out.unknown++;
   }
@@ -89,8 +91,14 @@ for (const id of Object.keys(PINNED)) {
   test(`${id}: false-open, Measured, Low and Unknown bins are exactly the pinned numbers`, () => {
     // Mutation: see the header; each of B1, B2, B2's neighbour condition and WP 11.3's step test moves at least one number.
     const got = countsOf(id);
-    for (const key of Object.keys(PINNED[id]) as (keyof Counts)[]) {
-      const want = PINNED[id][key];
+    const appeared = got.falseOpenBins.filter(b => !PINNED[id].bins.includes(b));
+    const gone = PINNED[id].bins.filter(b => !got.falseOpenBins.includes(b));
+    assert.ok(appeared.length === 0 && gone.length === 0,
+      `${id} false-open bins changed: appeared [${appeared.join(' ')}], gone [${gone.join(' ')}]. An appeared bin is published open under a `
+      + 'structure, the unsafe direction: a rule let a wall, a roof or a crown through (or swapped it for one it closed). A bin that is gone '
+      + 'is safer, but check Measured did not fall with it: a rule must not buy its zeros by closing sky.');
+    for (const key of ['falseOpen', 'measured', 'low', 'unknown'] as (keyof Counts)[]) {
+      const want: number = PINNED[id][key];
       const way = got[key] < want ? 'down' : 'up';
       assert.equal(got[key], want, `${id} ${key} is ${got[key]}, pinned ${want}: it moved ${way}, ${MEANING[key][got[key] < want ? 0 : 1]}`);
     }
