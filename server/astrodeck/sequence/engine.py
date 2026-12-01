@@ -3062,6 +3062,20 @@ class SequenceEngine:
         self._set_state(state="paused", detail="paused by you — it waits here "
                                                "until you resume it")
 
+    def _restart_frame_clock(self) -> None:
+        """A wait in which no frame was expected has ended: the run's silence
+        until now is not evidence, so the frame clock starts again (#1383).
+
+        Two readers hold that clock against the run: the silent-camera rule at
+        the reconnect gate and the no-progress watchdog. A pause, a hold or a
+        reconnect is time nobody asked the camera for a frame, yet each returns
+        into the frame loop with `_progress_expected` still true, where the
+        gate would find the whole wait on the clock: any wait over the silent
+        bound reopened a camera that never stopped answering, and one over the
+        watchdog's threshold tripped it the moment the run went on. Called
+        where each such wait ends, so that a gate after it measures from there."""
+        self._last_frame_at = time.time()
+
     def resume(self) -> None:
         # Same window, worse consequence: a resume during the teardown would
         # publish state="running" (with a full live ETA) for a run that has been
@@ -3072,6 +3086,7 @@ class SequenceEngine:
         if self._pause_started_at is not None:
             self._paused_accum_s += time.time() - self._pause_started_at
             self._pause_started_at = None
+            self._restart_frame_clock()
         # THE ONLY EXIT FROM paused_by_operator (D-A, #880): the ladder is
         # told here, and the arming a halt took away is put back.
         was_halted = self._ladder.resumed()
@@ -13663,6 +13678,11 @@ class SequenceEngine:
         await self._apply_filter(step)
 
         i = self._done.get(key, 0)
+        # THE FRAME IN FLIGHT HAS ALREADY BEEN HEALED ONCE (#16). Local to
+        # this visit, so it cannot leak across a target, a step or a run, and
+        # cleared by any exposure that returns, so a later frame is healed
+        # afresh.
+        healed_once = False
 
         def _visit_done() -> bool:
             # BOUNDED BY ATTEMPTS, not by accepted frames. A step whose frames
@@ -13857,7 +13877,30 @@ class SequenceEngine:
                                    f"{step.exposure_s:g}s  [{shown}/{step.count}]")
             self._hold_step = step
             shot_at = time.time()
-            info = await self._capture(step, target)
+            try:
+                info = await self._capture(step, target)
+            except SafetyAbort:
+                raise
+            except DeviceError as e:
+                # A camera that fails IN the exposure is healed and the frame
+                # taken again, round the loop so that every gate above looks
+                # again: a reconnect takes as long as it takes, and the
+                # weather, the window, the flip and the camera turn may have
+                # changed while it did (#16, D-6). LIGHT FRAMES ONLY: a
+                # calibration frame that fails in the exposure still ends the
+                # run, because `_run_calibration` has no round-the-loop path.
+                # It engages for the backends whose `connected` is a
+                # measurement (the native cameras, the Alpaca transport);
+                # NINA, ASIAIR and the Alpaca imageready timeout leave it
+                # true, so they end the run as before (#1385).
+                if healed_once or not await self._heal_failed_exposure(e):
+                    raise
+                healed_once = True
+                self._end_discarded_frame()
+                # The retake's wall time holds the reconnect: not overhead.
+                self._frame_had_event = True
+                continue
+            healed_once = False
             # A SAVED LIGHT HAS COMPLETED (#1333): the stale notice
             # (`_say_if_stale`) counts these, started after the newest solve
             # was exposed. Here and nowhere else: `_run_step` is the only loop
@@ -14499,6 +14542,30 @@ class SequenceEngine:
         # the same stale clock and reconnects on each one.
         self._last_frame_at = time.time()
         return True
+
+    async def _heal_failed_exposure(self, error: DeviceError) -> bool:
+        """Heal the imaging camera after an exposure failed in it, and say
+        whether the frame may be taken again (#16).
+
+        Only when ``reconnect_resume`` is on and the camera now reads NOT
+        connected: a refusal from a camera that still reads connected is not
+        a drop, and nothing is retried. The healing is the reconnect gate's
+        own, so it heals the same roles by the same rules; when it cannot, its
+        SafetyAbort propagates, and an unhealed drop ends the run the way one
+        measured between frames does (the abort's wind-down, which parks).
+        The hub's camera is read again after the gate, because a reconnect may
+        put a new device object in the role."""
+        cfg = self._cfg
+        cam = self.hub.devices.get("camera")
+        if (cfg is None or not cfg.escalation.reconnect_resume or cam is None
+                or getattr(cam, "connected", False)):
+            return False
+        bus.log("warning", f"the exposure failed ({error}) and the camera now "
+                           f"reads dropped: reconnecting it and taking the "
+                           f"frame again", "sequence")
+        await self._reconnect_gate()
+        self._restart_frame_clock()
+        return bool(getattr(self.hub.devices.get("camera"), "connected", False))
 
     async def _reconnect_gate(self) -> None:
         """Heal a device that has dropped out, before the next exposure needs it.
@@ -15318,6 +15385,7 @@ class SequenceEngine:
                                         "(tracking on, re-center, restart guiding)",
                                 "sequence")
                         await self._setup_target(ti, target)
+                    self._restart_frame_clock()
                     self._set_state(state="running", detail="resumed (safe)")
                     return
             else:
@@ -16153,6 +16221,7 @@ class SequenceEngine:
                 # puts back what it finds, which is then this filter, and the
                 # target's first step sets its own at the top of `_run_step`.
                 await self._restore_beam(f"{held_min:.0f} min cloud hold")
+                self._restart_frame_clock()
                 self._set_state(state="running", hold=None,
                                 detail=f"resumed after {held_min:.0f} min of cloud")
                 return
