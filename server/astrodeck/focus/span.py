@@ -82,6 +82,15 @@ OUTER_SIZE_FACTOR = 8.0
 STEP_MIN = 25
 STEP_MAX = 1500
 
+#: How many times the engine may shrink a sweep whose outer point cannot be
+#: measured (#1306), before it behaves as it always did. Each cap halves the
+#: outer distance, so the outer point reads about 8x, 4x, then 2x the in-focus
+#: size, and 2x still clears ``curve_verdict``'s wing (``WING_RISE_FRAC``,
+#: 1.5x the tip); a third halving would not. Two caps take a sweep from the
+#: 8x the sizing rule asks for to a field that shows only 2x, which is as far
+#: as a V can be read. ``STEP_MIN`` is the floor each cap respects.
+MAX_OUTER_CAPS = 2
+
 #: How many arm points a slope needs before it is a measurement. Below this it
 #: is one or two frames' opinion, and the whole point of the calibration is that
 #: the next sweep BELIEVES it.

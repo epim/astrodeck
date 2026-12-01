@@ -170,7 +170,9 @@ class RunPolicy:
                 for f in MOVED_FIELDS}
 
     def eccentricity_reject_reason(self, info: Any,
-                                   guide_rms: float | None = None) -> str | None:
+                                   guide_rms: float | None = None, *,
+                                   turn: tuple[float, float, float] | None
+                                   = None) -> str | None:
         """Why this frame fails the eccentricity gate, or ``None`` to keep it.
 
         Reads the grader's ``ecc`` (the median over the trusted mid-bright
@@ -220,18 +222,49 @@ class RunPolicy:
 
         rms_tail = (f'; guide RMS {guide_rms:.1f}"'
                     if guide_rms is not None else "")
+        cause = _cause_words(turn)
 
         ecc = info.get("ecc")
         if ecc is not None and float(ecc) > ceiling:
             return (f"frame eccentricity median {float(ecc):.2f} above ceiling "
-                    f"{ceiling:.2f}{tail} - defocus or trailing{rms_tail}")
+                    f"{ceiling:.2f}{tail} - {cause}{rms_tail}")
         if n >= ECC_MIN_MARKS_FOR_FRACTION and frac > ECC_ELONGATED_FRACTION:
             med = f"median {float(ecc):.2f} under the {ceiling:.2f} ceiling" \
                 if ecc is not None else f"median under the {ceiling:.2f} ceiling"
             return (f"frame eccentricity {frac:.0%} of {n} stars above "
                     f"{elongated:.2f} (limit {ECC_ELONGATED_FRACTION:.0%}), "
-                    f"{med} - defocus or trailing{rms_tail}")
+                    f"{med} - {cause}{rms_tail}")
         return None
+
+
+#: The cause words of an eccentricity rejection when nothing says rotation.
+_DEFOCUS_OR_TRAILING = "defocus or trailing"
+
+
+def _cause_words(turn: tuple[float, float, float] | None) -> str:
+    """The words after the eccentricity figures (#1333).
+
+    ``turn`` is ``(step_deg, minutes, drift_deg)`` from the camera-turn watch
+    (``rotator_watch.RotatorWatch.step``): how far the plate-solved sky angle
+    moved between the last two solved frames, how many minutes apart they
+    were, and how far it is from the watch's reference solve. The caller
+    passes it only when the step is above the solve noise, and the rotator's
+    mechanical angle did not change between those solves (the watch re-anchors
+    on a move), so the figures say the camera turned, not the rotator.
+
+    With no ``turn`` the words are what they always were: the statistic cannot
+    tell defocus from trailing, and a missing solve does not say the field is
+    not rotating. The frame being judged has not been solved yet (its solve
+    lands during the next exposure), so the sentence names the solved frames
+    before it."""
+    if turn is None:
+        return _DEFOCUS_OR_TRAILING
+    step, minutes, drift = turn
+    since = (f" ({drift:.1f} deg since its reference solve)"
+             if drift >= 1.0 else "")
+    return (f"the camera's sky angle moved {step:.1f} deg in the last "
+            f"{minutes:.0f} min between solved frames{since} while the "
+            f"rotator did not move, so the field is rotating")
 
 
 def resolve_policy(plan: "SequencePlan", cfg: "AppConfig | None") -> RunPolicy:

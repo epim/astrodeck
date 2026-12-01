@@ -118,9 +118,12 @@ MIN_STARS_PER_POINT = 3
 #: How many times in a row one sweep position may be dropped before the run is
 #: refused instead of retried.
 #:
-#: The sweep engine advances ONLY when a measurement is added, so dropping a
-#: point leaves it asking for the SAME position on the next iteration — and the
-#: driver loop is a bare ``while True``. Measured on the rig 2026-08-08 during a
+#: In the EXTENSION stage the sweep engine advances only when a measurement is
+#: added, so dropping a point leaves it asking for the SAME position on the next
+#: iteration — and the driver loop is a bare ``while True``. (The initial pass
+#: does not: it skips a position the host could not measure and asks for the
+#: next, nearer one, or shrinks itself, ``span.MAX_OUTER_CAPS``.) Measured on the
+#: rig 2026-08-08 during a
 #: per-filter offset run: the SII slot reached position 9077, could not measure
 #: it (frame median 237, max ~310 — a narrowband frame with almost no signal),
 #: and re-exposed that one position indefinitely. Fourteen consecutive
@@ -848,6 +851,9 @@ def retry_geometry(points, counts, step: int,
     """The sweep to retry a failed ``step`` x ``steps_each_side`` one with, from
     the points it MEASURED (``[(position, size_px), ...]`` and the stars behind
     each), or None when they prove no nearer point would measure (#1077, #1298).
+    ``step`` and ``steps_each_side`` are the geometry the failed sweep ENDED on:
+    when the engine shrank it (#1306) that is the smaller one, so a retry is
+    asked for only when it is smaller still.
 
     Needs a tip measured from at least ``THIN_POINT_STARS`` stars and a wing
     point at least as far above it as ``curve_verdict`` asks of a wing. The

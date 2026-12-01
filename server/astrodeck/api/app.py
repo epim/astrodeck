@@ -151,6 +151,7 @@ from ..mount_offset import (POSITION_UNKNOWN_CODE, POSITION_UNKNOWN_DETAIL,
 from ..naming import sanitize_component
 from ..plans import PLAN_SCHEMA, PlanUnreadable, plan_library
 from .. import power_guard
+from ..guide.scale import guide_scale_for
 from ..profiles import Profile, profiles, redact_profile
 from ..provenance import effective_config
 # The flows package is imported by SUBMODULE. flows/__init__ re-exports only
@@ -4889,6 +4890,11 @@ def create_app(*, bind_host: str | None = None,
             # instead of silently displaying it. See astrodeck/provenance.py for
             # the entry shape.
             "effective": effective_config(hub),
+            # #1284: whether a guide arcsec/px scale will exist and which half
+            # of the pair is missing. No number and no site value, so every role
+            # that may read /api/config receives it as it is. Absent (not
+            # "unknown") when it could not be built: the UI shows nothing then.
+            "guide_scale": guide_scale_for(hub),
             # UX #32: the capture root is an ASTRODECK_CAPTURE_DIR env var with no
             # readout anywhere in the product, so the naming preview showed a
             # relative path and "88 GB free" named no volume. Read-only for now

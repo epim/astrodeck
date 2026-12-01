@@ -1429,6 +1429,11 @@ export interface Optics {
   sensor_height_px: number;
   auto_from_camera: boolean;
   guide_focal_length_mm?: number | null; // A4: optional guide-scope focal length (mm)
+  // #1284: the guide camera's physical pixel size in um, UNBINNED. With the
+  // guide focal length it gives a PHD2 guider that reports pixels an arcsec
+  // scale. The native guider reads its own camera and a NINA guider does not
+  // use it. null = not set.
+  guide_pixel_size_um?: number | null;
   // PRO-2 F-B: the OPTICAL TUBE's name, written to the FITS TELESCOP card when
   // set and omitted when blank. Not the mount device name — stackers group on
   // this, so a wrong string splits one target across two groups.
@@ -1518,6 +1523,17 @@ export interface EffectiveEntry<T = unknown> {
  *  change to reach the generic renderers. */
 export type EffectiveConfig = Record<string, EffectiveEntry>;
 
+/** #1284: whether an arcsec/px guide scale will exist, from the optics that run
+ *  (the active profile's block, else the global one). `missing` names the absent
+ *  half of the pair; `applies` is false when the profile reaches its guider
+ *  through NINA, which the pair does not serve. Carries no number: the binning
+ *  is unknown before a guider connects. */
+export interface GuideScale {
+  known: boolean;
+  missing: ("guide_focal_length_mm" | "guide_pixel_size_um")[];
+  applies: boolean;
+}
+
 export interface AppConfig {
   version: number;
   site: Site;
@@ -1530,6 +1546,9 @@ export interface AppConfig {
   // reason optics_computed is (the WS bootstrap omits it) — so every consumer
   // must degrade to the raw global value rather than blanking the panel.
   effective?: EffectiveConfig;
+  // #1284: optional for the same reason; ABSENT means "not known", never "no
+  // scale", so a consumer shows nothing without it.
+  guide_scale?: GuideScale;
   active_profile_id: string | null;
   // --- automation (Batch-4b; additive — appended to the EXISTING config-backed
   //     AppConfig. Global safety/escalation/alerts live here, NOT on the plan;

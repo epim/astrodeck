@@ -98,6 +98,10 @@ _UNSET_NOTES: dict[str, str] = {
     "guide_focal_length_mm":
         "never set — until a guide-scope focal length is saved the native guider "
         "has no arcsec/px for the guide camera and reports RMS in pixels",
+    "guide_pixel_size_um":
+        "never set — a PHD2 guider that reports no pixel scale of its own "
+        "needs this with the guide-scope focal length to report arcsec; the "
+        "native guider reads its camera and a NINA guider does not use it",
 }
 
 

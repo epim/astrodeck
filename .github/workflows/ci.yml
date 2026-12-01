@@ -53,6 +53,7 @@ jobs:
       container-security: ${{ steps.areas.outputs.container-security }}
       ui: ${{ steps.areas.outputs.ui }}
       native: ${{ steps.areas.outputs.native }}
+      release-gate: ${{ steps.areas.outputs.release-gate }}
       already-green-server: ${{ steps.green.outputs.already-green-server }}
       already-green-windows-private-state: ${{ steps.green.outputs.already-green-windows-private-state }}
       already-green-orangepi-security: ${{ steps.green.outputs.already-green-orangepi-security }}
@@ -60,6 +61,7 @@ jobs:
       already-green-container-security: ${{ steps.green.outputs.already-green-container-security }}
       already-green-ui: ${{ steps.green.outputs.already-green-ui }}
       already-green-native: ${{ steps.green.outputs.already-green-native }}
+      already-green-release-gate: ${{ steps.green.outputs.already-green-release-gate }}
       already-green-jobs: ${{ steps.green.outputs.already-green-jobs }}
     steps:
       - uses: actions/checkout@v7
@@ -148,17 +150,21 @@ jobs:
       # test and the line it is stuck on. It only dumps; it fails nothing.
       # The whole duration list is kept on main (#1261): the top 30 hide
       # where the rest of the time sits. A pull request prints the top 30.
-      # Only this shard's files are passed to pytest. An empty list would run
-      # the whole suite in every shard, so the step stops on one.
+      # pytest gets the tests directory, not this shard's ~420 files: each
+      # explicit file costs a walk of the whole directory, 2.6 to 4.1 minutes
+      # before the first test on every worker (#1407). -p shard_tests
+      # (tools/ci/shard_tests.py, the same placement function that prints a
+      # shard's files) skips the other shards' files for ASTRODECK_TEST_SHARD=K/N;
+      # a malformed selection stops the session, and a shard that skipped
+      # everything is pytest's "no tests collected" failure.
       - name: pytest
         env:
           DURATIONS: ${{ github.ref == 'refs/heads/main' && '0' || '30' }}
           SHARD: ${{ matrix.shard }}
         run: |
           set -o pipefail
-          FILES=$(python ../tools/ci/shard_tests.py --shard "$SHARD" --of "$SHARD_TOTAL")
-          test -n "$FILES"
-          pytest -q -n auto --durations="$DURATIONS" -o faulthandler_timeout=300 $FILES 2>&1 | tee pytest-output.txt
+          ASTRODECK_TEST_SHARD="$SHARD/$SHARD_TOTAL" PYTHONPATH=../tools/ci \
+            pytest -q -n auto --durations="$DURATIONS" -o faulthandler_timeout=300 -p shard_tests tests 2>&1 | tee pytest-output.txt
       - name: Keep the whole duration list (main only)
         if: ${{ always() && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v7
@@ -366,8 +372,26 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The Rust toolchain is a version, not `stable` (#1338): when the runner's
+      # stable moved to 1.100 a new clippy lint turned every pull request red
+      # for code it did not touch. Pinned to the version this job last passed
+      # on. release.yml pins the same version in its two jobs, and
+      # tools/ci/test_wp15_1_ci_gates.py fails when the three disagree or any
+      # of them goes back to a floating name.
+      #
+      # To bump it, open one pull request that changes the version here and in
+      # release.yml (three `toolchain:` lines) and fixes whatever the new clippy
+      # reports in native/. The action is pinned by commit: `master` takes the
+      # version as an input, where its `stable` branch could not.
+      #
+      # No native/rust-toolchain.toml: native/ ships whole in the signed source
+      # tarball, and the release gate reviews every file there against the
+      # ledger of reviewed inputs, so a new file would fail a release until a
+      # ledger row approved it, and again at every bump. Cargo run from the
+      # repository root (release.yml) would not read that file either.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
       # native/ was ~4 of the ~14 billed minutes per run, almost all of it
       # recompiling unchanged crates. This is the single biggest saving.
@@ -430,6 +454,24 @@ jobs:
           pip install --no-index --find-links wheels astrodeck-native
           cd server && pytest tests -m native -rs -q
 
+  # The release gate's own tests (#1294). release.yml runs them at a tag, when
+  # the release is already under way; this runs them on a pull request that
+  # changes the gate, the packaging it reads or the release workflow. They need
+  # only the standard library (113 tests, about 8 s, measured with a bare
+  # interpreter on a depth-1 clone), so there is nothing to install.
+  release-gate:
+    needs: changes
+    if: needs.changes.outputs.release-gate == 'true' && needs.changes.outputs.already-green-release-gate != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: The release gate's tests
+        run: python -B -m unittest discover -s tools/licence -p 'test_release_gate.py'
+
   # The bundled COM host (ascom-local) — the Windows-only COM->Alpaca path.
   #
   # HONESTY NOTE (COM-T7): the real "single-install" acceptance gate
@@ -446,8 +488,12 @@ jobs:
   windows-com:
     # Windows bills at 2x, and this job was 21% of the total spend for 10% of the
     # wall clock. It guards the COM/ASCOM host, which only Windows can exercise --
-    # valuable, but not on every branch push. Runs on main and on tags.
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # valuable, but not on every branch push. Runs on main only (#1269). It used
+    # to also test for a tag, which could never be true: this workflow's push
+    # trigger is `branches: [main]`, so a tag push never starts it. A tagged
+    # commit is covered by the run main made of the same commit; release.yml
+    # builds and smoke-tests the frozen Windows binary itself.
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -552,6 +598,7 @@ jobs:
       - container-security
       - ui
       - native
+      - release-gate
       - windows-com
       - binary-smoke-windows
     runs-on: ubuntu-latest

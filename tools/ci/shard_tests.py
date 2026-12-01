@@ -5,7 +5,17 @@
     python tools/ci/shard_tests.py --shard K --of N
 
 prints the test files of shard K of N, one per line, relative to server/ (the
-job's working directory), so the job can hand them to pytest as arguments.
+job's working directory).
+
+    ASTRODECK_TEST_SHARD=K/N PYTHONPATH=../tools/ci pytest -p shard_tests tests
+
+is what the job runs (WP 15.8, #1407): this file is also a pytest plugin that
+skips the files of the other shards, so pytest walks the directory once. Handing
+it the shard's ~420 files as arguments cost a directory walk per file (120 s of
+collection against 10 s), on every xdist worker. The plugin asks the placement
+function below, so the printed list and the skipped files cannot disagree. With
+the variable unset (a plain `pytest`) nothing is skipped; a malformed value stops
+the session.
 
     python tools/ci/shard_tests.py --record <pytest-output.txt>... --label <text>
 
@@ -34,10 +44,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NoReturn
 
 DEFAULT_TESTS_DIR = Path(__file__).resolve().parents[2] / "server" / "tests"
 DEFAULT_WEIGHTS = Path(__file__).resolve().with_name("shard-weights.json")
@@ -47,6 +59,10 @@ DEFAULT_WEIGHTS = Path(__file__).resolve().with_name("shard-weights.json")
 FLOOR_S = 0.1
 
 PATTERNS = ("test_*.py", "*_test.py")
+
+# The plugin reads its shard from here, as K/N: unset means no shard.
+SELECTION_ENV = "ASTRODECK_TEST_SHARD"
+SELECTION = re.compile(r"([1-9][0-9]*)/([1-9][0-9]*)")
 DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)s (?:call|setup|teardown)\s+(tests/\S+?\.py)(?:::|\s|$)")
 
 
@@ -89,6 +105,60 @@ def shard_files(files: Iterable[str], shard: int, n: int, weights: dict[str, flo
     placed = assignment(weights, n)
     return sorted(f for f in files
                   if (placed[f] if f in placed else fallback_shard(f, n)) == shard)
+
+
+def ignored_files(files: list[str], shard: int, n: int, weights: dict[str, float]) -> list[str]:
+    """The files pytest must skip so that it runs shard `shard` of `n`: all the others, sorted."""
+    mine = set(shard_files(files, shard, n, weights))
+    return sorted(f for f in files if f not in mine)
+
+
+def parse_selection(text: str) -> tuple[int, int]:
+    """(shard, n) from the `K/N` of SELECTION_ENV; ValueError unless 1 <= K <= N, written plainly."""
+    m = SELECTION.fullmatch(text)
+    if not m or int(m.group(1)) > int(m.group(2)):
+        raise ValueError("%r is not a shard selection: write K/N with 1 <= K <= N, for example 2/3" % text)
+    return int(m.group(1)), int(m.group(2))
+
+
+# pytest plugin half (`-p shard_tests`, with this directory on PYTHONPATH). The
+# job hands pytest the tests directory and this selection instead of ~420 explicit
+# file paths, which pytest collects a directory walk apiece (#1407). The files a
+# shard skips come from the same placement function as the printed list above.
+_ignored: frozenset[Path] = frozenset()
+
+
+def _refuse(message: str) -> NoReturn:
+    import pytest
+    raise pytest.UsageError("%s: %s" % (SELECTION_ENV, message))
+
+
+def pytest_configure(config) -> None:
+    """Read the selection; a malformed one, or one with no test files to partition, stops the session.
+
+    An absent selection ignores nothing. A selection that finds no files under
+    `<rootdir>/tests` would skip nothing and run the whole suite as "shard K".
+    """
+    global _ignored
+    text = os.environ.get(SELECTION_ENV)
+    if text is None:
+        _ignored = frozenset()
+        return
+    try:
+        shard, n = parse_selection(text)
+    except ValueError as e:
+        _refuse(str(e))
+    tests_dir = Path(config.rootpath) / "tests"
+    files = test_files(tests_dir)
+    if not files:
+        _refuse("%s selects shard %d of %d but there are no test files under %s"
+                % (text, shard, n, tests_dir))
+    skipped = ignored_files(files, shard, n, load_weights(DEFAULT_WEIGHTS))
+    _ignored = frozenset(tests_dir.parent / f for f in skipped)
+
+
+def pytest_ignore_collect(collection_path: Path) -> bool | None:
+    return True if collection_path in _ignored else None
 
 
 def parse_durations(text: str) -> dict[str, float]:
