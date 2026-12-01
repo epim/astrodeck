@@ -132,6 +132,10 @@
       "tools/gen_credits.py",
       "packaging/**",
       ".github/workflows/release.yml"
+    ],
+    "photosphere-sim": [
+      "tools/photosphere_sim/**",
+      "ui/src/next/hubs/sky/sheets/__sim__/**"
     ]
   }
 }

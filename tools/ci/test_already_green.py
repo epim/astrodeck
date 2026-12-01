@@ -374,11 +374,13 @@ class RealAnswersTests(unittest.TestCase):
         merge = facts(parents=("0" * 40, REAL_SAME["head"]), head_tree=REAL_SAME["tree"],
                       second_parent_tree=REAL_SAME["tree"])
         verdicts = already_green.decide(GATED, merge, api, repo="epim/astrodeck", never=())
-        # The recorded run predates the job added since (WP 15.1): a job the pull request
-        # run does not have is never already green, so it runs.
-        recorded = [g for g in GATED if g != "release-gate"]
+        # The recorded run predates the jobs added since (WP 15.1, WP 15.6): a job the pull
+        # request run does not have is never already green, so it runs.
+        added_since = ("photosphere-sim", "release-gate")
+        recorded = [g for g in GATED if g not in added_since]
         self.assertEqual(greens(verdicts), recorded)
-        self.assertIn("has no job release-gate", verdicts["release-gate"].reason)
+        for job in added_since:
+            self.assertIn("has no job %s" % job, verdicts[job].reason)
         self.assertEqual(verdicts["server"].run_url, "https://github.com/epim/astrodeck/actions/runs/42695961395")
 
     def test_a_real_merge_whose_tree_differs_skips_nothing_though_its_run_was_green(self):
