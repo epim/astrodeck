@@ -754,7 +754,7 @@ await testAsync("optics: a viewer never fires the migration PUT, and keeps readi
 });
 
 // ---------------------------------------------------------------- override
-await testAsync("optics: a profile's optics block raises the banner and lists all nine keys", async () => {
+await testAsync("optics: a profile's optics block raises the banner and lists all ten keys", async () => {
   const entry = (value: unknown, cfg: unknown) => ({
     value, layer: "profile", profile: value, config: cfg, default: cfg,
     profile_id: "p1", profile_name: "Rig1", reason: "override: profile",
@@ -776,6 +776,8 @@ await testAsync("optics: a profile's optics block raises the banner and lists al
         // profile pinning them is exactly the case the banner exists for.
         "optics.aperture_mm": entry(80, 0),
         "optics.reducer": entry(0.8, 1),
+        // #1284: the guide camera pixel size joins the same whole-block swap.
+        "optics.guide_pixel_size_um": entry(2.9, null),
         "providers.solve": {
           value: "astap", layer: "config", profile: null, config: "astap",
           default: "auto", profile_id: null, profile_name: null, reason: null,
@@ -789,8 +791,8 @@ await testAsync("optics: a profile's optics block raises the banner and lists al
   assert(/Rig1/.test(banner.textContent), "the banner does not name the profile in charge");
   eq(
     qa('[data-testid="optics-override-key"]').length,
-    9,
-    "the banner must list all nine keys - a whole-block swap moves the ones nobody was looking at, aperture and reducer included",
+    10,
+    "the banner must list all ten keys - a whole-block swap moves the ones nobody was looking at, aperture and reducer included",
   );
   assert(
     /Pixel size: 2\.4 µm - this sheet shows 3\.76 µm/.test(banner.textContent),

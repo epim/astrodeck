@@ -23271,10 +23271,13 @@ class SequenceEngine:
         # action comes first, where the humanizer's old 137-character cut kept
         # it.
         ceiling = self._policy.max_guide_rms
+        hint = getattr(getattr(self.hub, "guider", None), "scale_hint", None)
+        if not isinstance(hint, str) or not hint:
+            hint = "Set the guide scope focal length in Settings > Optics"
         bus.log("warning",
-                "Set the guide scope focal length in Settings > Optics: the "
-                "guider reports pixels, so guide RMS rejects only a runaway "
-                f"over {ceiling / MIN_GUIDE_SCALE_ARCSEC_PX:.0f} px.",
+                f"{hint}: the guider reports pixels, so guide RMS rejects "
+                f"only a runaway over "
+                f"{ceiling / MIN_GUIDE_SCALE_ARCSEC_PX:.0f} px.",
                 "sequence")
 
     def _guide_reject_armed(self, calibration: bool = False) -> bool:

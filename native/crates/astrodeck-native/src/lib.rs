@@ -594,6 +594,8 @@ fn build_focus_config(d: &Bound<'_, PyDict>) -> PyResult<FocusConfig> {
         u32
     );
     override_field!(d, "max_step", c.max_step, i32);
+    override_field!(d, "max_outer_caps", c.max_outer_caps, u32);
+    override_field!(d, "min_step", c.min_step, i32);
 
     if let Some(s) = get_opt::<String>(d, "method")? {
         c.method = match s.to_lowercase().replace('-', "_").as_str() {
@@ -696,6 +698,13 @@ impl FocusSweep {
     ) -> PyResult<Bound<'py, PyDict>> {
         let (step, kind) = self.inner.peek_next(position, hfr, stdev, star_count);
         self.step_to_dict(py, step, kind)
+    }
+
+    /// The sweep's current `(step_size, offset_steps)`: what the host
+    /// configured until the initial pass shrinks itself (`max_outer_caps`),
+    /// then the smaller sweep the machine is running.
+    fn geometry(&self) -> (i32, i32) {
+        self.inner.geometry()
     }
 
     /// Supply the measurement for the most recent `move_to` position: the

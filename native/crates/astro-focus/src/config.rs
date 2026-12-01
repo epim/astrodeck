@@ -77,6 +77,14 @@ pub struct FocusConfig {
     pub total_number_of_attempts: u32,
     /// Focuser maximum encoder position (clamp bound).
     pub max_step: i32,
+    /// How many times the initial pass may shrink itself when its outer point
+    /// cannot be measured (host extension, not in the NINA dossier). `0`, the
+    /// default, is NINA's behaviour: an unmeasured initial point is skipped
+    /// and the pass goes on. See [`crate::sweep::FocusSweep::geometry`].
+    pub max_outer_caps: u32,
+    /// The smallest `step_size` a cap may shrink the sweep to. Read only when
+    /// `max_outer_caps > 0`.
+    pub min_step: i32,
 }
 
 impl Default for FocusConfig {
@@ -93,6 +101,8 @@ impl Default for FocusConfig {
             backlash_out: 0,
             total_number_of_attempts: 1,
             max_step: i32::MAX,
+            max_outer_caps: 0,
+            min_step: 1,
         }
     }
 }
