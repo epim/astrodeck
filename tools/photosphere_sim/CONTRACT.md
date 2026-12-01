@@ -939,7 +939,25 @@ which scanners exist.
   unsure, a bin is not Measured: a false-closed bin costs a little sky and a
   false-open one tells the planner a target is visible through a tree. A stored
   horizon is never re-read from its raster, so one saved before this rule keeps
-  the states it was saved with, and no field changes meaning.
+  the states it was saved with, and no field changes meaning. Two conditions
+  were added by WP 16.1. A dark floating run of 2 degrees or more above the
+  boundary is refused like the 6 degree run when a column within 4 degrees has a
+  dark floating run of 6 degrees or more whose top is within 6 degrees of it (a
+  roof's slab is 3.7 degrees tall where it begins and 6.3 a degree later; a lone
+  disc has no such neighbour); a vouched sliver column is Unknown (contrast), so
+  its bin offers no traced suggestion. And the step finder that settles a
+  boundary on a luma step acts only where the drop is at least 10 luma-noise
+  sigmas (a wall of the sky's luma that differs in colour alone was moved 12 rows
+  down by noise; a sweep of the finder against the walk's own top, 8 noise seeds,
+  found it putting the boundary more than 1 degree low up to 9 sigmas and never
+  from 10; between 3 and 10 sigmas under a dimmed sky the walk's own top stands,
+  up to 4.5 degrees high, the safe direction). False-open Measured bins (published more than 2 degrees under
+  the truth maximum of the bin), before to after: `chartyard-pan1-41` 18 to 14,
+  `treeline-pan1-41` 2 to 2, `chartyard-pan1-41-sg0` 16 to 11, a chart yard
+  without the stabiliser 4 to 1; Measured bins 377 to 372, 690 to 690, 362 to
+  357, 379 to 375. The bins that remain on the stabilised chart yard come from a
+  1.8 degree registration offset the tracer cannot see (the stabiliser, #1055);
+  the stabiliser-free control's missed roof is #1408.
 - `columns.json`: legacy only.
 - `events.jsonl`: the legacy fields
   `{t_ms, frame_id, compass_ready, tilt_ready, aim, basis, frame_count, cue}`,
