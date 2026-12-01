@@ -366,7 +366,10 @@ dropping the final shift changes the picture by less than one grey level.
 `frames` is defined in the Case directory section. `observations` is the
 SHA-256 of `input/observations.jsonl`'s bytes. `truth` is the SHA-256 of
 the concatenated per-file hex digests of every file under `truth/`, in
-filename order, the same construction as `frames`.
+filename order, the same construction as `frames`. The `frames` hash is of PNG
+bytes, so the same pixels give another `frames` hash on a machine with another
+zlib build; a test that must hold on every machine pins the decoded pixels
+instead (`decoded_frames_digest` in `tests/test_frames_post.py`).
 
 ### Float precision of the written files (#1331)
 

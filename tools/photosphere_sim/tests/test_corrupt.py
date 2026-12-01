@@ -37,6 +37,7 @@ import unittest
 import numpy as np
 
 from sim import cases, corrupt, ideal, report, score
+from sim.cases import FIXTURE_DECIMALS
 from sim.geometry import angle_between, sky_vector, wrap_deg
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -175,7 +176,7 @@ class Corruptions(unittest.TestCase):
 
         `forward` is bit-identical to the source; `right` and `up` are each
         exactly `deg` degrees from their own source vector; and the resulting
-        basis is still orthonormal to 1e-9, because a roll about `forward` is
+        basis is still orthonormal to the fixtures' quantum, because a roll about `forward` is
         an attitude a real device can hold, unlike `mirror`'s reflected one.
 
         Named mutation, verified by hand and reverted (not left in the
@@ -208,12 +209,14 @@ class Corruptions(unittest.TestCase):
             right = np.asarray(b_after["right"], dtype=np.float64)
             up = np.asarray(b_after["up"], dtype=np.float64)
             forward = np.asarray(b_after["forward"], dtype=np.float64)
-            self.assertAlmostEqual(float(np.linalg.norm(right)), 1.0, delta=1e-9)
-            self.assertAlmostEqual(float(np.linalg.norm(up)), 1.0, delta=1e-9)
-            self.assertAlmostEqual(float(np.linalg.norm(forward)), 1.0, delta=1e-9)
-            self.assertAlmostEqual(float(np.dot(right, up)), 0.0, delta=1e-9)
-            self.assertAlmostEqual(float(np.dot(right, forward)), 0.0, delta=1e-9)
-            self.assertAlmostEqual(float(np.dot(up, forward)), 0.0, delta=1e-9)
+            # A stored basis is orthonormal to the quantum its components are written to.
+            tol = 2.0 * 10.0 ** -FIXTURE_DECIMALS
+            self.assertAlmostEqual(float(np.linalg.norm(right)), 1.0, delta=tol)
+            self.assertAlmostEqual(float(np.linalg.norm(up)), 1.0, delta=tol)
+            self.assertAlmostEqual(float(np.linalg.norm(forward)), 1.0, delta=tol)
+            self.assertAlmostEqual(float(np.dot(right, up)), 0.0, delta=tol)
+            self.assertAlmostEqual(float(np.dot(right, forward)), 0.0, delta=tol)
+            self.assertAlmostEqual(float(np.dot(up, forward)), 0.0, delta=tol)
         self.assertGreater(checked, 0)
 
     def test_a_roll_moves_the_overlay_and_leaves_the_landmarks_and_horizon_alone(self):

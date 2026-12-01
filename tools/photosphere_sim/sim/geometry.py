@@ -72,8 +72,9 @@ def wrap_deg(x):
     return (x + 180.0) % 360.0 - 180.0
 
 
-def wrap_360(x: float) -> float:
+def wrap_360(x):
     """An angle in degrees in [0, 360); one within half a ``ANGLE_DECIMALS`` step of 360 is 0.
+    Elementwise for arrays.
 
     A direction due north has an azimuth of zero up to the last bit of
     ``atan2``, and a bare ``% 360.0`` sends ``-1e-17`` to ``360.0`` and
@@ -84,7 +85,10 @@ def wrap_360(x: float) -> float:
     at full precision.
     """
     wrapped = x % 360.0
-    return 0.0 if wrapped >= 360.0 - 0.5 * 10.0 ** -ANGLE_DECIMALS else wrapped
+    seam = 360.0 - 0.5 * 10.0 ** -ANGLE_DECIMALS
+    if isinstance(wrapped, np.ndarray):
+        return np.where(wrapped >= seam, 0.0, wrapped)
+    return 0.0 if wrapped >= seam else wrapped
 
 
 def sky_vector(az_deg, alt_deg) -> np.ndarray:
