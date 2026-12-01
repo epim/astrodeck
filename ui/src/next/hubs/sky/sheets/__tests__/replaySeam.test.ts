@@ -128,20 +128,30 @@ interface Golden {
 // sampled across their whole width (`columns.json`), and the saved line is each bin at
 // both of its edges (`horizon.json`). Nothing else about the replay moved: the same
 // fixtures, the same 95 frames, the same pose stream.
+// RE-TAKEN for WP 15.6 (#1331), on the same Node (24.14.0, Windows, x64), because the
+// fixtures' inputs changed on purpose and the scanner's code did not (`git diff
+// origin/main -- ui/` was empty): the two short pans' moves now last 800 ms and not
+// 801 where a turn needs a whole number of milliseconds, so 21 frames of
+// `chartyard-shortpan-60` and 22 of `chartyard-shortpan-70` out of 95 are different
+// pictures, and their observations are written to six decimals. That moved
+// `captures.jsonl`, `columns.json`, `events.jsonl`, `panorama.png` and its pixels for
+// `-60`, and `captures.jsonl` and `events.jsonl` for `-70`. `horizon.json` (both),
+// `summary.json` (both), and `columns.json`, `panorama.png` and its pixels of `-70` did
+// not move: the published line and the summary are what they were.
 const GOLDEN: Record<string, Golden> = {
   'chartyard-shortpan-60': {
-    captures: '36670f109e3a22225bc0656b201cb53de950230e14e4631512ad2b6059ded8da',
-    columns: 'd2bf228b0b35e52db09f3bddde1c4fbea21084a71ee930a53853e323c5484df3',
-    events: 'aea199e2387ae3acc86f4014a218836c35895c8a378c627efce5184cc28eff22',
+    captures: '637bfe8dbed05c9d8d133dce8a95dfd78114e0fcffb6109c0282f768b351ccde',
+    columns: 'bb122acee33070b8f5a76e154bf23340a1a272c7ecf944a458e0625b3fed842e',
+    events: 'dc9ed80d4ff647d00984ad1c143f2da59bfdefef1345eefa62f6a104f2514fcc',
     horizon: 'a84176f4976564846f98ea618b519277e9c1b488e8280d61c41fe4bb8270311d',
-    panorama: '8349ccdb838c626e1052775a17a68839a86642c5a3c3210b1aa1b83b13953a2f',
-    panoramaPixels: 'b7c9741781b48d13552bde8172d7d5ea793a70c7a3de63b08dd1f97a75d664b1',
+    panorama: 'fae4bd1c9251184355efe2a227fbc1a101856cc0148fbeb30447377054304861',
+    panoramaPixels: '36bf64cd671e18fbad98810c6fbaf96779382cdfabc6fcc12b9f67928213f832',
     summary: '769bacd95a0a348e8fd8d05c697d20468a974a91d7c8aae46d3e132dbe651729',
   },
   'chartyard-shortpan-70': {
-    captures: '687640ba1d548ffe37e509e65c5199e0f9e3c27ab7027298e7d5f6abfb944bcd',
+    captures: 'db12338675bb01dcb8f39be6abb3bd210e03adffc34bd4d69c40ca352b8463c4',
     columns: '874d12edc36cf706b7a84de749d49c32279f925e382021271e45e7a46792c4e5',
-    events: 'ff046b938c439fbe94b7e65e7ad193906a4cd3e43c16793f39e8f9109da58eca',
+    events: '9621edc9087417050e58d043af7de1ae4fb190e986a7d3f5b528efe2c7398643',
     horizon: 'a84176f4976564846f98ea618b519277e9c1b488e8280d61c41fe4bb8270311d',
     panorama: '5180e4a4caeedf1bd5902df1d453240a56dcc6404dbb94dbe0b5a73c6cffa45d',
     panoramaPixels: 'fe0e6004da91ae4efb660fba537efb56934c4fc7d5096b39c5e6987d48d7c923',

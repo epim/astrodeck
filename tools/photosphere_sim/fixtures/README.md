@@ -9,12 +9,12 @@ on them therefore ran on one machine and nowhere else.
 
 | case | scene | route | frames | camera | `fov_short_deg` | bytes |
 |---|---|---|---|---|---|---|
-| `chartyard-shortpan-60` | chartyard | shortpan | 95 | 240 x 320, 5 fps | 60 | 1 746 235 |
-| `chartyard-shortpan-70` | chartyard | shortpan | 95 | 240 x 320, 5 fps | 70 | 1 839 911 |
-| `treeline-panshort-41` | treeline | panshort-p23 | 103 | 90 x 160, 12 fps | 41.14 | 1 297 459 |
+| `chartyard-shortpan-60` | chartyard | shortpan | 95 | 240 x 320, 5 fps | 60 | 1 693 806 |
+| `chartyard-shortpan-70` | chartyard | shortpan | 95 | 240 x 320, 5 fps | 70 | 1 787 711 |
+| `treeline-panshort-41` | treeline | panshort-p23 | 103 | 90 x 160, 12 fps | 41.14 | 1 285 529 |
 
-3 586 146 bytes for the first pair, of which 2.69 MB is the 190 frame PNGs,
-0.41 MB the two `truth/` directories and 0.49 MB the observation streams. The
+3 481 517 bytes for the first pair, of which 2.69 MB is the 190 frame PNGs,
+0.39 MB the two `truth/` directories and 0.39 MB the observation streams. The
 third is described under its own heading below.
 
 ## How they were sized
@@ -74,7 +74,7 @@ both versions.
 of these a complete case directory in `CONTRACT.md`'s sense, so
 `python -m sim score chartyard-shortpan-60 --cases fixtures` (from
 `tools/photosphere_sim`, and against a `result/` a replay has written
-somewhere it owns) can be run without re-rendering anything. It costs 203 KB
+somewhere it owns) can be run without re-rendering anything. It costs 196 KB
 a side.
 
 The bytes are pinned through git by `.gitattributes`
@@ -86,6 +86,37 @@ recomputing -- would name bytes that are not on disk. Measured: a commit and
 fresh checkout with `autocrlf=true` and no rule returns 9 of the 21 text
 files as CRLF and breaks `hashes.observations` and `hashes.truth`; with the
 rule, a fresh clone reproduces all three hashes for both cases.
+
+## Written to six decimals (#1331)
+
+The floats in `input/observations.jsonl`, `truth/trajectory.jsonl`,
+`truth/camera.json`, `truth/landmarks.json`, `truth/reference.json` and
+`truth/holds.json` are written to six decimals, and an azimuth within half a
+microdegree of 360 is written as 0. The tests compare these files as bytes, and the last bit of a
+float is not the same on every machine: before this, twelve of them went red on
+some hosted Windows runs and on Linux, and green on the others. Three arithmetic
+steps that turned a last-bit difference into a visible one were also changed (the
+rotation angle of a `motion` record, the millisecond ceiling of a move, the
+azimuth wrap); `CONTRACT.md` ("Float precision of the written files") says which.
+`truth/reference-horizon.json` is not part of this. `truth/visibility.json` has its own
+rule: it rounds to six decimals itself, and its luma is now the exact decimal of the
+integer pixel levels instead of a float32 product whose rounding follows the BLAS
+kernel; the treeline file was re-recorded for it (the PNGs did not change).
+
+The re-record that did this changed 21 of the 95 PNGs of `chartyard-shortpan-60`
+and 22 of `chartyard-shortpan-70` (the frames taken while the camera moves,
+because a 24 degree move now lasts 800 ms and not 801, so the later frames sit a
+millisecond off; the largest difference in a pixel is 195 levels, on a moving
+edge) and none of `treeline-panshort-41`. It was rendered with Python 3.12.10,
+numpy 2.5.0, pillow 12.3.0, playwright 1.61.0 and its Chromium 149.0.7827.55, the
+versions `.github/workflows/photosphere-sim.yml` pins.
+
+`tests/test_platform_stability.py` keeps it true on this machine's other
+maths: every committed case (read from this directory) must rebuild to its
+committed non-pixel bytes with every `sin`, `cos`, `atan2` ... result moved one
+unit in the last place, with OpenBLAS told to use its `NEHALEM` kernel, and on
+Windows with the C runtime's FMA3 paths off. What that does not prove: a
+processor with AVX512, and the hosted runners themselves.
 
 ## Fresh against their definitions
 

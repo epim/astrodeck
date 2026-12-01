@@ -48,8 +48,15 @@ __all__ = [
     "sky_vector",
     "to_camera",
     "to_world",
+    "wrap_360",
     "wrap_deg",
 ]
+
+#: Decimals of a degree that every committed fixture float is written to
+#: (``cases.FIXTURE_DECIMALS`` is this number), and whose half step is the width of
+#: the seam :func:`wrap_360` closes. One microdegree is far under anything the scanner reads and
+#: far over the last-bit differences between maths libraries (#1331).
+ANGLE_DECIMALS = 6
 
 
 def _vec3(v) -> np.ndarray:
@@ -63,6 +70,25 @@ def _vec3(v) -> np.ndarray:
 def wrap_deg(x):
     """Wrap an angle in degrees to [-180, 180), elementwise for arrays."""
     return (x + 180.0) % 360.0 - 180.0
+
+
+def wrap_360(x):
+    """An angle in degrees in [0, 360); one within half a ``ANGLE_DECIMALS`` step of 360 is 0.
+    Elementwise for arrays.
+
+    A direction due north has an azimuth of zero up to the last bit of
+    ``atan2``, and a bare ``% 360.0`` sends ``-1e-17`` to ``360.0`` and
+    ``+1e-17`` to ``5.7e-16``: two machines would write two different numbers
+    for one heading, and rounding what they write cannot reconcile ``360.0``
+    with ``0.0``. So the wrap treats what rounds to 360 as 0, which is what
+    rounding first and wrapping after would give, and leaves every other angle
+    at full precision.
+    """
+    wrapped = x % 360.0
+    seam = 360.0 - 0.5 * 10.0 ** -ANGLE_DECIMALS
+    if isinstance(wrapped, np.ndarray):
+        return np.where(wrapped >= seam, 0.0, wrapped)
+    return 0.0 if wrapped >= seam else wrapped
 
 
 def sky_vector(az_deg, alt_deg) -> np.ndarray:
@@ -83,7 +109,7 @@ def sky_angles(v) -> tuple[float, float]:
     norm = math.sqrt(x * x + y * y + z * z)
     if norm == 0.0:
         raise ValueError("the zero vector has no direction")
-    az = math.degrees(math.atan2(x, y)) % 360.0
+    az = wrap_360(math.degrees(math.atan2(x, y)))
     alt = math.degrees(math.asin(min(1.0, max(-1.0, z / norm))))
     return (az, alt)
 
@@ -262,7 +288,7 @@ def device_orientation(basis: Basis, screen_angle_deg=0.0) -> tuple[float, float
                 best = (alpha, beta, gamma)
                 break
         alpha, beta, gamma = best
-    return (alpha % 360.0, wrap_deg(beta), gamma)
+    return (wrap_360(alpha), wrap_deg(beta), gamma)
 
 
 def basis_from_device_orientation(alpha, beta, gamma, screen_angle_deg=0.0) -> Basis:

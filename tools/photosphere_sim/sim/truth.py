@@ -42,7 +42,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .geometry import sky_angles, sky_vector
+from .geometry import sky_angles, sky_vector, wrap_360
 from .palette import PALETTE
 from .scene import Scene
 
@@ -471,7 +471,7 @@ def _cast(prepared, origin, dirs, want_normal=False):
 
 def _direction_angles(dirs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Azimuths in [0, 360) and altitudes in degrees for unit directions."""
-    az = np.degrees(np.arctan2(dirs[:, 0], dirs[:, 1])) % 360.0
+    az = wrap_360(np.degrees(np.arctan2(dirs[:, 0], dirs[:, 1])))
     alt = np.degrees(np.arcsin(np.clip(dirs[:, 2], -1.0, 1.0)))
     return az, alt
 

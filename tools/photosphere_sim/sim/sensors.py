@@ -243,18 +243,20 @@ def _device_rate_deg_s(traj, t0_ms: float, t1_ms: float) -> np.ndarray:
     _, b1 = traj.pose_at(t1_ms)
     relative = _device_axes(b0).T @ _device_axes(b1)
     # Axis and angle of a rotation matrix. `trace = 1 + 2 cos(angle)`, and the
-    # antisymmetric part carries the axis times `sin(angle)`. Clipped because a
-    # trace a hair outside [-1, 3] from rounding would make `arccos` NaN, which
-    # would travel silently into the recording.
-    cos_angle = (float(np.trace(relative)) - 1.0) / 2.0
-    angle = math.acos(max(-1.0, min(1.0, cos_angle)))
-    seconds = (t1_ms - t0_ms) / 1000.0
-    if angle < 1e-12 or seconds <= 0:
-        return np.zeros(3)
+    # antisymmetric part carries the axis times `2 sin(angle)`. The angle is the
+    # `atan2` of the two, not an `arccos` of the trace: `arccos` has an infinite
+    # slope at 1, so a still phone whose trace rounds one ulp under 3 would read
+    # 7e-5 deg/s, and whether it does depends on the last bit of the maths
+    # library and of the BLAS kernel (#1331). `atan2` gives about 1e-16 there.
     axis = np.array([relative[2, 1] - relative[1, 2],
                      relative[0, 2] - relative[2, 0],
                      relative[1, 0] - relative[0, 1]])
     norm = float(np.linalg.norm(axis))
+    cos_angle = (float(np.trace(relative)) - 1.0) / 2.0
+    angle = math.atan2(0.5 * norm, cos_angle)
+    seconds = (t1_ms - t0_ms) / 1000.0
+    if angle < 1e-12 or seconds <= 0:
+        return np.zeros(3)
     if norm < 1e-12:
         # A half turn within one sampling period: the axis is unrecoverable
         # from the antisymmetric part and no route here produces one. Reported
