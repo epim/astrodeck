@@ -108,9 +108,47 @@ def _compare_visibility(committed: pathlib.Path, fresh: pathlib.Path, frames_exa
     if not a.exists() or a.read_bytes() == b.read_bytes():
         return []
     if frames_exact:
-        return [f"{committed.name}: {name} differs from the rebuild of byte-identical frames"]
+        return [f"{committed.name}: {name} differs from the rebuild of byte-identical frames: "
+                + explain_difference(json.loads(a.read_text(encoding="utf-8")),
+                                     json.loads(b.read_text(encoding="utf-8")))]
     return _visibility_problems(committed.name, json.loads(a.read_text(encoding="utf-8")),
                                 json.loads(b.read_text(encoding="utf-8")))
+
+
+def differing_leaves(committed, fresh, path: str = "") -> list:
+    """``(path, committed value, rebuilt value, is_float)`` for every leaf that is not equal.
+
+    ``is_float`` is true only when both values are floats: a key, a list length, a mask bit, an
+    integer or a null on one side is a difference of another kind, and says the code moved.
+    """
+    if isinstance(committed, dict) and isinstance(fresh, dict):
+        if sorted(committed) != sorted(fresh):
+            return [(path + ".<keys>", sorted(committed), sorted(fresh), False)]
+        return [leaf for key in sorted(committed)
+                for leaf in differing_leaves(committed[key], fresh[key], f"{path}.{key}")]
+    if isinstance(committed, list) and isinstance(fresh, list):
+        if len(committed) != len(fresh):
+            return [(path + ".<length>", len(committed), len(fresh), False)]
+        return [leaf for index, (x, y) in enumerate(zip(committed, fresh))
+                for leaf in differing_leaves(x, y, f"{path}[{index}]")]
+    if committed == fresh:
+        return []
+    return [(path, committed, fresh, type(committed) is float and type(fresh) is float)]
+
+
+def explain_difference(committed, fresh) -> str:
+    """One sentence naming the first differing key path, both values, and what kind of difference it is."""
+    leaves = differing_leaves(committed, fresh)
+    if not leaves:
+        return "the parsed contents are equal, so only the formatting of the file differs"
+    path, was, now, _ = leaves[0]
+    if all(leaf[3] for leaf in leaves):
+        kinds = "only floats differ"
+    else:
+        named = ", ".join(leaf[0].lstrip(".") for leaf in leaves if not leaf[3])
+        kinds = f"something that is not a float differs: {named[:200]}"
+    return (f"{len(leaves)} values differ; the first is {path.lstrip('.')}: committed {was!r}, "
+            f"rebuilt {now!r}; {kinds}")
 
 
 def _visibility_problems(case: str, committed: dict, fresh: dict) -> list:

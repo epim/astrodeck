@@ -368,6 +368,38 @@ SHA-256 of `input/observations.jsonl`'s bytes. `truth` is the SHA-256 of
 the concatenated per-file hex digests of every file under `truth/`, in
 filename order, the same construction as `frames`.
 
+### Float precision of the written files (#1331)
+
+These hashes are of bytes, and the last bit of a float is not the same on every
+machine: the C library's `sin` and `cos`, and the BLAS kernel behind every matrix
+product, are chosen by processor. So the generator writes floats to six decimals
+in `input/observations.jsonl`, `truth/trajectory.jsonl`, `truth/camera.json`,
+`truth/landmarks.json`, `truth/reference.json` and `truth/holds.json` (negative
+zero written as zero), and takes three steps so that no last-bit difference can
+grow into a visible one:
+
+- an azimuth within half a microdegree of 360 is written as 0 (`geometry.wrap_360`),
+  because a heading of north is zero up to the last bit and a bare `% 360.0` writes
+  it as `0.0` on one machine and `360.0` on another, which rounding cannot reconcile;
+- the rotation angle behind a `motion` record is the `atan2` of the antisymmetric
+  part and the trace, not an `arccos` of the trace, which has an infinite slope at
+  1 and made a still phone read 7.2e-05 deg/s on some machines;
+- a move lasts `ceil(duration_ms - 1e-6)` milliseconds, as a pan segment does, so
+  a turn that needs exactly a whole number of milliseconds keeps it.
+
+`truth/reference-horizon.json` is written at full precision (no machine has moved
+it). `truth/visibility.json` rounds its statistics to six decimals itself and, since
+#1331, computes them from the exact decimal luma `(299 r + 587 g + 114 b) / 1000`
+of the integer pixel levels (`visibility.luma_of`) and from projections summed in a
+fixed order, not from a float32 BLAS product: hosted runners with AVX512 wrote a
+file that differed from the others by up to 5.3e-05 from the same pixels. That
+cause fits the size and was not reproduced on a machine without AVX512.
+What is measured: the committed fixtures rebuild byte for byte under every
+transcendental result moved one unit in the last place, under OpenBLAS's
+`NEHALEM` kernel and under the Windows C runtime with its FMA3 paths off
+(`tests/test_platform_stability.py`). What is not: a processor with AVX512, and
+the hosted runners.
+
 ## scores.json
 
 {"schema":1,"case_id","input_hash","app_commit","profile",

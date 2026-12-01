@@ -60,6 +60,31 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install numpy==2.5.0 pillow==12.3.0 playwright==1.61.0
+      # Which processor this runner is (#1331). Hosted runners of one image are not
+      # one processor model, and numpy's matrix product and the C runtime's sin and
+      # cos are picked by processor, so a verdict is read against this block. It
+      # prints four things and no environment: the processor, what numpy found,
+      # the kernel OpenBLAS chose, and the CPU model name.
+      - name: Say which processor this is
+        shell: python
+        run: |
+          import os, platform, subprocess, sys
+          import numpy
+          print("platform.processor():", platform.processor())
+          print("platform.machine():", platform.machine())
+          numpy.show_runtime()
+          probe = subprocess.run(
+              [sys.executable, "-c", "import numpy as n; n.ones((3, 3)) @ n.ones((3, 3))"],
+              env={**os.environ, "OPENBLAS_VERBOSE": "2"}, capture_output=True, text=True)
+          print("OpenBLAS:", [line for line in probe.stderr.splitlines() if "Core" in line] or "no core reported")
+          if sys.platform == "win32":
+              model = subprocess.run(
+                  ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"],
+                  capture_output=True, text=True).stdout.strip()
+          else:
+              model = next((line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo")
+                            if line.startswith("model name")), "unknown")
+          print("CPU model name:", model)
       - run: python -m playwright install --with-deps chromium
       # Node runs the texture hash script and the renderer's `three` import.
       - uses: actions/setup-node@v7

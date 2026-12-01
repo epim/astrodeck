@@ -319,7 +319,8 @@ def _append_move(segments, t, az0, alt0, az1, alt1, move_s):
     must stay inside the 30 deg/s average / 45 deg/s peak budget. Rounded up
     (``math.ceil``, not ``round``), so the declared budget is never exceeded
     by a duration that rounded down to the nearest millisecond short of what
-    ``theta`` actually needs.
+    ``theta`` actually needs, less a millionth of a millisecond so that an
+    exact whole number of milliseconds stays that number.
 
     Also stores ``az0`` and ``d_az`` (the shorter-arc azimuth delta): the
     ORIENTATION follows the swing-twist basis, but the ARC route's POSITION
@@ -332,7 +333,11 @@ def _append_move(segments, t, az0, alt0, az1, alt1, move_s):
     basis_b = look_basis(az1, alt1, 0.0)
     axis, phi, psi = _swing_twist(basis_a, basis_b, az0, alt0, az1, alt1)
     theta = math.hypot(phi, psi)
-    dur_ms = math.ceil(max(float(move_s), theta / 30.0) * 1000.0)
+    # The ``- 1e-6`` (ms) is the one ``_pan_segments`` uses: a turn that needs
+    # exactly a whole number of milliseconds (24 degrees at 30 deg/s) must not
+    # become one more because the last bit of ``theta`` rounded up, which it
+    # does on one maths library and not on another (#1331).
+    dur_ms = math.ceil(max(float(move_s), theta / 30.0) * 1000.0 - 1e-6)
     d_az = float(wrap_deg(az1 - az0))
     segments.append({"kind": "move", "t0": t, "t1": t + dur_ms,
                      "basis_a": basis_a, "axis": axis, "phi": phi, "psi": psi,
