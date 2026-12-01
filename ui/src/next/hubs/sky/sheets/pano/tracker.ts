@@ -65,7 +65,7 @@ import {
 } from './rotation';
 import { PixClass } from './types';
 import type {
-  AlignResult, AnalysisFrame, BandPanoramaLike, CaptureRecord, Edge, FocalLike, FrameDetail, FrameOutcome, FrameStep,
+  AlignResult, AnalysisFrame, BandPanoramaLike, CaptureRecord, Edge, FocalLike, FocalSnapshot, FrameDetail, FrameOutcome, FrameStep,
   Intrinsics, KeyClass, Keyframe, LatencyLike, LoopState, LoopWhy, PredictorMode, Prediction, Pyramid, Quat, SliceSource, Template,
   TrackerOptions, V3,
 } from './types';
@@ -274,7 +274,22 @@ interface ClosureSolve {
   poses: Quat[]; edges: (Edge | null)[]; wYaw: (number | null)[];   // the chain fused on this pass's edges, per keyframe id
   prevF: number; prevG: number;     // the previous pass's focal and ring residual, for the secant step
   calls: number;                    // aligner calls the solve has made
+  snap: ClosureSnapshot | null;     // the chain at the closing commit, when a provisional closure was applied (what dropping or adopting restores first)
+  sdPct: number;                    // the lock's sd, which the passes fuse with (a provisional closeLoop sets the closed sd on the estimator)
+  stored: { edge: Edge | null; fMeas: number }[];   // each link's edge (a copy, with the rotation it had) and the focal it was read at as the closing commit left them:
+                                                    // the passes read these, never the links, which a provisional closure re-solves (and may gate) in place
 }
+
+/** The chain as the closing commit left it, for keyframes 0..last: what a provisional closure changes and a drop must put back exactly. */
+interface ClosureSnapshot {
+  last: number;
+  poses: Quat[]; cls: KeyClass[]; gains: [number, number, number][]; sigma: number[]; cYaw: number[];
+  edges: (Edge | null)[]; qBA: (Quat | null)[]; fMeas: number[]; wYaw: (number | null)[];
+  edgeList: Edge[]; tpl: { id: number; f: number; tpl: Template } | null; focal: FocalSnapshot;
+}
+
+/** A pass's numbers (see `solveEvaluate`). */
+interface SolveEval { trueDeg: number; thetaImg: number; thetaGyro: number; gyroTotal: number; target: number; g: number }
 
 /** The outcome of fusing one keyframe: what the capture log, the class and the latency estimator need. */
 interface Fused {
@@ -851,7 +866,7 @@ export class Tracker {
    *  The class is blurred above rateMax; else aligned when the gate passes and W_yaw WITHOUT the focal term is at least
    *  0.5, so a good match is aligned whatever the focal state; else sensor. A match beyond the gate is refused and the
    *  gyro places the keyframe (`fused.accepted` false, `wYaw` null). */
-  private fuseCore(id: number, e: Edge | null, fMeas: number, fTarget: number, poseOf: (i: number) => Quat):
+  private fuseCore(id: number, e: Edge | null, fMeas: number, fTarget: number, sdPct: number, poseOf: (i: number) => Quat):
     { pose: Quat; cls: KeyClass; wYaw: number | null; fused: Fused } {
     const kf = this.kfs[id], L = this.links[id];
     const none: Fused = { accepted: false, innovationDeg: null, wYaw: null, imgMinusGyroDeg: null };
@@ -869,7 +884,7 @@ export class Tracker {
     const imgMinusGyroDeg = wrap180(headingDeg(pImg) - headingDeg(pGyro));
 
     const sg2 = predictorVarianceDeg2(L.mode, Math.abs(L.dPsiDeg), L.dtS, L.dOmega ?? UNKNOWN_DOMEGA_DEG_S, this.latency.sigmaMs);
-    const cov = e.covRad2, sdF = f.sdPct / 100;
+    const cov = e.covRad2, sdF = sdPct / 100;
     const cx = cov[0] * RAD_TO_DEG2, cy = cov[4] * RAD_TO_DEG2, cz = cov[8] * RAD_TO_DEG2;
     const ix = cx + (sdF * L.dPitchDeg) ** 2, iy = cy + (sdF * L.dPsiDeg) ** 2, iz = cz;
     const weight = (img: number) => { const w = sg2 / (sg2 + img); return Number.isFinite(w) ? w : 0; };
@@ -889,7 +904,7 @@ export class Tracker {
   private fuse(id: number): Fused {
     const kf = this.kfs[id], L = this.links[id], f = this.focal;
     const fTarget = f.state !== 'prior' || f.ratios >= 3 ? f.fBest : L.fMeas;
-    const r = this.fuseCore(id, L.edge, L.fMeas, fTarget, i => this.kfs[i].pose);
+    const r = this.fuseCore(id, L.edge, L.fMeas, fTarget, f.sdPct, i => this.kfs[i].pose);
     kf.pose = r.pose; kf.cls = r.cls; L.wYaw = r.wYaw;
     return r.fused;
   }
@@ -1077,7 +1092,7 @@ export class Tracker {
     if (this.focal.state !== 'locked') return this.closeByGyro('not-locked');
     for (const id of candidates) {
       const match = this.matchClosure(this.kfs[id], kf);
-      if (match) { this.startSolve(this.kfs[id], kf, match); return null; }
+      if (match) return this.startSolve(this.kfs[id], kf, match);
     }
     return null;
   }
@@ -1167,17 +1182,77 @@ export class Tracker {
     return wrap180(headingDeg(qmul(base, qinv(qBA))) - headingDeg(base));
   }
 
-  /** Begin the closure solve for the match `res` of `a` (early) and `b` (the newest keyframe). Pass 1 is the chain as it stands, whose
-   *  match is `res`; the later passes re-measure. No aligner call is made here, so the commit that found the match stays cheap. */
-  private startSolve(a: Keyframe, b: Keyframe, res: AlignResult): void {
-    this.solve = {
-      a, b, last: b.id, res, fLock: this.focal.fMeasure, f: this.focal.fMeasure, aPose0: a.pose, bPose0: b.pose,
-      dir: this.loopState.unwrappedDeg < 0 ? -1 : 1, pass: 1, ids: [], cursor: 0, measured: new Map(), phase: 'measure',
-      poses: [], edges: [], wYaw: [], prevF: 0, prevG: 0, calls: 0,
+  /** Everything a closure writes, for keyframes 0..last, as the closing commit left it (the poses, classes, gains, sigmas and yaws of C, each
+   *  link's edge with its rotation and the focal it was read at and its weight, the edge list, the template cache, the estimator's values). */
+  private takeSnapshot(last: number): ClosureSnapshot {
+    const ks = this.kfs.slice(0, last + 1), ls = this.links.slice(0, last + 1);
+    return {
+      last, poses: ks.map(k => k.pose), cls: ks.map(k => k.cls), gains: ks.map(k => [k.gainRGB[0], k.gainRGB[1], k.gainRGB[2]] as [number, number, number]),
+      sigma: ks.map(k => k.sigmaDeg), cYaw: this.cYaw.slice(0, last + 1),
+      edges: ls.map(l => l.edge), qBA: ls.map(l => (l.edge ? l.edge.qBA : null)), fMeas: ls.map(l => l.fMeas), wYaw: ls.map(l => l.wYaw),
+      edgeList: this.edgeList.slice(), tpl: this.tplCache, focal: (this.focal.snapshot as () => FocalSnapshot)(),
     };
   }
 
-  /** Whether a closure solve is in flight: the ring is then open (`loop.closed` false) and the chain is exactly what the last commit left. */
+  /** Put keyframes 0..last, the edge list and the estimator back to a snapshot. An edge that `reintegrate` re-solved in place gets its rotation
+   *  back, one it dropped gets back into the link and the list. The edges of keyframes committed since stay in the list, after the snapshot's. */
+  private restoreSnapshot(snap: ClosureSnapshot): void {
+    for (let id = 0; id <= snap.last; id++) {
+      const kf = this.kfs[id], L = this.links[id];
+      kf.pose = snap.poses[id]; kf.cls = snap.cls[id]; kf.gainRGB = [snap.gains[id][0], snap.gains[id][1], snap.gains[id][2]];
+      kf.sigmaDeg = snap.sigma[id]; this.cYaw[id] = snap.cYaw[id];
+      L.edge = snap.edges[id]; L.fMeas = snap.fMeas[id]; L.wYaw = snap.wYaw[id];
+      if (L.edge) L.edge.qBA = snap.qBA[id] as Quat;
+    }
+    this.edgeList.length = 0;
+    this.edgeList.push(...snap.edgeList);
+    for (let id = snap.last + 1; id < this.kfs.length; id++) { const e = this.links[id].edge; if (e) this.edgeList.push(e); }
+    (this.focal.restore as (s: FocalSnapshot) => void).call(this.focal, snap.focal);
+    this.tplCache = this.kfs.length === snap.last + 1 ? snap.tpl : null;
+  }
+
+  /** Keyframes committed after `last` while a provisional closure was on the chain were read at its focal, placed on its poses and chained from its
+   *  gains. Re-attach them to the chain `restoreSnapshot` brought back, by their own measured edges: the gains chained again from the references'
+   *  and, with `fuse`, the poses fused again at the estimator's focal with the sigmas and yaws of C that follow. Without `fuse` (adoption) the
+   *  poses are re-fused by the `reintegrate` that follows. */
+  private reattachLater(last: number, fuse: boolean): void {
+    for (let id = last + 1; id < this.kfs.length; id++) {
+      const kf = this.kfs[id], L = this.links[id], ref = this.kfs[L.ref];
+      if (fuse) {
+        const fused = this.fuse(id);
+        if (L.edge && !fused.accepted) {
+          const at = this.edgeList.indexOf(L.edge);
+          if (at >= 0) this.edgeList.splice(at, 1);
+          L.edge = null;
+        }
+      }
+      kf.gainRGB = L.edge ? chainGain(ref.gainRGB, L.edge) : [ref.gainRGB[0], ref.gainRGB[1], ref.gainRGB[2]];
+      if (fuse) { kf.sigmaDeg = this.sigmaFor(kf); this.refreshCYaw(id); }
+    }
+  }
+
+  /** Begin the closure solve for the match `res` of `a` (early) and `b` (the newest keyframe). Pass 1 is the chain as it stands, whose match is `res`,
+   *  evaluated here with no aligner call. It either settles at once (a lock that is already good: the closure is applied at this commit), or its own
+   *  result, the focal the 1 / f law gives, is applied as a PROVISIONAL closure at this commit so that the live overlay is corrected at the closing
+   *  frame as it always was, and the later passes refine on private copies. 'closure' or 'closure-gyro' when this commit ended it. */
+  private startSolve(a: Keyframe, b: Keyframe, res: AlignResult): FrameDetail | null {
+    const s: ClosureSolve = {
+      a, b, last: b.id, res, fLock: this.focal.fMeasure, f: this.focal.fMeasure, aPose0: a.pose, bPose0: b.pose,
+      dir: this.loopState.unwrappedDeg < 0 ? -1 : 1, pass: 1, ids: [], cursor: 0, measured: new Map(), phase: 'measure',
+      poses: [], edges: [], wYaw: [], prevF: 0, prevG: 0, calls: 0, snap: null,
+      sdPct: this.focal.sdPct, stored: this.links.slice(0, b.id + 1).map(l => ({ edge: l.edge ? { ...l.edge } : null, fMeas: l.fMeas })),
+    };
+    this.solve = s;
+    this.solveFuse(s);
+    const ev = this.solveEvaluate(s);
+    return ev === null ? this.dropSolve('not-a-ring') : this.advanceSolve(s, ev, true);
+  }
+
+  /** Sigmas are those of a closed ring (sg = 0.00139) once it is closed by image, and while a provisional closure stands. */
+  private sigmaClosed(): boolean { return this.loopState.method === 'image' || (this.solve !== null && this.solve.snap !== null); }
+
+  /** Whether a closure solve is in flight: the ring is then open (`loop.closed` false), the chain and the overlay carry the provisional closure, and
+   *  `focal.state` reads 'closed' at the provisional focal until the solve settles or is dropped. */
   get closing(): boolean { return this.solve !== null; }
 
   /** Up to SOLVE_CALLS_PER_TICK aligner calls of the solve in flight, between repaint slices (see `pump`). */
@@ -1191,7 +1266,7 @@ export class Tracker {
     const s = this.solve as ClosureSolve;
     if (s.phase === 'measure') {
       if (s.cursor < s.ids.length) {
-        const id = s.ids[s.cursor++], L = this.links[id], old = L.edge as Edge;
+        const id = s.ids[s.cursor++], L = this.links[id], old = s.stored[id].edge as Edge;
         const r = this.measureEdge(this.kfs[L.ref], this.kfs[id], s.f);
         s.calls++;
         if (r.ok) {
@@ -1200,7 +1275,6 @@ export class Tracker {
         return true;
       }
       this.solveFuse(s);
-      if (s.pass === 1) { this.solveDecide(s); return false; }
       s.phase = 'match';
       return false;
     }
@@ -1216,17 +1290,17 @@ export class Tracker {
   private solveFuse(s: ClosureSolve): void {
     s.poses = [this.kfs[0].pose]; s.edges = [null]; s.wYaw = [null];
     for (let id = 1; id <= s.last; id++) {
-      const L = this.links[id], measured = s.measured.get(id), e = measured ?? L.edge;
-      const r = this.fuseCore(id, e, measured ? s.f : L.fMeas, s.f, i => s.poses[i]);
+      const measured = s.measured.get(id), e = measured ?? s.stored[id].edge;
+      const r = this.fuseCore(id, e, measured ? s.f : s.stored[id].fMeas, s.f, s.sdPct, i => s.poses[i]);
       s.poses[id] = r.pose;
       s.edges[id] = e !== null && r.fused.accepted ? e : null;
       s.wYaw[id] = r.wYaw;
     }
   }
 
-  /** Decide a pass: the ring's turn from the closure match against keyframe 0, the image-led and gyro-led parts of the chain as this pass holds
-   *  them, and the residual of the ring. Settled when it is under SOLVE_TOL of the turn: adopt. Otherwise the next focal, or give up. */
-  private solveDecide(s: ClosureSolve): void {
+  /** A pass's numbers: the ring's turn from the closure match against keyframe 0, the image-led and gyro-led parts of the chain as the pass holds
+   *  them, and the residual of the ring. Null when they do not describe a ring. */
+  private solveEvaluate(s: ClosureSolve): SolveEval | null {
     const pose0 = qmul(s.poses[s.a.id], qinv(s.res.qBA));
     const trueDeg = 360 + s.dir * wrap180(headingDeg(pose0) - headingDeg(s.poses[0]));
     let thetaImg = 0, thetaGyro = 0, gyroTotal = 0, prev = 0;
@@ -1240,30 +1314,65 @@ export class Tracker {
       prev = id;
     }
     const target = trueDeg - thetaGyro;
-    if (!(target > 0 && thetaImg > 0)) { this.dropSolve('not-a-ring'); return; }
-    const g = thetaImg - target;
-    if (Math.abs(g) / target < SOLVE_TOL) { this.adoptSolve(s, trueDeg, thetaGyro, gyroTotal); return; }
-    if (s.pass >= SOLVE_MAX_PASSES) { this.dropSolve('not-converged'); return; }
-    // The 1 / f law first, then secant steps over the passes' (focal, residual) pairs.
-    let next = s.f * thetaImg / target;
-    if (s.pass > 1 && Math.abs(g - s.prevG) > 1e-9) {
-      const secant = s.f - g * (s.f - s.prevF) / (g - s.prevG);
-      if (secant > 0.5 * s.f && secant < 2 * s.f) next = secant;
-    }
-    if (!(next > 0.5 * s.fLock && next < 2 * s.fLock)) { this.dropSolve('not-converged'); return; }
-    s.prevF = s.f; s.prevG = g; s.f = next; s.pass++;
-    s.ids = [];
-    for (let id = 1; id <= s.last; id++) if (this.links[id].edge !== null) s.ids.push(id);
-    s.cursor = 0; s.measured = new Map(); s.phase = 'measure';
+    return target > 0 && thetaImg > 0 ? { trueDeg, thetaImg, thetaGyro, gyroTotal, target, g: thetaImg - target } : null;
   }
 
-  /** The solve did not settle, or its numbers are not a ring: drop it. It wrote nothing to the chain, so there is nothing to undo; the ring
-   *  closes by gyro and says why. The closing keyframe's capture record says so too. */
-  private dropSolve(why: LoopWhy): void {
+  /** Decide a pass that ended in a tick. */
+  private solveDecide(s: ClosureSolve): void {
+    const ev = this.solveEvaluate(s);
+    if (ev === null) this.dropSolve('not-a-ring');
+    else this.advanceSolve(s, ev, false);
+  }
+
+  /** What a decided pass leads to. Settled (the residual of the ring under SOLVE_TOL of its turn): adopt. Out of passes, or the next focal out of
+   *  reach: drop. Otherwise the next focal, from the 1 / f law first and then secant steps over the passes' (focal, residual) pairs; at the start
+   *  (`atStart`, pass 1) that focal is first applied as the provisional closure. */
+  private advanceSolve(s: ClosureSolve, ev: SolveEval, atStart: boolean): FrameDetail | null {
+    if (Math.abs(ev.g) / ev.target < SOLVE_TOL) { this.adoptSolve(s, ev); return atStart ? 'closure' : null; }
+    if (s.pass >= SOLVE_MAX_PASSES) return this.dropSolve('not-converged');
+    let next = s.f * ev.thetaImg / ev.target;
+    if (s.pass > 1 && Math.abs(ev.g - s.prevG) > 1e-9) {
+      const secant = s.f - ev.g * (s.f - s.prevF) / (ev.g - s.prevG);
+      if (secant > 0.5 * s.f && secant < 2 * s.f) next = secant;
+    }
+    if (!(next > 0.5 * s.fLock && next < 2 * s.fLock)) return this.dropSolve('not-converged');
+    if (atStart && this.focal.snapshot && this.focal.restore && !this.applyProvisional(s, ev, next)) return this.dropSolve('not-a-ring');
+    s.prevF = s.f; s.prevG = ev.g; s.f = next; s.pass++;
+    s.ids = [];
+    for (let id = 1; id <= s.last; id++) if (s.stored[id].edge !== null) s.ids.push(id);
+    s.cursor = 0; s.measured = new Map(); s.phase = 'measure';
+    return null;
+  }
+
+  /** The provisional closure: `closeLoop` at pass 1's focal and the closure applied to the chain as `applyClosure` does for a settled one, with the
+   *  edges re-solved at that focal, after taking the snapshot that withdraws it. The loop record, the closure record and the capture record are left
+   *  alone (the ring is not closed yet). False when `closeLoop` refuses the numbers. */
+  private applyProvisional(s: ClosureSolve, ev: SolveEval, f: number): boolean {
+    const snap = this.takeSnapshot(s.last);
+    try { this.focal.closeLoop(f / s.fLock * ev.target, ev.thetaGyro, ev.trueDeg); }
+    catch (e) {
+      if (e instanceof RangeError) return false;
+      throw e;
+    }
+    s.snap = snap;
+    this.applyClosure(s, new Map());
+    return true;
+  }
+
+  /** The solve did not settle, or its numbers are not a ring: drop it. A provisional closure is withdrawn exactly: the snapshot's parts put back, the
+   *  keyframes committed since re-attached by their own edges, the ring repainted from the restored poses. The solve measured on private copies, so
+   *  nothing else needs undoing. The ring closes by gyro and says why; the closing keyframe's capture record says so too. */
+  private dropSolve(why: LoopWhy): FrameDetail {
     const s = this.solve as ClosureSolve;
     this.solve = null;
-    this.closeByGyro(why);
+    if (s.snap) {
+      this.restoreSnapshot(s.snap);
+      this.reattachLater(s.last, true);
+      this.scheduleRerender();
+    }
+    const detail = this.closeByGyro(why);
     this.markClosingRecord(s.b.id, 'closure-gyro');
+    return detail;
   }
 
   private markClosingRecord(kfId: number, detail: FrameDetail): void {
@@ -1271,29 +1380,51 @@ export class Tracker {
     if (r) r.detail = detail;
   }
 
-  /** Apply a settled solve (4.9, 4.8, 4.10), in one step:
+  /** Apply a settled solve (4.9, 4.8, 4.10), in one step, from the chain as the closing commit left it (a provisional closure is withdrawn first, so
+   *  that the settled one is never applied on top of it):
    *    1. the focal: `closeLoop` is told the ring that gives the solved focal (its focal is f_lock x Theta_img / (T_true - Theta_gyro), so
    *       Theta_img = f / f_lock x (T_true - Theta_gyro)); a RangeError closes by gyro with the locked focal kept (S19);
-   *    2. the edges the solve measured replace the stored ones, and every edge is re-solved at that focal where it was read elsewhere and the
-   *       chain re-fused (`reintegrate`: a keyframe committed during the solve is chained here);
-   *    3. the rotation that is still left between the closing keyframe and the match, and the log-gain residual of the match's overlap means
-   *       against the chained gains, are spread linearly in cumulative angle (`distributeClosure`), a keyframe after the closing one taking all;
-   *    4. sigmas are recomputed with sg = 0.00139, the aligned ones from the nearer anchor on either side of the ring;
-   *    5. the ring is repainted through pump().
+   *    2. `applyClosure`: the edges the solve measured replace the stored ones, every edge is re-solved at that focal where it was read elsewhere and
+   *       the chain re-fused (`reintegrate`: a keyframe committed during the solve is chained here), the rotation that is still left between the closing
+   *       keyframe and the match, and the log-gain residual of the match's overlap means against the chained gains, are spread linearly in cumulative
+   *       angle (`distributeClosure`), a keyframe after the closing one taking all; sigmas are recomputed with sg = 0.00139, the aligned ones from the
+   *       nearer anchor on either side of the ring; the ring is repainted through pump().
    *  `loop.preDeg` is the chain's error at the closing keyframe as the user saw it: the match's pose for it against the pose it had when the
    *  solve began. `postDeg` is what is left between the corrected chain's early-to-late rotation and the match. */
-  private adoptSolve(s: ClosureSolve, trueDeg: number, thetaGyro: number, gyroTotal: number): void {
-    const a = s.a, b = s.b, res = s.res, loop = this.loopState, last = s.last;
+  private adoptSolve(s: ClosureSolve, ev: SolveEval): void {
+    const b = s.b, a = s.a, res = s.res, loop = this.loopState;
+    const withdrawn = s.snap !== null;
+    if (s.snap) { this.restoreSnapshot(s.snap); this.reattachLater(s.last, false); s.snap = null; }
+    this.solve = null;
     let closed: { fNorm: number; gyroScale: number };
-    try { closed = this.focal.closeLoop(s.f / s.fLock * (trueDeg - thetaGyro), thetaGyro, trueDeg); }
+    try { closed = this.focal.closeLoop(s.f / s.fLock * ev.target, ev.thetaGyro, ev.trueDeg); }
     catch (e) {
-      if (e instanceof RangeError) { this.dropSolve('not-a-ring'); return; }
+      if (e instanceof RangeError) {
+        // `solveEvaluate` has already refused numbers that are not a ring, so this is not reached with FocalEstimator; it is handled because the
+        // provisional closure is already withdrawn: the keyframes committed since are fused again on the restored chain and the raster, which
+        // `closeByGyro` leaves alone, is repainted from it.
+        if (withdrawn) { this.reattachLater(s.last, true); this.scheduleRerender(); }
+        this.closeByGyro('not-a-ring'); this.markClosingRecord(b.id, 'closure-gyro');
+        return;
+      }
       throw e;
     }
-    this.solve = null;
     const pre = logSO3(qmul(qmul(s.aPose0, qinv(res.qBA)), qinv(s.bPose0)));
-    this.closure = { fLock: s.fLock, fClosed: closed.fNorm, gyroScale: gyroTotal / trueDeg - 1 };
-    for (const [id, e] of s.measured) {
+    this.closure = { fLock: s.fLock, fClosed: closed.fNorm, gyroScale: ev.gyroTotal / ev.trueDeg - 1 };
+    this.applyClosure(s, s.measured);
+    loop.closed = true; loop.method = 'image'; loop.why = null; loop.matchZncc = res.zncc;
+    loop.preDeg = [pre[0] / DEG, pre[1] / DEG, pre[2] / DEG];
+    loop.postDeg = angleBetweenDeg(qmul(qinv(a.pose), b.pose), qinv(this.edgeList[this.edgeList.length - 1].qBA));
+    loop.match = { early: a.id, late: b.id };
+    this.markClosingRecord(b.id, 'closure');
+  }
+
+  /** The chain side of a closure, after `closeLoop` has set the focal: `measured` edges replace the stored ones (labelled with the focal they were
+   *  read at), the closure edge is the match re-solved at the estimator's focal and the last edge of the list, the chain is re-fused, the residual is
+   *  spread, sigmas are those of a closed ring, and the whole ring is queued for a repaint. The provisional closure runs it with no measured edges. */
+  private applyClosure(s: ClosureSolve, measured: Map<number, Edge>): void {
+    const a = s.a, b = s.b, res = s.res, last = s.last;
+    for (const [id, e] of measured) {
       const L = this.links[id], at = this.edgeList.indexOf(L.edge as Edge);
       if (at >= 0) this.edgeList[at] = e;
       L.edge = e; L.fMeas = s.f;
@@ -1306,7 +1437,7 @@ export class Tracker {
     if (edge.corr.length >= HORN_MIN_CORR) edge.qBA = this.resolveAt(edge, this.focal.fBest);
     this.edgeList.push(edge);
 
-    // Step 3: what is left after the focal, spread by cumulative angle along the chain (a revisit inherits its reference's).
+    // What is left after the focal, spread by cumulative angle along the chain (a revisit inherits its reference's).
     const n = this.kfs.length;
     const rest = logSO3(qmul(qmul(a.pose, qinv(edge.qBA)), qinv(b.pose)));
     const cum: number[] = [0];
@@ -1333,14 +1464,9 @@ export class Tracker {
       kf.pose = qmul(expSO3([r[0] * DEG, r[1] * DEG, r[2] * DEG]), kf.pose);
       for (let ch = 0; ch < 3; ch++) kf.gainRGB[ch] *= Math.exp(g[ch]);
     }
-
-    loop.closed = true; loop.method = 'image'; loop.why = null; loop.matchZncc = res.zncc;
-    loop.preDeg = [pre[0] / DEG, pre[1] / DEG, pre[2] / DEG];
-    loop.postDeg = angleBetweenDeg(qmul(qinv(a.pose), b.pose), qinv(edge.qBA));
-    loop.match = { early: a.id, late: b.id };
     const ringSteps = this.links[last].steps;
-    for (const kf of this.kfs) { kf.sigmaDeg = this.sigmaFor(kf, true, ringSteps); this.refreshCYaw(kf.id); }
-    this.markClosingRecord(b.id, 'closure');
+    // The closing keyframe and those before it take the nearer anchor on either side; a keyframe committed after it is sigma'd as a commit would be.
+    for (const kf of this.kfs) { kf.sigmaDeg = kf.id <= last ? this.sigmaFor(kf, true, ringSteps, true) : this.sigmaFor(kf, false, undefined, true); this.refreshCYaw(kf.id); }
     this.scheduleRerender();
   }
 
@@ -1366,7 +1492,7 @@ export class Tracker {
    *  frame (4.7's sensor-only example, 3.6, has no anchor term); its own sigma is the formula at dPsi = dt = 0, which
    *  is the 0.5 floor unless sigma_tau omega is large. dPsi is the net unwrapped turn, which is what a scale error
    *  multiplies. */
-  private sigmaFor(kf: Keyframe, bothSides = false, ringSteps?: number): number {
+  private sigmaFor(kf: Keyframe, bothSides = false, ringSteps?: number, closed = this.sigmaClosed()): number {
     const gauge = this.kfs[0];
     if (this.sensorOnly) {
       return placementSigmaDeg({
@@ -1393,7 +1519,7 @@ export class Tracker {
     return placementSigmaDeg({
       aligned: kf.cls === 'aligned', stepsToGauge: ringSteps === undefined ? steps : Math.min(steps, ringSteps - steps),
       dPsiToAnchorDeg: Math.abs(this.unwrappedAt[anchor] - this.unwrappedAt[id]), dtToAnchorS: Math.abs(kf.t - this.kfs[anchor].t) / 1000,
-      omegaDegS: kf.rate, sigmaTauMs: this.latency.sigmaMs, anchorSigmaDeg: anchorSigma, closed: this.loopState.method === 'image',
+      omegaDegS: kf.rate, sigmaTauMs: this.latency.sigmaMs, anchorSigmaDeg: anchorSigma, closed,
     });
   }
 

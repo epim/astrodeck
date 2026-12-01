@@ -127,6 +127,8 @@ export function lockedAt<T extends FocalEstimator>(f: T): T {
   return f;
 }
 /** A focal whose closure leaves the focal alone (and reports nothing): it isolates what the tracker does with the residual. */
+// WP 16.2: this double misstates the focal by design: the solve measures its edges at its own focal and the double answers the lock's, so `reintegrate` re-solves them
+// at the lock. What a ring on it still isolates is the linear distribution of the residual along the chain (trackerClosure's `held` ring); its focal is not the closure's.
 export class NoRefocal extends SpyFocal {
   override closeLoop(thetaImgDeg: number, thetaGyroDeg: number, trueDeg: number): { fNorm: number; gyroScale: number } {
     this.calls.push({ state: this.state, args: [thetaImgDeg, thetaGyroDeg, trueDeg], result: { fNorm: this.fBest, gyroScale: 0 } });

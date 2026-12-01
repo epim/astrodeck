@@ -102,8 +102,11 @@ test('a ring closes by image: the match is one of the first 4 keyframes, the clo
 test('closeLoop is called once, on a locked focal, and the closed focal is within 0.3 % of the truth (the closure\'s focal)', () => {
   for (const r of [real, level]) {
     const spy = spyOf(r);
-    assert.equal(spy.calls.length, 1, 'closeLoop is called once');
-    assert.equal(spy.calls[0].state, 'locked', 'and only on a locked focal (S19)');
+    // WP 16.2: was once. The closure is applied provisionally at the closing commit (closeLoop at the first pass's focal) and, when the solve settles,
+    // the provisional one is withdrawn and the settled one applied: closeLoop is called twice, each time on the LOCKED focal (S19), which also shows the
+    // withdrawal restored the estimator.
+    assert.equal(spy.calls.length, 2, 'closeLoop is called twice: the provisional closure, then the settled one');
+    assert.deepEqual(spy.calls.map(c => c.state), ['locked', 'locked'], 'each on a locked focal (S19)');
     assert.equal(r.focal.state, 'closed');
     assert.equal(r.focal.sdPct, 0.139);
     const [thetaImg, thetaGyro, trueDeg] = spy.calls[0].args;
@@ -125,9 +128,12 @@ test('closeLoop is called once, on a locked focal, and the closed focal is withi
 
 test('the ring is repainted through pump: every keyframe pending at the closing commit, the raster cleared once more, drained by the end', () => {
   const c = real.closedAt as NonNullable<Run['closedAt']>;
-  assert.equal(c.pending, c.kf + 1, 'every keyframe so far is queued for the repaint, the closing one included');
-  assert.equal(c.clears, 2, 'the raster was cleared for the lock and again for the closure');
-  assert.equal(real.clears, 2);
+  // WP 16.2: was `pending === kf + 1` and two clears. The ring is repainted at the provisional closure and again when the settled one replaces it:
+  // three clears (lock, provisional, settled), and the settled closure queues every keyframe, the two committed while the solve ran included (kf 76, 78 pending).
+  assert.equal(c.pending, 78, 'every keyframe is queued for the repaint, the closing one and those committed during the solve included');
+  assert.ok(c.pending >= c.kf + 1);
+  assert.equal(c.clears, 3, 'the raster was cleared for the lock, for the provisional closure and for the settled one');
+  assert.equal(real.clears, 3);
   assert.equal(real.tracker.pendingSlices, 0, 'drained');
   assert.ok(real.tracker.coveredDeg >= 300, `${real.tracker.coveredDeg} degrees painted after the repaint`);   // the band of coverage, -2 to 10 degrees: T27's bound
   // WP 16.2: was `gapDeg === null`. The closure now finishes inside a pump, 76 frames (2.5 s) after the closing keyframe in this ring, and the pan
@@ -136,10 +142,10 @@ test('the ring is repainted through pump: every keyframe pending at the closing 
   // degrees covered against 318.5, one unpainted run of 3.5 degrees at azimuth 354. It is a gap the scanner's own cue reports, not a hole in the chain.
   assert.ok(real.tracker.gapDeg === null || real.tracker.gapDeg <= 4, `the closed ring's gap is ${real.tracker.gapDeg}`);
   // WP 16.2: was `pending === kf + 1`. A keyframe committed while the closure solve runs is chained after the closing one and queued with the rest at
-  // adoption: on the level ring the closing keyframe is 83 and 85 are pending (two committed during the solve), on the real ring 76 and 77.
-  assert.equal(level.closedAt?.pending, 85);
+  // adoption: on the level ring the closing keyframe is 83 and 86 are pending (two committed during the solve), on the real ring 76 and 78.
+  assert.equal(level.closedAt?.pending, 86);
   assert.ok((level.closedAt?.pending as number) >= (level.closedAt?.kf as number) + 1, 'every keyframe up to the closing one is queued');
-  assert.equal(level.clears, 1, 'a ring locked from the start clears once, for the closure');
+  assert.equal(level.clears, 2, 'a ring locked from the start clears twice (WP 16.2, was once): for the provisional closure and for the settled one');
 });
 
 // ---- 2. Accuracy ---------------------------------------------------------------------------------------------------------
@@ -181,7 +187,7 @@ test('after the correction every keyframe is within 0.1 degrees of the truth on 
 
 test('the linear distribution removes a residual the focal leaves alone: a ring whose closure keeps the focal, mid-ring error under 0.3', () => {
   const kfs = held.tracker.keyframes, pre = (held.tracker.loop.preDeg as number[])[2];
-  assert.equal(spyOf(held).calls.length, 1);
+  assert.equal(spyOf(held).calls.length, 2);   // WP 16.2: was 1, see 'closeLoop is called twice'
   assert.equal(held.focal.fBest, held.focal.fMeasure, 'the closure left the focal where the lock put it');
   assert.ok(pre > 4, `the residual to distribute is ${pre} degrees`);
   // A scale error is linear along the chain: half the residual is at mid-ring. Applied to the last keyframe alone, the middle one
@@ -217,7 +223,7 @@ test('a ring with a gyro-led sector closes too: Theta_gyro is counted, the focal
   // 0.02 alone would add 1.0 degree to their sigma (1.4 in all); with 0.00139 it adds 0.07 and the sigma is 0.95.
   const spy = gapped.focal as SpyFocal, [thetaImg, thetaGyro, trueDeg] = spy.calls[0].args;
   assert.equal(gapped.tracker.loop.method, 'image');
-  assert.equal(spy.calls.length, 1);
+  assert.equal(spy.calls.length, 2);   // WP 16.2: was 1, see 'closeLoop is called twice'
   assert.ok(thetaGyro > 60 && thetaGyro < 100, `Theta_gyro ${thetaGyro}: the blank sector's keyframes are gyro-led`);
   assert.ok(thetaImg + thetaGyro > trueDeg, 'the chain is in the gyro degrees, over the truth');
   const g = thetaGyro / trueDeg;

@@ -520,7 +520,8 @@ test('source scan: focal.ts imports only types, never the simulator or tests, an
   assert.ok(src.length > 2000 && src.includes('closeLoop'), 'read the real source');
   assert.ok(!/\bconsole\s*\./.test(src), 'focal.ts uses console');
   const imports = src.match(/^[ \t]*import\b[^\r\n]*/gm) ?? [];
-  assert.deepEqual(imports.map(l => l.trim()), ["import type { FocalLike, FocalSource, FocalState } from './types';"]);
+  // WP 16.2: FocalSnapshot joined the import (the provisional closure is withdrawn through snapshot() and restore()).
+  assert.deepEqual(imports.map(l => l.trim()), ["import type { FocalLike, FocalSnapshot, FocalSource, FocalState } from './types';"]);
   assert.ok(!/__sim__|__tests__/.test(src.replace(/^[ \t]*\/\/[^\r\n]*/gm, '')), 'focal.ts reaches into a test directory');
 });
 

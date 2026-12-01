@@ -120,7 +120,13 @@ export interface FocalLike {
   readonly ratios: number;
   addRatio(imgYawDeg: number, gyroYawDeg: number): 'collecting' | 'locked-now' | 'locked';
   closeLoop(thetaImgDeg: number, thetaGyroDeg: number, trueDeg: number): { fNorm: number; gyroScale: number };
+  /** What the closure solve needs to withdraw a provisional `closeLoop` exactly (WP 16.2): a focal that has neither cannot be withdrawn, and the
+   *  tracker then shows no provisional closure for it. */
+  snapshot?(): FocalSnapshot;
+  restore?(s: FocalSnapshot): void;
 }
+/** Every value `closeLoop` changes. */
+export interface FocalSnapshot { measure: number; lockedAt: number; best: number; phase: FocalState; sd: number }
 
 // [block: types:pyramid] PANO/types.ts (T02): pyramid and phase correlation
 export interface Level { w: number; h: number; px: Uint8Array }   // luma 0..255, Rec. 601 as pixelLuminance

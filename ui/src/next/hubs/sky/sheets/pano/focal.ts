@@ -12,7 +12,7 @@
 //
 // Which pairs are steady (aligned chain keyframes, |dOmega| < 2 deg/s, 0.5 s after the onset) belongs to the
 // caller. This class takes the ratios it is given and refuses only what is not a ratio.
-import type { FocalLike, FocalSource, FocalState } from './types';
+import type { FocalLike, FocalSnapshot, FocalSource, FocalState } from './types';
 
 export const LOCK_MIN_RATIOS = 5, LOCK_MAX_MAD_PCT = 3, PRIOR_SD_PCT = 20, MIN_GYRO_YAW_DEG = 6, CLOSED_SD_PCT = 0.139, LOCK_SD_FLOOR_PCT = 0.55;
 
@@ -79,6 +79,16 @@ export class FocalEstimator implements FocalLike {
     // real lock error (S18). The floor is the sd of that error measured over seeded 60-degree pans.
     this.sd = Math.max(MAD_TO_SD * mad / median / Math.sqrt(n) * 100, LOCK_SD_FLOOR_PCT);
     return 'locked-now';
+  }
+
+  /** The values `closeLoop` changes, to put back with `restore` when a provisional closure is withdrawn (WP 16.2). */
+  snapshot(): FocalSnapshot {
+    return { measure: this.measure, lockedAt: this.lockedAt, best: this.best, phase: this.phase, sd: this.sd };
+  }
+
+  /** Back to a `snapshot`: the ratios are not part of it, they do not change after the lock. */
+  restore(s: FocalSnapshot): void {
+    this.measure = s.measure; this.lockedAt = s.lockedAt; this.best = s.best; this.phase = s.phase; this.sd = s.sd;
   }
 
   /** The closure of 4.8. thetaImgDeg is the composed image yaw over the image-led steps (W_yaw >= 0.5) and thetaGyroDeg
