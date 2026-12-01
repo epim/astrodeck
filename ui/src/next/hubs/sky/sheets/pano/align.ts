@@ -55,8 +55,12 @@ import type {
   AlignResult, AlignWindow, Correspondence, Intrinsics, Level, PhaseScratch, Pyramid, Quat, Template, TemplateLevel, V3,
 } from './types';
 
-export const ACCEPT: Readonly<{ psrMin: 7; overlapMin: 0.5; znccMin: 0.7; inlierMin: 0.6; closureZnccMin: 0.8; closureMaxDeg: 12 }> = {
-  psrMin: 7, overlapMin: 0.5, znccMin: 0.7, inlierMin: 0.6, closureZnccMin: 0.8, closureMaxDeg: 12,
+/** closureZnccMin is PROVISIONAL (WP 16.2, #1344): a true closure match read 0.996 to 0.999 and a false one, a wrong basin of the
+ *  same texture accepted at a chain error past the closure's reach, 0.83 to 0.87, on the synthetic rig and both simulator pan
+ *  cases; 0.95 sits between them. No real frame has been measured. The report carries the zncc of the closure match whether it
+ *  was accepted or refused (loop.matchZncc), so a real recording calibrates this number. */
+export const ACCEPT: Readonly<{ psrMin: 7; overlapMin: 0.5; znccMin: 0.7; inlierMin: 0.6; closureZnccMin: 0.95; closureMaxDeg: 12 }> = {
+  psrMin: 7, overlapMin: 0.5, znccMin: 0.7, inlierMin: 0.6, closureZnccMin: 0.95, closureMaxDeg: 12,
 };
 
 /** The texture test: gain^2 (trace(H) - noise) / N over the valid template pixels at L1, in (luma per radian)^2 per

@@ -34,6 +34,7 @@ export class FocalEstimator implements FocalLike {
   private readonly f0: number;
   private readonly ratioList: number[] = [];   // accepted ratios, ascending
   private measure: number;
+  private lockedAt: number;   // the focal the ring was read at: the prior until the lock, then the locked value; closeLoop works from it
   private best: number;
   private phase: FocalState = 'prior';
   private sd: number;
@@ -41,11 +42,12 @@ export class FocalEstimator implements FocalLike {
   constructor(prior: { fNorm: number; source: FocalSource; sdPct: number }) {
     if (!(Number.isFinite(prior.fNorm) && prior.fNorm > 0)) throw new RangeError(`focal prior fNorm ${prior.fNorm}`);
     if (!(Number.isFinite(prior.sdPct) && prior.sdPct >= 0)) throw new RangeError(`focal prior sdPct ${prior.sdPct}`);
-    this.f0 = this.measure = this.best = prior.fNorm;
+    this.f0 = this.measure = this.lockedAt = this.best = prior.fNorm;
     this.sd = prior.sdPct;
   }
 
-  /** The fNorm that LK runs at: the prior until the lock, then the locked value. The closure does not change it. */
+  /** The fNorm that LK runs at: the prior until the lock, then the locked value, then (after an image closure) the closed one, so
+   *  that a keyframe committed after the closure is read at the focal the closure measured. */
   get fMeasure(): number { return this.measure; }
   /** The prior, then f0 x median ratio, then the locked value, then the closed one. */
   get fBest(): number { return this.best; }
@@ -72,7 +74,7 @@ export class FocalEstimator implements FocalLike {
     if (mad * 100 > LOCK_MAX_MAD_PCT * median) return 'collecting';
 
     this.phase = 'locked';
-    this.measure = this.best;
+    this.measure = this.lockedAt = this.best;
     // The lock fires at the fifth ratio in practice, and a 5-sample MAD is itself noisy: the spread alone understated the
     // real lock error (S18). The floor is the sd of that error measured over seeded 60-degree pans.
     this.sd = Math.max(MAD_TO_SD * mad / median / Math.sqrt(n) * 100, LOCK_SD_FLOOR_PCT);
@@ -81,8 +83,9 @@ export class FocalEstimator implements FocalLike {
 
   /** The closure of 4.8. thetaImgDeg is the composed image yaw over the image-led steps (W_yaw >= 0.5) and thetaGyroDeg
    * the gyro yaw over the gyro-led ones, both as the chain holds them, that is read at fMeasure; trueDeg is
-   * T_true = 360 + yaw(closure match). The result is f_measure x thetaImg / (trueDeg - thetaGyro), computed from
-   * fMeasure and not from fBest, so a second call with the same ring returns the same focal.
+   * T_true = 360 + yaw(closure match). The result is f_lock x thetaImg / (trueDeg - thetaGyro), computed from the focal the
+   * ring was read at (the locked value) and not from fBest, so a second call with the same ring returns the same focal. It
+   * also becomes the focal LK runs at (fMeasure).
    *
    * gyroScale is s_g = T_gyro / T_true - 1 with T_gyro = thetaImg + thetaGyro, the chain's own total. After a lock the
    * image-led part is read at f_lock = f_true / (1 + s_g), so it is in gyro degrees like the rest. It carries the
@@ -95,7 +98,8 @@ export class FocalEstimator implements FocalLike {
     if (!(Number.isFinite(trueDeg) && trueDeg !== 0 && Number.isFinite(k) && k > 0)) {
       throw new RangeError(`closeLoop(${thetaImgDeg}, ${thetaGyroDeg}, ${trueDeg}) is not a ring`);
     }
-    this.best = this.measure * k;
+    this.best = this.lockedAt * k;
+    this.measure = this.best;
     this.phase = 'closed';
     this.sd = CLOSED_SD_PCT;
     return { fNorm: this.best, gyroScale: (thetaImgDeg + thetaGyroDeg) / trueDeg - 1 };

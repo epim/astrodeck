@@ -14,7 +14,7 @@
 //     check, or with 4 ratios instead of 5;
 //   * sdPct recomputed after the lock instead of frozen;
 //   * CLOSED_SD_PCT not applied by `closeLoop`;
-//   * `closeLoop` working from `fBest` instead of `fMeasure` (a second closure compounds).
+//   * `closeLoop` working from `fBest`, or (since WP 16.2 moves fMeasure) from `fMeasure`, instead of the focal the ring was read at (a second closure compounds).
 //
 // S18 (the sd floor). Mutant: the floor removed, so the locked sdPct is the bare 1.4826 x MAD / median / sqrt(n) x 100.
 // The case that catches it is `over 2,000 seeded pans the lock error exceeds 3 x sdPct in at most 1 %`: with the bare
@@ -422,7 +422,9 @@ test('the closure recovers a 54 % prior error to within 0.1 %, from a prior too 
       assert.equal(f.fBest, out.fNorm);
       assert.equal(f.state, 'closed');
       assert.equal(f.sdPct, CLOSED_SD_PCT);
-      assert.equal(f.fMeasure, fLock, 'LK measurements were taken at the locked value, and fMeasure says so');
+      // WP 16.2: was `fMeasure === fLock` (the closure left it). The closure now moves it to the closed focal, so a keyframe committed
+      // after the closure is read at the focal the closure measured; the focal the ring was read at stays `fLock` and the formula keeps using it.
+      assert.equal(f.fMeasure, out.fNorm, 'after the closure LK runs at the closed focal, and fMeasure says so');
       assert.equal(f.addRatio(12, 10), 'locked');
       assert.equal(f.fBest, out.fNorm);
     }
@@ -454,7 +456,7 @@ test('the closure formula is f_lock x Theta_img / (T_true - Theta_gyro), with th
   near(g.closeLoop(330, 0, 360).fNorm, F_TRUE * 1.3 * 330 / 360, 1e-12);
   assert.equal(g.state, 'closed');
   assert.equal(g.sdPct, 0.139);
-  assert.equal(g.fMeasure, F_TRUE * 1.3);
+  assert.equal(g.fMeasure, g.fBest, 'WP 16.2: was F_TRUE * 1.3, the prior the ring was read at; the closure moves fMeasure to the closed focal');
 });
 
 test('closeLoop is computed from the focal the ring was read at, so a second closure does not compound', () => {
