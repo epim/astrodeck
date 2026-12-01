@@ -88,8 +88,13 @@ class _GroupRig:
                               meridian_flip=False, guide=False,
                               refocus_on_temp_delta_c=1.0,
                               autofocus_every=autofocus_every)
-        e._cfg = (SimpleNamespace(escalation=SimpleNamespace(
-            af_failure_action="skip")) if skip_on_failure else None)
+        # Target setup now reads the stamping option for the camera-angle
+        # watch's notice; set by hand so the answer does not depend on this
+        # machine having a plate solver installed.
+        e._cfg = (SimpleNamespace(
+            escalation=SimpleNamespace(af_failure_action="skip"),
+            solve_saved_lights_by_hand=True,
+            solve_saved_lights=True) if skip_on_failure else None)
         e._safety_gate = _noop_gate
         e._groups = {GID: group}
         self.run = GroupRun({t.id: t.name for t in self.panels},
