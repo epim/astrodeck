@@ -150,17 +150,21 @@ jobs:
       # test and the line it is stuck on. It only dumps; it fails nothing.
       # The whole duration list is kept on main (#1261): the top 30 hide
       # where the rest of the time sits. A pull request prints the top 30.
-      # Only this shard's files are passed to pytest. An empty list would run
-      # the whole suite in every shard, so the step stops on one.
+      # pytest gets the tests directory, not this shard's ~420 files: each
+      # explicit file costs a walk of the whole directory, 2.6 to 4.1 minutes
+      # before the first test on every worker (#1407). -p shard_tests
+      # (tools/ci/shard_tests.py, the same placement function that prints a
+      # shard's files) skips the other shards' files for ASTRODECK_TEST_SHARD=K/N;
+      # a malformed selection stops the session, and a shard that skipped
+      # everything is pytest's "no tests collected" failure.
       - name: pytest
         env:
           DURATIONS: ${{ github.ref == 'refs/heads/main' && '0' || '30' }}
           SHARD: ${{ matrix.shard }}
         run: |
           set -o pipefail
-          FILES=$(python ../tools/ci/shard_tests.py --shard "$SHARD" --of "$SHARD_TOTAL")
-          test -n "$FILES"
-          pytest -q -n auto --durations="$DURATIONS" -o faulthandler_timeout=300 $FILES 2>&1 | tee pytest-output.txt
+          ASTRODECK_TEST_SHARD="$SHARD/$SHARD_TOTAL" PYTHONPATH=../tools/ci \
+            pytest -q -n auto --durations="$DURATIONS" -o faulthandler_timeout=300 -p shard_tests tests 2>&1 | tee pytest-output.txt
       - name: Keep the whole duration list (main only)
         if: ${{ always() && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v7
