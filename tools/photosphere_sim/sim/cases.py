@@ -31,7 +31,7 @@ from . import scene as scene_module
 from . import sensors
 from . import trajectory as trajectory_module
 from . import truth as truth_module
-from .geometry import Camera
+from .geometry import ANGLE_DECIMALS, Camera
 
 __all__ = ["CASES_DIR", "ROUTES_DIR", "SCENES_DIR", "build_case", "flat_renderer"]
 
@@ -54,14 +54,50 @@ def flat_renderer(scene, camera: Camera, frames) -> Iterator[np.ndarray]:
         yield grey.copy()
 
 
+#: Decimals every float of a file in :data:`QUANTISED_FILES` is written to. The
+#: committed fixtures are compared as bytes, and the last bit of a float is not
+#: the same on every machine: the maths library's sin and cos and the BLAS
+#: kernel of ``@`` are picked by processor (#1331). A millionth of a unit is a
+#: microdegree, a micrometre, or 0.2 arcsecond of direction in a unit vector:
+#: far under anything the scanner reads and far over that last bit. It also
+#: means a stored basis is orthonormal to about 1e-6, not 1e-9.
+FIXTURE_DECIMALS = ANGLE_DECIMALS
+
+#: The files whose floats are quantised. ``reference-horizon.json`` is left at
+#: full precision because no maths library has moved it and a UI test derives a
+#: copy from it; ``visibility.json`` is already rounded to the same six
+#: decimals by :mod:`sim.visibility`; the rest are copies of a definition or
+#: hold no float.
+QUANTISED_FILES = frozenset({
+    "observations.jsonl", "trajectory.jsonl", "camera.json", "landmarks.json",
+    "reference.json", "holds.json"})
+
+
+def _quantised(value):
+    """``value`` with every float rounded to :data:`FIXTURE_DECIMALS`, and no negative zero."""
+    if isinstance(value, float):
+        return round(value, FIXTURE_DECIMALS) + 0.0
+    if isinstance(value, dict):
+        return {key: _quantised(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_quantised(item) for item in value]
+    return value
+
+
+def _as_written(path: Path, data):
+    return _quantised(data) if path.name in QUANTISED_FILES else data
+
+
 def _write_jsonl(path: Path, records: list) -> None:
+    records = _as_written(path, records)
     lines = "\n".join(json.dumps(record, separators=(",", ":")) for record in records)
     text = lines + "\n" if records else ""
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8", newline="\n")
+    path.write_text(json.dumps(_as_written(path, data), separators=(",", ":")),
+                    encoding="utf-8", newline="\n")
 
 
 def _sha256_hex(data: bytes) -> str:

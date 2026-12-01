@@ -53,11 +53,11 @@ import math
 
 import numpy as np
 
-from .frames_post import luma_of
 from .score import (FOOTPRINT_HALF_WIDTH_DEG, FOOTPRINT_LONG_FRACTION, PROFILE_BIN_DEG,
                     PROFILE_BINS)
 
-__all__ = ["VISIBLE_SIGMA", "build", "meridian_footprint", "response_plane", "truth_boundary"]
+__all__ = ["VISIBLE_SIGMA", "build", "luma_of", "meridian_footprint", "response_plane",
+           "truth_boundary"]
 
 #: A bin is visible when its boundary stands this many noise sigmas clear.
 VISIBLE_SIGMA = 3.0
@@ -101,7 +101,7 @@ def meridian_footprint(basis, camera, az_deg) -> tuple:
     az = np.radians(np.atleast_1d(np.asarray(az_deg, dtype=np.float64)))
     horizontal = np.stack([np.sin(az), np.cos(az), np.zeros_like(az)], axis=-1)
     k_wide, k_long = _footprint_slopes(camera)
-    p = {name: horizontal @ vec for name, vec in (
+    p = {name: _dot3(horizontal, vec) for name, vec in (
         ("r", basis.right), ("u", basis.up), ("f", basis.forward))}
     q = {"r": basis.right[2], "u": basis.up[2], "f": basis.forward[2]}
 
@@ -136,6 +136,34 @@ def meridian_footprint(basis, camera, az_deg) -> tuple:
 
 #: The response to unit white noise of the Immerkaer mask: sqrt(4 x 1 + 4 x 4 + 16).
 RESPONSE_GAIN = 6.0
+
+
+def luma_of(image: np.ndarray) -> np.ndarray:
+    """Rec. 601 luma of an ``(H, W, 3)`` integer image, float64, on the 0..255 scale, exactly.
+
+    ``(299 r + 587 g + 114 b) / 1000``: the sum is an exact integer and the one
+    division is correctly rounded on every machine. The float32 matrix-vector
+    product this replaced (``frames_post.luma_of``) rounds as the BLAS kernel
+    adds, and the kernel is chosen by processor. Hosted runners with AVX512 wrote
+    a treeline ``visibility.json`` that differed by up to 5.3e-05 from one
+    written elsewhere, from the same pixels (#1331); a float32 ulp of a luma is
+    of that size once divided by the noise sigma. That is the cause that fits,
+    and it was not reproduced on a machine without AVX512.
+    """
+    pixels = np.asarray(image)
+    if pixels.dtype.kind not in "ui":
+        raise ValueError(f"luma_of takes integer pixel levels, got {pixels.dtype}")
+    pixels = pixels.astype(np.int64)
+    return (299 * pixels[..., 0] + 587 * pixels[..., 1] + 114 * pixels[..., 2]) / 1000.0
+
+
+def _dot3(vectors: np.ndarray, axis: np.ndarray) -> np.ndarray:
+    """``vectors @ axis`` for ``(..., 3)`` vectors, as three products added left to right.
+
+    A matrix product goes through BLAS, whose kernel and so whose last bit
+    depend on the processor; this does not.
+    """
+    return vectors[..., 0] * axis[0] + vectors[..., 1] * axis[1] + vectors[..., 2] * axis[2]
 
 
 def response_plane(luma: np.ndarray) -> np.ndarray:
@@ -203,11 +231,11 @@ def build(frames, images, camera, reference_horizon: dict, noise_sigma: float) -
         if not inside.any():
             continue
         bins = np.nonzero(inside)[0]
-        cam = directions[bins] @ np.column_stack([basis.right, basis.up, basis.forward])
-        z = cam[..., 2]
+        bin_directions = directions[bins]
+        z = _dot3(bin_directions, basis.forward)
         with np.errstate(divide="ignore", invalid="ignore"):
-            x = camera.cx + camera.fx * cam[..., 0] / z - 0.5
-            y = camera.cy - camera.fy * cam[..., 1] / z - 0.5
+            x = camera.cx + camera.fx * _dot3(bin_directions, basis.right) / z - 0.5
+            y = camera.cy - camera.fy * _dot3(bin_directions, basis.up) / z - 0.5
         seen = ((z > 0).all(axis=1) & (x >= 0).all(axis=1) & (x <= camera.width - 1).all(axis=1)
                 & (y >= 0).all(axis=1) & (y <= camera.height - 1).all(axis=1))
         if not seen.any():
@@ -217,7 +245,7 @@ def build(frames, images, camera, reference_horizon: dict, noise_sigma: float) -
         values = _bilinear(luma, x, y)
         gap = np.abs(values[:, count:].mean(axis=1) - values[:, :count].mean(axis=1)) / sigma
         contrast[bins] = np.fmax(contrast[bins], gap)
-        blue = _bilinear(np.asarray(image, dtype=np.float32)[..., 2] - luma, x, y)
+        blue = _bilinear(np.asarray(image, dtype=np.float64)[..., 2] - luma, x, y)
         gap = np.abs(blue[:, count:].mean(axis=1) - blue[:, :count].mean(axis=1)) / sigma
         contrast_blue[bins] = np.fmax(contrast_blue[bins], gap)
         rough = _bilinear(response_plane(luma), x, y)

@@ -740,12 +740,14 @@ class RealismCaseDirectory(unittest.TestCase):
 
 # SHA-256 of `input/observations.jsonl` as `build_case` wrote it for
 # `chartyard-shortpan-60` and `-70` (they differ only in the lens, which the
-# sensors do not read) BEFORE this task, motion channel included, 242,666 bytes.
-# Like the committed fixtures' own hashes, it is float arithmetic written out in
-# decimal: a platform whose numpy rounds the last digit differently moves it, and
-# moves the fixture check below with it.
-LEGACY_SHORTPAN_SHA256 = "fd6aa677d059d7958f1b2abb343bf8c34cc0263a014f5db0360cb1c3986f52e6"
-LEGACY_SHORTPAN_BYTES = 242666
+# sensors do not read), motion channel included.
+# Re-recorded for #1331 (it was 242,666 bytes, fd6aa677...): the file is now written
+# to six decimals, an azimuth just under 360 wraps to 0, a move that needs a whole
+# number of milliseconds keeps it, and a still phone reads a rate of zero. Written
+# that way it is the same bytes on every maths library and BLAS kernel the
+# `test_platform_stability` module tries.
+LEGACY_SHORTPAN_SHA256 = "77535d3de3a029247aa2a3b53a32cce3b58293664206781c34cb2bf710e4c57b"
+LEGACY_SHORTPAN_BYTES = 196997
 
 
 def _sha256(data: bytes) -> str:

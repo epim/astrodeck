@@ -31,7 +31,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import hashlib
+
 import numpy as np
+from PIL import Image
 
 from sim import cases, frames_post, trajectory
 from sim import render as render_module
@@ -1029,7 +1032,8 @@ class FramesCase(unittest.TestCase):
         records = [json.loads(line) for line in lines]
         self.assertEqual(len(records), len(traj.frames))
         for record, frame in zip(records, traj.frames):
-            self.assertEqual(record["forward"], [float(v) for v in frame.basis.forward])
+            # The file holds six decimals (#1331); the pose it records is the same one.
+            self.assertEqual(record["forward"], [round(float(v), 6) + 0.0 for v in frame.basis.forward])
 
     def test_a_build_is_reproducible(self):
         a = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))["hashes"]
@@ -1046,37 +1050,60 @@ class FramesCase(unittest.TestCase):
             self.assertEqual(list(pathlib.Path(tmp).iterdir()), [])
 
 
-#: SHA-256 digests of the hashes ``build_case`` recorded with the flat renderer
-#: BEFORE task T20, for a case with no ``realism`` block and for one with a
-#: ``realism`` block that has no ``frames``. Like the committed fixtures'
-#: own hashes they are float arithmetic written out in decimal: a platform whose
-#: numpy rounds the last digit differently moves them. The ``truth`` hashes are of
-#: a ``truth/scene.json`` with LF line endings (#953), whatever the checkout's.
+#: SHA-256 digests of what ``build_case`` recorded with the flat renderer BEFORE
+#: task T20, for a case with no ``realism`` block and for one with a ``realism``
+#: block that has no ``frames``. Re-recorded for #1331: the float files are written to
+#: six decimals and an azimuth just under 360 wraps to 0. That moved the
+#: ``observations`` of the still case and the ``truth`` of both; the pan case's
+#: ``observations`` are unchanged. The ``truth`` hashes are of a ``truth/scene.json``
+#: with LF line endings (#953), whatever the checkout's.
+#:
+#: ``pixels`` is not the manifest's ``frames`` hash. That one is of the PNG files'
+#: bytes, and zlib's output is not specified: hosted Linux runners wrote other bytes
+#: for the same pixels and the pin went red there with every pixel equal (#1331).
+#: ``pixels`` is :func:`decoded_frames_digest`, the decoded pictures, which only a
+#: different picture changes.
 LEGACY_STILL = {
-    "frames": "1e95dd7a6e284b89ea6592fcb065b480ab4d773f741de2b4b3ad7fd0bc8c265b",
-    "observations": "3a04ccd6f024c3d129d3fc2a55c601e24411e63953b0af2053eecca28fb7ae1b",
-    "truth": "32197463726a07a5e1918eedbbe4ef6187712f62b16abb4b033740ec219bfda7"}
+    "pixels": "26b0405d3d6a21dbc37a12ad702b8f9080d44e471eb148b83eb952de87266677",
+    "observations": "ae0ad56694ed4b497cb50c69d4e6eb2e68c3afb593fddbcfb37fa895af9ab03a",
+    "truth": "1b9463d2813bcfcf0df2400d26335b49b51854f83308813c2096ac28729f0cf3"}
 LEGACY_PAN_NO_FRAMES = {
-    "frames": "ec4dc443c63c964b3b87bb0a315befefbd89a587a1e530b11a2ade36f45c1b07",
+    "pixels": "fad3f1b886360a35313c111a5fe0da8e902cb67cf7af806186446329de0f078a",
     "observations": "cb0907f1eb9da9a9194241279165a6cc2435b7721d0ac09f01e0fc3be860f464",
-    "truth": "01f85076fb86cf2d008e7df93a93cd1177a00016ad11ca99a0060ba913d731f5"}
+    "truth": "c2d1e3cf532b09764ae65ec67b25bab05b71bbbe74f888ecde877a15488dfd71"}
+
+
+def decoded_frames_digest(frames_dir: pathlib.Path) -> str:
+    """SHA-256 over every PNG of ``frames_dir`` in name order, as pictures.
+
+    Each frame contributes its width, height, mode and raw pixel bytes, so the
+    digest does not depend on how the PNG was compressed.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(frames_dir.glob("*.png")):
+        with Image.open(path) as image:
+            digest.update(f"{path.name} {image.width}x{image.height} {image.mode}\n".encode("ascii"))
+            digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 class LegacyCasesAreUnchanged(unittest.TestCase):
-    """PROOF: cases without a ``frames`` block are byte-identical to today.
+    """PROOF: cases without a ``frames`` block are the same pictures and bytes as today.
 
-    The recorded hashes are those of the code before this task, for a still
+    The recorded digests are those of the code before this task, for a still
     legacy case and for a pan case whose realism block has no frames block.
 
     MUTATION: take the new loop for every case, or write ``visibility.json``
-    for every case; the frames hash or the truth hash moves.
+    for every case; the ``pixels`` digest or the ``truth`` hash moves.
     """
 
     def build(self, case_def):
         with tempfile.TemporaryDirectory() as tmp:
             out = cases.build_case(case_def, pathlib.Path(tmp), cases.flat_renderer)
             manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-            return manifest["hashes"], sorted(
+            recorded = {key: value for key, value in manifest["hashes"].items() if key != "frames"}
+            recorded["pixels"] = decoded_frames_digest(out / "input" / "frames")
+            return recorded, sorted(
                 p.relative_to(out).as_posix() for p in (out / "truth").rglob("*") if p.is_file())
 
     def test_a_case_with_no_realism_block(self):

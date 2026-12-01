@@ -119,6 +119,46 @@ class ComparisonCatchesAStaleFixture(unittest.TestCase):
         problems = fixture_rebuild.compare_case(self.stale, self.fresh)
         self.assertTrue(any("visibility.json" in p for p in problems), problems)
 
+    def stale_visibility(self, change) -> str:
+        path = self.stale / "truth" / "visibility.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8", newline="")
+        problems = fixture_rebuild.compare_case(self.stale, self.fresh)
+        self.assertEqual(len(problems), 1, problems)
+        return problems[0]
+
+    def test_a_float_that_differs_in_identical_frames_is_named_with_both_values(self):
+        """The message a hosted run prints (#1331) names the first differing key path and both
+        values, and says that only floats differ."""
+        first = next(i for i, v in enumerate(json.loads(
+            (self.fresh / "truth" / "visibility.json").read_text(encoding="utf-8"))["contrast_sigma"])
+            if v is not None)
+        was = json.loads((self.fresh / "truth" / "visibility.json").read_text(
+            encoding="utf-8"))["contrast_sigma"][first]
+
+        def change(data):
+            data["contrast_sigma"][first] = round(was + 0.000001, 6)
+
+        message = self.stale_visibility(change)
+        self.assertIn(f"contrast_sigma[{first}]", message)
+        self.assertIn(repr(round(was + 0.000001, 6)), message)
+        self.assertIn(repr(was), message)
+        self.assertIn("only floats differ", message)
+
+    def test_a_mask_bit_that_differs_in_identical_frames_says_it_is_not_a_float(self):
+        message = self.stale_visibility(lambda data: data["visible"].__setitem__(
+            0, not data["visible"][0]))
+        self.assertIn("visible[0]", message)
+        self.assertIn("something that is not a float differs", message)
+
+    def test_a_null_against_a_number_is_not_a_float_difference(self):
+        def change(data):
+            index = next(i for i, v in enumerate(data["contrast_sigma"]) if v is not None)
+            data["contrast_sigma"][index] = None
+
+        self.assertIn("something that is not a float differs", self.stale_visibility(change))
+
     def test_a_manifest_with_other_versions_says_so_in_the_message(self):
         write_pixels(first_frame(self.stale), lambda px: px.__setitem__(
             (slice(0, 10), slice(0, 10)), 255))
