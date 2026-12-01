@@ -299,22 +299,43 @@ async def test_a_pier_side_that_cannot_be_read_is_said_once_per_night(
     assert not lines.of("rotator", "warning")
 
 
-async def test_a_reconnect_clears_the_watch_and_sync_clears_a_stop(rig, lines):
+async def test_sync_clears_a_latched_stop(rig, lines):
+    """The operator's Sync to sky (a real solve through the real route) clears
+    a latched stop. (What a reconnect does is the next test: this one used to
+    claim it and could not tell the rebase from the rotator-id re-anchor.)"""
     await _solve(rig, sky_angle.time, 0, 40.2)
     for minutes, pa in ROWS[:5]:
         await _solve(rig, sky_angle.time, minutes, pa)
     assert rig.rotator_watch.verdict().kind == "stop"
-    # the operator's Sync to sky: a real solve through the real route
     rig.sim_rig.rotator_pa_offset_deg = (34.9 - MECH) % 360.0
     sky_angle.time.wall = sky_angle.time.t0 + 200 * 60.0
     await rig.sync_rotator_to_sky(0.05)
     assert rig.rotator_watch.verdict().kind == "ok"
-    # a later reconnect forgets the anchor altogether
-    await rig.disconnect_all()
-    assert rig.rotator_watch.observe(rw.Observation(
-        exposed_at=sky_angle.time.t0 + 1e6, pa_deg=1.0, mechanical_deg=MECH,
-        pier_side="west", rotator_id=1, source="x", ra_deg=1.0,
-        dec_deg=1.0)).kind == "anchored"
+
+
+async def test_a_rig_disconnect_clears_a_latched_stop_and_the_anchor(rig, lines):
+    """A rig disconnect clears a LATCHED stop with no Sync, so a night stopped
+    for a turned camera can be resumed by reconnecting, and leaves no anchor:
+    the next observation with the SAME rotator id, mechanical angle and pier
+    side is the first (so it cannot pass through the rotator-id or the moved
+    branch).
+
+    MUTATION (``self.rotator_watch.rebase("the rig disconnected")`` in
+    ``Hub._teardown`` -> ``pass``): the stop survives the disconnect."""
+    await _solve(rig, sky_angle.time, 0, 40.2)
+    for minutes, pa in ROWS[:5]:
+        await _solve(rig, sky_angle.time, minutes, pa)
+    night = rig._observing_night()
+    assert rig.rotator_watch.verdict(night).kind == "stop"
+    rot_id = id(rig.devices["rotator"])
+    await rig.disconnect_all()                  # no Sync in between
+    assert rig._observing_night() == night
+    assert rig.rotator_watch.verdict(night).kind == "ok"
+    v = rig.rotator_watch.observe(rw.Observation(
+        exposed_at=sky_angle.time.t0 + 1e6, pa_deg=34.9, mechanical_deg=MECH,
+        pier_side="west", rotator_id=rot_id, source="saved-frame WCS",
+        ra_deg=RA_H * 15.0, dec_deg=DEC, night=night))
+    assert v.kind == "anchored" and v.reason == "the first observation", v
 
 
 async def test_a_run_with_no_rotator_is_not_watched(rig, lines):

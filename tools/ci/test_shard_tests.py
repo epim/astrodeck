@@ -8,13 +8,17 @@ the workflow ratchet needs PyYAML (the `changes` job installs it).
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -208,6 +212,124 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("1 of 2 test files have no recorded weight", out.stderr)
 
 
+class SelectionTests(unittest.TestCase):
+    """The `K/N` the job puts in ASTRODECK_TEST_SHARD is read strictly."""
+
+    def test_a_selection_is_the_shard_slash_the_total(self):
+        self.assertEqual(shard_tests.parse_selection("1/3"), (1, 3))
+        self.assertEqual(shard_tests.parse_selection("3/3"), (3, 3))
+        self.assertEqual(shard_tests.parse_selection("1/1"), (1, 1))
+        self.assertEqual(shard_tests.parse_selection("12/20"), (12, 20))
+
+    def test_a_malformed_selection_is_refused_not_read_as_a_shard(self):
+        for text in ("0/3", "4/3", "x", "1/0", "", "1/", "/3", "1/3/5", "-1/3", "1/-3",
+                     " 1/3", "1/3 ", "1/3\n", "01/3", "1.5/3", "1:3", "1", "all"):
+            with self.assertRaises(ValueError, msg=repr(text)):
+                shard_tests.parse_selection(text)
+
+
+class IgnoredFilesTests(unittest.TestCase):
+    """What a shard hands pytest to skip is every other shard's files, so the
+    directory is walked once and each file is still run by exactly one shard."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = shard_tests.test_files(TESTS_DIR)
+        cls.weights = real_weights()
+
+    def kept_by(self, files, n, weights):
+        kept = {f: [] for f in files}
+        for k in range(1, n + 1):
+            skipped = set(shard_tests.ignored_files(files, k, n, weights))
+            self.assertLessEqual(skipped, set(files), (k, n))
+            for f in files:
+                if f not in skipped:
+                    kept[f].append(k)
+        return kept
+
+    def test_every_test_file_is_run_by_exactly_one_shard_for_every_shard_count(self):
+        for n in SHARD_COUNTS:
+            kept = self.kept_by(self.files, n, self.weights)
+            self.assertEqual([f for f, ks in kept.items() if not ks], [], "run by no shard (n=%d)" % n)
+            self.assertEqual([f for f, ks in kept.items() if len(ks) > 1], [], "run twice (n=%d)" % n)
+
+    def test_what_a_shard_skips_is_the_complement_of_what_it_runs(self):
+        for n in SHARD_COUNTS:
+            for k in range(1, n + 1):
+                mine = shard_tests.shard_files(self.files, k, n, self.weights)
+                skipped = shard_tests.ignored_files(self.files, k, n, self.weights)
+                self.assertEqual(sorted(mine + skipped), self.files, (k, n))
+                self.assertEqual(set(mine) & set(skipped), set(), (k, n))
+
+    def test_a_single_shard_skips_nothing(self):
+        self.assertEqual(shard_tests.ignored_files(self.files, 1, 1, self.weights), [])
+
+    def test_a_file_with_no_recorded_weight_is_run_by_exactly_one_shard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp) / "tests"
+            (tests / "sub").mkdir(parents=True)
+            for name in ("test_known.py", "test_never_recorded.py", "sub/test_deep_new.py"):
+                (tests / name).write_text("", encoding="utf-8")
+            files = shard_tests.test_files(tests)
+            table = {"tests/test_known.py": 3.0}
+            for n in SHARD_COUNTS:
+                kept = self.kept_by(files, n, table)
+                self.assertEqual({f: len(ks) for f, ks in kept.items()}, {f: 1 for f in files}, n)
+
+
+class PluginTests(unittest.TestCase):
+    """The tool is also the pytest plugin the job loads (`-p shard_tests`): the
+    partition the hook applies is the one the tool prints, from the same function."""
+
+    ROOT = REPO / "server"
+
+    def tearDown(self):
+        self.configure(None)
+
+    def configure(self, selection):
+        with mock.patch.dict(os.environ):
+            os.environ.pop(shard_tests.SELECTION_ENV, None)
+            if selection is not None:
+                os.environ[shard_tests.SELECTION_ENV] = selection
+            shard_tests.pytest_configure(SimpleNamespace(rootpath=self.ROOT))
+
+    def ignored(self, files):
+        return sorted(f for f in files if shard_tests.pytest_ignore_collect(self.ROOT / f) is True)
+
+    def test_with_no_shard_selected_nothing_is_ignored(self):
+        self.configure(None)
+        self.assertEqual(self.ignored(shard_tests.test_files(TESTS_DIR)), [])
+
+    def test_a_selected_shard_ignores_the_files_of_the_other_shards_and_nothing_else(self):
+        files = shard_tests.test_files(TESTS_DIR)
+        weights = real_weights()
+        for n in (2, 3):
+            for k in range(1, n + 1):
+                self.configure("%d/%d" % (k, n))
+                self.assertEqual(self.ignored(files),
+                                 shard_tests.ignored_files(files, k, n, weights), (k, n))
+                for other in ("tests", "tests/conftest.py", "tests/_ratchet.py", "tests/fixtures"):
+                    self.assertIsNone(shard_tests.pytest_ignore_collect(self.ROOT / other), other)
+
+    @unittest.skipUnless(importlib.util.find_spec("pytest"),
+                         "UsageError is pytest's; the server test runs this in a real session")
+    def test_a_malformed_selection_stops_the_session_before_any_file_is_collected(self):
+        for text in ("0/3", "4/3", "x", ""):
+            with self.assertRaises(Exception, msg=repr(text)) as caught:
+                self.configure(text)
+            self.assertIn(shard_tests.SELECTION_ENV, str(caught.exception))
+
+    @unittest.skipUnless(importlib.util.find_spec("pytest"),
+                         "UsageError is pytest's; the server test runs this in a real session")
+    def test_a_selection_with_no_test_files_to_partition_stops_the_session_naming_the_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "test_here.py").write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {shard_tests.SELECTION_ENV: "2/3"}):
+                with self.assertRaises(Exception) as caught:
+                    shard_tests.pytest_configure(SimpleNamespace(rootpath=Path(tmp)))
+            self.assertIn(str(Path(tmp) / "tests"), str(caught.exception))
+
+
 DURATIONS = """\
 ============================== slowest durations ===============================
 29.83s call     tests/test_slow.py::test_one
@@ -283,17 +405,24 @@ class WorkflowRatchetTests(unittest.TestCase):
     def test_the_total_is_more_than_one_and_at_most_four(self):
         self.assertIn(self.total(), (2, 3, 4))
 
-    def test_pytest_runs_only_the_files_of_its_shard_and_the_tool_gets_the_same_total(self):
+    def test_pytest_collects_the_tests_directory_once_and_selects_its_shard_with_the_plugin(self):
         script = self.steps["pytest"]["run"]
-        self.assertIn('python ../tools/ci/shard_tests.py --shard "$SHARD" --of "$SHARD_TOTAL"', script)
+        self.assertIn('%s="$SHARD/$SHARD_TOTAL"' % shard_tests.SELECTION_ENV, script)
+        self.assertIn("PYTHONPATH=../tools/ci", script)
         self.assertEqual(self.steps["pytest"]["env"]["SHARD"], "${{ matrix.shard }}")
-        self.assertIn('test -n "$FILES"', script)
-        self.assertRegex(script, r"pytest -q -n auto --durations=\"\$DURATIONS\" -o faulthandler_timeout=300 \$FILES 2>&1 \| tee pytest-output\.txt")
+        self.assertRegex(script, r"pytest -q -n auto --durations=\"\$DURATIONS\" -o faulthandler_timeout=300 -p shard_tests tests 2>&1 \| tee pytest-output\.txt")
         self.assertIn("set -o pipefail", script)
 
-    def test_no_other_step_calls_the_tool_with_a_total_of_its_own(self):
+    def test_pytest_is_not_handed_a_list_of_files(self):
+        # 420 explicit paths cost a directory walk each (#1407): the job passes the directory.
+        script = self.steps["pytest"]["run"]
+        self.assertNotIn("$FILES", script)
+        self.assertNotIn("shard_tests.py --shard", script)
+
+    def test_the_only_total_a_step_gives_the_plugin_is_the_jobs_own(self):
         scripts = "\n".join(str(step.get("run", "")) for step in self.job["steps"])
-        self.assertEqual(re.findall(r'--of ("[^"]*"|\S+)', scripts), ['"$SHARD_TOTAL"'])
+        self.assertEqual(re.findall(r'%s="([^"]*)"' % shard_tests.SELECTION_ENV, scripts), ["$SHARD/$SHARD_TOTAL"])
+        self.assertEqual(re.findall(r"--of", scripts), [])
 
     def test_pip_audit_runs_in_one_shard_only(self):
         audit = [s for n, s in self.steps.items() if n.startswith("pip-audit")]
