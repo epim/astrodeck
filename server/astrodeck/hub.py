@@ -78,6 +78,7 @@ from .imaging.stars import find_obstruction
 from .polar import PolarAlignSession
 from .profiles import Profile, ProfileDevice, profiles, resolve_optics
 from . import rotation as _rotation
+from . import rotator_watch as _rotator_watch
 from . import sky_angle as _sky_angle
 
 if TYPE_CHECKING:  # annotations only -- the harness is imported lazily at runtime
@@ -1270,6 +1271,19 @@ class Hub:
         #: why). Written only by ``sky_angle.note_solved_rotation``; surfaced on
         #: the status frame as ``sky_angle``.
         self.last_sky_angle: dict | None = None
+        #: Is the camera turning with no rotator command? Fed by
+        #: ``note_sky_angle`` from the one function every imaging solve passes
+        #: through; read by the engine at frame boundaries (WP 14.1, #1333).
+        #: Process memory only, like the offset it audits.
+        self.rotator_watch = _rotator_watch.RotatorWatch()
+        #: How many rotator moves this hub has commanded, and when the last was
+        #: sent. Every move goes through ``_note_rotator_command`` just before
+        #: ``Rotator.move_mechanical`` (a source-scan test holds that), so the
+        #: watch can tell a move somebody asked for from one nobody did.
+        self._rotator_cmd_epoch = 0
+        self._rotator_cmd_at: float | None = None
+        self._near_pole_said: str | None = None
+        self._pier_unread_said: str | None = None
         #: d(sky PA)/d(mechanical) for the connected rotator: +1 together, -1
         #: opposite, or None when it has not been MEASURED yet (R-4, #145).
         #: Set only by ``learn_rotator_sign`` (two solves around a small known
@@ -2244,6 +2258,11 @@ class Hub:
         # saw (or one re-coupled since a failure), so neither a PASS nor a
         # FAIL survives it.
         self._rotation_trusted = None
+        # WP 14.1 (#1333): the camera-turn watch's anchor is an offset taken
+        # against the rotator this process had; a reconnect may bring back
+        # another, so nothing it learned survives (the offset it audits is
+        # lost the same way).
+        self.rotator_watch.rebase("the rig disconnected")
         # Warm ramp: FINALIZE (cooler off), do not merely cancel. The devices are
         # about to be disconnected a few lines below, so a cancelled ramp would
         # leave the camera holding whatever mid-ramp setpoint it happened to be
@@ -7816,6 +7835,65 @@ class Hub:
             return None
         return None
 
+    def _note_rotator_command(self) -> None:
+        """A rotator move is about to be sent: the watch for a camera that
+        turns with no command (``rotator_watch``) reads this to tell a move
+        somebody asked for from one nobody did. Called immediately before
+        every ``Rotator.move_mechanical`` this hub makes, and by nothing else
+        (``tests/test_w14_1_hub_watch.py`` scans the source for it)."""
+        self._rotator_cmd_epoch += 1
+        self._rotator_cmd_at = time.time()
+
+    def note_sky_angle(self, rec: dict, *, ra_hours: float | None = None,
+                       dec_deg: float | None = None) -> None:
+        """Give the camera-turn watch the sky angle a plate solve measured.
+
+        Called by ``sky_angle.note_solved_rotation`` for every imaging-camera
+        solve, after it has recorded the angle and calibrated the rotator.
+        ``ra_hours`` and ``dec_deg`` are the solve's field centre, handed over
+        as arguments for the polar-misalignment allowance; they are not part
+        of ``rec``, not logged and not published.
+
+        A WARN is one warning line per episode (it pages the sinks whose
+        ``min_level`` takes warnings), a STOP one error line, which is the
+        page; the engine reads the latched verdict and ends imaging for the
+        night. Total: a failure is said once and never reaches the solve."""
+        try:
+            rot = self.devices.get("rotator")
+            ra_deg = None if ra_hours is None else float(ra_hours) * 15.0
+            obs = _rotator_watch.Observation(
+                exposed_at=rec["exposed_at"], pa_deg=rec["pa_deg"],
+                mechanical_deg=rec.get("mechanical_deg"),
+                pier_side=rec.get("pier_side"),
+                rotator_id=None if rot is None else id(rot),
+                source=str(rec.get("source") or ""), ra_deg=ra_deg,
+                dec_deg=None if dec_deg is None else float(dec_deg),
+                command_at=self._rotator_cmd_at,
+                night=self._observing_night())
+            v = self.rotator_watch.observe(obs)
+            if v.uncommanded_deg is not None:
+                bus.log("warning", _rotator_watch.uncommanded_words(v),
+                        "rotator")
+            elif v.near_pole:
+                if self._near_pole_said != obs.night:
+                    self._near_pole_said = obs.night
+                    bus.log("info", _rotator_watch.NEAR_POLE_WORDS, "rotator")
+            elif v.pier_unread:
+                # A pier side that reads None at one end re-anchors the watch
+                # as a flip does, and a mount that reads None on and off never
+                # lets it accumulate: said once per observing night.
+                if self._pier_unread_said != obs.night:
+                    self._pier_unread_said = obs.night
+                    bus.log("info", _rotator_watch.PIER_UNREAD_WORDS,
+                            "rotator")
+            elif v.changed and v.kind == "warn":
+                bus.log("warning", _rotator_watch.warn_words(v), "rotator")
+            elif v.changed and v.kind == "stop":
+                bus.log("error", _rotator_watch.stop_words(v), "rotator")
+        except Exception as e:           # noqa: BLE001 - never reaches a solve
+            self.say_swallowed("the camera-turn watch could not take a solve",
+                               e)
+
     def _rotator_sync_anchor(self, rot, mech_now: float) -> tuple[float, float]:
         """The ``(mechanical, offset)`` pair a SIGNED sky<->mechanical
         conversion should anchor on for ``rot`` right now (R-4, #145, #626).
@@ -7919,6 +7997,7 @@ class Hub:
             if not self._motion_committed_clean(epoch):
                 bus.log("warning", "rotate abandoned: aborted", "rotator")
                 return False
+            self._note_rotator_command()
             await rot.move_mechanical(mech)
         return True
 
@@ -8859,6 +8938,7 @@ class Hub:
             raise DeviceError(
                 f"{what}: aborted before the rotator was moved; nothing was "
                 f"measured")
+        self._note_rotator_command()
         await rot.move_mechanical(_rotation.mod360(mech0 + step))
         return step
 
