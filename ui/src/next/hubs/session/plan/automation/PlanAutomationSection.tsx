@@ -37,6 +37,7 @@ import {
 import { planPolicy, POLICY_FIELDS, type PolicyField } from "../../../../../lib/standards";
 import { isSequenceLive } from "../planModel";
 import { useConfig, useSequence, useStore } from "../../../../../store";
+import { GuideScaleNotice } from "../../../../lib/GuideScaleNotice";
 import type { SequencePlan } from "../../../../../types";
 import {
   Card, Chip, Disclosure, Label, LockNote, Mono, NumberField, Switch,
@@ -214,6 +215,10 @@ export function PlanAutomationSection({ lockedReason, onExplain }: PlanSectionPr
           </Chip>
         )}
         {layerChip(key)}
+        {/* Where the guide RMS ceiling is set for this plan (#1284). */}
+        {key === "max_guide_rms" && (
+          <GuideScaleNotice kind="reject" ceiling={numValue(key)} />
+        )}
       </div>
     );
   };

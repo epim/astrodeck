@@ -26,7 +26,7 @@
 // mapping STAYS (it is what `#/classic` and the legacy panel still need); this
 // rebuild simply stops going the long way round.
 
-import { useState, type JSX } from "react";
+import { Fragment, useState, type JSX } from "react";
 import { ApiError } from "../../../../../api";
 import { setStandardsConfig } from "../../../../../api/backends";
 import { accessPhrase } from "../../../../../lib/caps";
@@ -37,6 +37,7 @@ import { nav } from "../../../../router";
 import { useLock } from "../../../../lib/gateHook";
 import { isLocalOnly, LOCAL_ONLY_REASON } from "../../../../lib/gate";
 import { Card, Label, LockNote, NumberField, Switch } from "../../../../ui";
+import { GuideScaleNotice } from "../../../../lib/GuideScaleNotice";
 import {
   filesLockSentence, OFFSETS_LABEL, OFFSETS_NOTE, PLAN_LINK_AFTER, PLAN_LINK_BEFORE,
   PLAN_LINK_LABEL, plainDashes, STANDARDS_BLURB, STANDARDS_INPUT, STANDARDS_SUBJECT,
@@ -88,8 +89,8 @@ export function StandardsEditor(): JSX.Element {
             {STANDARDS_NUMBER_FIELDS.map((f) => {
               const shape = STANDARDS_INPUT[f.key] ?? { integer: false, step: 1 };
               return (
+                <Fragment key={f.key as string}>
                 <NumberField
-                  key={f.key as string}
                   label={f.label}
                   ariaLabel={f.unit ? `${f.label}, ${f.unit}` : f.label}
                   value={saved[f.key] as number}
@@ -104,6 +105,11 @@ export function StandardsEditor(): JSX.Element {
                   onExplain={explain}
                   data-testid={`standards-${f.key as string}`}
                 />
+                {/* Where the guide RMS ceiling is set (#1284). */}
+                {f.key === "max_guide_rms" && (
+                  <GuideScaleNotice kind="reject" ceiling={saved.max_guide_rms} />
+                )}
+                </Fragment>
               );
             })}
           </div>

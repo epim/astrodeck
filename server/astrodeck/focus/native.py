@@ -54,6 +54,7 @@ from .autofocus import (MAX_DROPS_PER_POSITION, MIN_STARS_PER_POINT,
                         record_measured_span, resolve_sweep, retry_geometry,
                         settle_stored_slope, sweep_levers, thin_points_phrase)
 from .pipeline import Prefetch, SweepPredictor
+from .span import MAX_OUTER_CAPS, STEP_MIN
 from .window import measure_window, window_frame
 
 # Guarded handle to the Rust wheel. ``NATIVE_AVAILABLE`` (the single source of
@@ -332,6 +333,36 @@ def point_sigma(hfr: float, mad: float, n_stars: int) -> float:
     return 1.858 * scatter / math.sqrt(max(1, n_stars))
 
 
+def _new_sweep(config: dict, start_pos: int, *, capping: bool):
+    """``(sweep, can_cap)``: the engine's state machine for one run, and whether
+    it can shrink itself when its outer point does not measure (#1306).
+
+    ``capping`` asks for it (``span.MAX_OUTER_CAPS`` caps, none smaller than
+    ``span.STEP_MIN``). An engine that predates it either rejects the two keys
+    or ignores them, and has no ``geometry()`` to read the shrunk sweep back
+    with, so the answer is "can cap" only when ``geometry`` is there. Without
+    it the sweep runs exactly as it did before, the retry in
+    ``run_native_autofocus`` still covers a span that cannot measure, and the
+    log says so once."""
+    if capping:
+        try:
+            sweep = _native.FocusSweep(
+                {**config, "max_outer_caps": MAX_OUTER_CAPS,
+                 "min_step": STEP_MIN}, start_pos)
+        except (TypeError, ValueError):
+            sweep = None
+        if sweep is not None and hasattr(sweep, "geometry"):
+            return sweep, True
+        bus.log("warning",
+                "autofocus: this native engine cannot shrink a sweep whose "
+                "outer points do not measure; running without it, and a sweep "
+                "that fails for that reason is retried once smaller. Rebuild "
+                "or reinstall astrodeck_native to get it", "focus")
+        if sweep is not None:
+            return sweep, False
+    return _native.FocusSweep(config, start_pos), False
+
+
 async def run_native_autofocus(camera: Camera, focuser: Focuser, *,
                                exposure_s: float = 2.0, gain: int = 120,
                                step: int | None = None, steps_each_side: int = 4,
@@ -578,6 +609,37 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
     #: The REQUESTED point count — the engine may extend past it to bracket a
     #: minimum, so the narration says "point 5 of ~9" honestly as an estimate.
     points_planned = 2 * steps_each_side + 1
+    #: Whether the engine can shrink the sweep and say what it shrank to; set
+    #: where the sweep is built (``_new_sweep``).
+    can_cap = False
+    #: Frames spent on outer points the engine then abandoned: the panel's
+    #: "point N of ~M" counts from the sweep the engine is running now, so it
+    #: never reads past the planned count it was just given.
+    cut_frames = 0
+
+    def _follow_cap() -> None:
+        """When the engine has shrunk the sweep (its outer point never
+        measured), say what was dropped and what it is now, and take the new
+        geometry as the one this run is judged on: the progress the panel draws
+        (``points_planned``) and the retry's "is the retry smaller than this"
+        test both read it. The planned count therefore changes under the
+        operator, once or twice per sweep and only before the first point has
+        measured; `FocusView` reads it afresh from every event."""
+        nonlocal step, steps_each_side, points_planned, cut_frames
+        if not can_cap:
+            return
+        now_step, now_sides = (int(v) for v in sweep.geometry())
+        if (now_step, now_sides) == (step, steps_each_side):
+            return
+        bus.log("warning",
+                f"autofocus: {drop_pos} could not be measured and no point "
+                f"has been, so the sweep is cut from {2 * steps_each_side + 1} "
+                f"points of {step} steps (+/-{step * steps_each_side}) to "
+                f"{2 * now_sides + 1} points of {now_step} steps "
+                f"(+/-{now_step * now_sides}) around {start_pos}", "focus")
+        step, steps_each_side = now_step, now_sides
+        points_planned = 2 * now_sides + 1
+        cut_frames = attempted
 
     def _activity(activity: str | None, *, index: int | None = None) -> None:
         """Narrate what the sweep is doing THIS second (mirrors the polar
@@ -623,9 +685,10 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
     #: detection.
     drop_class: dict[int, FrameClass] = {}
     #: The position the last drop happened at, and how many times in a row.
-    #: The sweep engine advances only when a measurement is ADDED, so a dropped
-    #: point leaves it asking for the same position again — see
-    #: ``MAX_DROPS_PER_POSITION`` for the rig run this spun on forever.
+    #: In the extension stage the sweep engine advances only when a measurement
+    #: is ADDED, so a dropped point leaves it asking for the same position
+    #: again — see ``MAX_DROPS_PER_POSITION`` for the rig run this spun on
+    #: forever. The initial pass skips the position, or shrinks the sweep.
     drop_pos: int | None = None
     drops_here = 0
     #: The speculative move+expose running ahead of the measurement, if any, and
@@ -805,7 +868,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         # — a full-frame Rust pass, 27 s on the rig's sparsest field and 60+ on
         # a rich one — overlap the first point's move and exposure instead of
         # holding the camera shut through it.
-        sweep = _native.FocusSweep(config, start_pos)
+        sweep, can_cap = _new_sweep(config, start_pos, capping=sized_by_us)
         first = sweep.next()
 
         # ONE frame before committing to the whole sweep. The failure this
@@ -989,6 +1052,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 s, pending_step = pending_step, None
             else:
                 s = sweep.next()
+                _follow_cap()
             action = s.get("action")
 
             if action == "move_to":
@@ -1002,6 +1066,16 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                     spent, prefetch = prefetch, None
                     frame = await spent.take(pos)
                 predictor.emitted(pos)
+                if s.get("kind") == "restore":
+                    # THE ENGINE IS PUTTING THE FOCUSER BACK BEFORE IT SAYS IT
+                    # FAILED, and the `failed` branch below does that itself
+                    # through `_approach`. A frame here is no point of the
+                    # curve, but it used to be taken, measured and appended to
+                    # `points` as a second reading of the start position (the
+                    # 2026-10-19 00:32 log's second "11170 -> HFR 3.25"): an
+                    # exposure per failed sweep and a duplicate in the curve
+                    # the failure reports and the retry read.
+                    continue
                 # AND AGAIN AT EVERY POINT. A sweep is minutes long; a mount can
                 # reach its meridian limit in the middle of one and every point
                 # after that measures the drift. Asked here, with the devices
@@ -1056,7 +1130,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                     return _failed(reason, _result_pts(), advice)
                 if frame is None:
                     await _approach(pos)
-                    _activity("exposing", index=attempted)
+                    _activity("exposing", index=attempted - cut_frames)
                     frame = await _expose()
                 attempted += 1
                 # ARM THE NEXT POINT BEFORE MEASURING THIS ONE. That overlap is
@@ -1076,7 +1150,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 if nxt is not None and leash_lo <= nxt <= leash_hi:
                     prefetch = Prefetch(
                         nxt, asyncio.create_task(_move_and_expose(nxt)))
-                _activity("measuring", index=attempted - 1)
+                _activity("measuring", index=attempted - cut_frames - 1)
                 # ONE MEASUREMENT PER POINT, AND ONLY THE CENTRE OF IT.
                 #
                 # The Rust `detect_and_measure` used to run here too, on the
@@ -1320,7 +1394,8 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                         f"autofocus: {pos} -> HFR {hfr:.2f} ({found} stars, "
                         f"{n} sized)", "focus")
                 bus.publish("focus", state="running", points=_pts(), best=None,
-                            activity=None, point_index=attempted - 1,
+                            activity=None,
+                            point_index=attempted - cut_frames - 1,
                             points_planned=points_planned)
 
             elif action == "done":

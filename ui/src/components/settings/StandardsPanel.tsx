@@ -25,6 +25,7 @@ import {
   STANDARDS_NUMBER_FIELDS, standardsOrDefault,
 } from "../../lib/standards";
 import type { StandardsConfig } from "../../types";
+import GuideScaleNotice from "../GuideScaleNotice";
 
 export default function StandardsPanel(): JSX.Element {
   const config = useConfig();
@@ -99,6 +100,10 @@ export default function StandardsPanel(): JSX.Element {
                 <span className="text-xs text-dim shrink-0">{f.unit}</span>
               ) : null}
             </span>
+            {/* Where the guide RMS ceiling is set (#1284). */}
+            {f.key === "max_guide_rms" && (
+              <GuideScaleNotice kind="reject" ceiling={saved.max_guide_rms} />
+            )}
           </Field>
         ))}
       </div>
