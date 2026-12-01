@@ -3,31 +3,20 @@ name: photosphere-sim
 # The photosphere simulator's own tests (#1156): `tools/photosphere_sim/tests`,
 # including the rebuild of every committed fixture with Three.js in headless
 # Chromium, compared with what is committed. The suite needs Playwright and a
-# Chromium, which the server and ui jobs of ci.yml do not have, so it ran in
-# no workflow at all.
+# Chromium, which the server and ui jobs of ci.yml do not have.
 #
-# Its own workflow with `paths:`, so a change elsewhere does not pay for it.
-# The pano scanner sources are listed because the simulator exists to grade
-# them; the workflow file is listed so that editing it runs it.
-#
-# `workflow_call` lets ci.yml run this same file as a job behind its area
-# filter, reporting into `ci-ok` (the one check the merge reads). A workflow
-# that runs on some paths cannot be a required check by itself: a pull request
-# that does not touch them would wait for a check that never starts. No
-# `concurrency` block, because a called workflow shares its caller's context
-# and a group here would cancel the caller's own run.
+# A pull request and a push to main are graded once, by the `photosphere-sim` job
+# of ci.yml, which calls this file behind the area of the same name in
+# tools/ci/areas.json and reports into `ci-ok` (the one check the merge reads).
+# That is why this file has no `push` or `pull_request` trigger of its own: it
+# would run the suite a second time on the same tree. A workflow that runs on some
+# paths cannot be a required check by itself either, since a pull request that
+# does not touch them would wait for a check that never starts.
+# `workflow_dispatch` is for running it by hand on a branch, which is how the
+# hosted matrix of #1331 was run. No `concurrency` block, because a called
+# workflow shares its caller's context and a group here would cancel the
+# caller's own run.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'tools/photosphere_sim/**'
-      - 'ui/src/next/hubs/sky/sheets/pano/**'
-      - '.github/workflows/photosphere-sim.yml'
-  pull_request:
-    paths:
-      - 'tools/photosphere_sim/**'
-      - 'ui/src/next/hubs/sky/sheets/pano/**'
-      - '.github/workflows/photosphere-sim.yml'
   workflow_call:
   workflow_dispatch:
 
@@ -36,30 +25,43 @@ permissions:
 
 jobs:
   sim:
-    # Windows, the platform the fixtures were recorded on. The first hosted
-    # run was on ubuntu-latest: the Chromium rebuild matched, but 13 older
-    # tests that byte-compare float JSON (observations.jsonl,
-    # trajectory.jsonl) differed in the last digits, because the two
-    # platforms' maths libraries round sin and cos differently. Until those
-    # files are compared with a tolerance the suite is graded where it was
-    # recorded. Even there it is not stable (#1331): runs 43145501204 (main)
-    # and 46473836416 (a pull request) failed the same 12 byte-comparison
-    # tests on this runner image, and run 43143628119 passed them all, so the
-    # verdict follows the runner and not the tree. That is why this workflow
-    # is not part of `ci-ok` until #1331 is fixed.
-    runs-on: windows-latest
-    # The suite took 646 s here (607 tests, on a machine shared with three
-    # other agents); a cold runner adds the Chromium download. 30 leaves room.
+    # The fixtures were recorded on Windows, and since #1331 their non-pixel files
+    # (observations, trajectory, camera, landmarks, holds, reference, and the
+    # treeline visibility) are the same bytes on every processor and on both
+    # platforms: two hosted probes of 20 jobs each (runs 46742071435 and
+    # 46749321306, ten ubuntu-latest and ten windows-latest each, four processor
+    # and BLAS-kernel groups between them) found no differing file in any of the
+    # 40. The frames are the one thing that is not byte-stable: a Windows runner
+    # draws the committed PNG bytes (293 of 293), a Linux runner the same pixels
+    # (largest level difference 0) in another deflate. So the tests that must hold
+    # on both pin decoded pixels (test_frames_post) or compare within a tolerance
+    # (test_fixture_rebuild), and not PNG bytes.
+    #
+    # What a Linux runner does not exercise: `OtherCRuntimePath` in
+    # tests/test_platform_stability.py turns off the Windows C runtime's FMA3
+    # paths and skips here, with its reason. That path runs on the dev machine
+    # (Windows), which is the only place it has been run. `OtherBlasKernel` and
+    # the three `PerturbedMathLibrary` patterns ran and passed on a hosted Linux
+    # runner (run 46752694133, an Intel Xeon 6975P-C whose OpenBLAS core was
+    # SkylakeX). The processor a run lands on is the draw of the pool; the "Say
+    # which processor this is" step records which.
+    runs-on: ubuntu-latest
+    # The whole suite on this runner (run 46752694133, 2c033da9, by hand):
+    # `Ran 620 tests in 525.238s`, `OK (skipped=4)`, the job 12 min 29 s with the
+    # installs and the Chromium download. 30 leaves room for a slower runner.
+    # Three of the four skips are tests of the recordings under the git-ignored
+    # tools/photosphere_sim/cache/ (one names chartyard-arc075-60 as not scored
+    # here); the fourth is the Windows-only C runtime switch above.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      # Python 3.12 at the patch the runner image carries (the manifests record
-      # 3.12.10, which setup-python no longer offers on this image; the patch
-      # level does not reach the pixels). Then the versions the committed
-      # manifests record (numpy 2.5.0,
-      # pillow 12.3.0, Chromium 149.0.7827.55, which is what playwright 1.61.0
-      # downloads). A fixture is byte-compared with a rebuild, so a drift in
-      # any of them is a change made here, on purpose, with the fixtures.
+      # Python 3.12 at the patch setup-python offers (the manifests record
+      # 3.12.10, which it no longer offers on the Windows image; the patch level
+      # does not reach the pixels or the floats). Then the versions the committed
+      # manifests record (numpy 2.5.0, pillow 12.3.0, Chromium 149.0.7827.55,
+      # which is what playwright 1.61.0 downloads). A fixture is compared with a
+      # rebuild, so a drift in any of them is a change made here, on purpose,
+      # with the fixtures.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
