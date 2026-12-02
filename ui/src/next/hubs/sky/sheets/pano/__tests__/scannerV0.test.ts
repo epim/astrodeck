@@ -374,8 +374,8 @@ await test('replay --scanner pano: summary.json, first_seen.bin, diagnostics.jso
   assert.ok(typeof d.begin_ms === 'number' && typeof d.finish_ms === 'number' && (d.finish_ms as number) > (d.begin_ms as number));
   assert.equal(d.finish_ms, FINISH_AT, 'ms since the camera opened, which on a replay is the case clock');
   for (const c of d.mode_changes as Row[]) assert.deepEqual(Object.keys(c), ['t_ms', 'from', 'to']);
-  assert.deepEqual(Object.keys(d.focal as Row), ['state', 'f_norm', 'sd_pct', 'ratios', 'short_fov_deg']);
-  assert.deepEqual(Object.keys(d.loop as Row), ['closed', 'method', 'pre_deg', 'post_deg', 'match', 'unwrapped_deg']);
+  assert.deepEqual(Object.keys(d.focal as Row), ['state', 'f_norm', 'sd_pct', 'ratios', 'short_fov_deg', 'closure_pct']);
+  assert.deepEqual(Object.keys(d.loop as Row), ['closed', 'method', 'pre_deg', 'post_deg', 'match', 'unwrapped_deg', 'match_zncc', 'why']);
   assert.deepEqual(Object.keys(d.north as Row), ['offset_deg', 'sigma_deg', 'spread_deg', 'samples', 'n_eff', 'stable', 'source']);
   assert.equal(d.declination_applied, true, 'scanner.json set a declination and the compass gave a north');
   assert.ok(isStats(d.keyframe_ms) && isStats(d.readback_ms) && typeof d.stale_refusals === 'number');

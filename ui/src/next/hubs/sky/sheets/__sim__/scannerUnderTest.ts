@@ -31,9 +31,12 @@ export interface Diagnostics {   // 13.7
   predictor_mode: string | null; mode_changes: { t_ms: number; from: string; to: string }[];
   axis_mapping: { perm: number[]; sign: number[]; unit: string; fit: number; confirmed: boolean } | null;
   tau_ms: number; tau_sigma_ms: number; tau_pairs: number; tau_applied: boolean;
-  focal: { state: string; f_norm: number; sd_pct: number; ratios: number; short_fov_deg: number };
+  // closure_pct: what an image closure did to the focal, in PERCENT, (fClosed / fLock - 1) * 100, so the lock is f_norm / (1 + closure_pct / 100);
+  // null unless the ring closed by image. match_zncc: the settled match's zncc when it did, else the best refused read, null when none was read.
+  // why: the reason a ring did not close by image, null once it did. All three are the report's, copied (13.7; #1201 item 3).
+  focal: { state: string; f_norm: number; sd_pct: number; ratios: number; short_fov_deg: number; closure_pct: number | null };
   loop: { closed: boolean; method: string | null; pre_deg: number[] | null; post_deg: number | null;
-    match: { early_kf: number; late_kf: number } | null; unwrapped_deg: number };
+    match: { early_kf: number; late_kf: number } | null; unwrapped_deg: number; match_zncc: number | null; why: string | null };
   north: { offset_deg: number; sigma_deg: number; spread_deg: number; samples: number; n_eff: number; stable: boolean; source: string } | null;
   declination_applied: boolean;
   keyframes: { id: number; frame_id: string; t_ms: number; q: [number, number, number, number]; cls: string; sigma_deg: number }[];   // q: final world pose

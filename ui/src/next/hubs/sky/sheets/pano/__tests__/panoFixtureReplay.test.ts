@@ -256,8 +256,8 @@ await test('diagnostics.json: the Diagnostics keys of 3.4, verbatim', () => {
   assert.equal(typeof d.begin_ms, 'number');
   assert.equal(typeof d.finish_ms, 'number');
   assert.ok(Array.isArray(d.mode_changes));
-  assert.deepEqual(Object.keys(d.focal as Row).sort(), ['f_norm', 'sd_pct', 'short_fov_deg', 'state', 'ratios'].sort());
-  assert.deepEqual(Object.keys(d.loop as Row).sort(), ['closed', 'match', 'method', 'post_deg', 'pre_deg', 'unwrapped_deg']);
+  assert.deepEqual(Object.keys(d.focal as Row).sort(), ['closure_pct', 'f_norm', 'sd_pct', 'short_fov_deg', 'state', 'ratios'].sort());
+  assert.deepEqual(Object.keys(d.loop as Row).sort(), ['closed', 'match', 'match_zncc', 'method', 'post_deg', 'pre_deg', 'unwrapped_deg', 'why']);
   assert.equal((d.loop as Row).closed, false, 'a 120 degree pan cannot close a ring');
   for (const key of ['keyframe_ms', 'readback_ms']) assert.deepEqual(Object.keys(d[key] as Row).sort(), ['max', 'n', 'p50', 'p95']);
   const kfs = d.keyframes as Row[];
