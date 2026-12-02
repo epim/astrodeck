@@ -1013,10 +1013,26 @@ which scanners exist.
 - `first_seen.bin`: raw little-endian Uint16, 1080 x 300 row-major (the
   panorama's raster), in deciseconds since Begin; 0 means never seen.
 - `diagnostics.json`: the `Diagnostics` type, keys verbatim:
-  `{version:1, scanner:'pano', sensor_only, begin_ms, finish_ms, predictor_mode, mode_changes:[{t_ms,from,to}], axis_mapping:{perm,sign,unit,fit,confirmed}|null, tau_ms, tau_sigma_ms, tau_pairs, tau_applied, focal:{state,f_norm,sd_pct,ratios,short_fov_deg}, loop:{closed,method,pre_deg,post_deg,match:{early_kf,late_kf}|null,unwrapped_deg}, north:{offset_deg,sigma_deg,spread_deg,samples,n_eff,stable,source}|null, declination_applied, keyframes:[{id,frame_id,t_ms,q,cls,sigma_deg}], keyframe_ms, readback_ms, stale_refusals, extractor:'tracer'}`.
+  `{version:1, scanner:'pano', sensor_only, begin_ms, finish_ms, predictor_mode, mode_changes:[{t_ms,from,to}], axis_mapping:{perm,sign,unit,fit,confirmed}|null, tau_ms, tau_sigma_ms, tau_pairs, tau_applied, focal:{state,f_norm,sd_pct,ratios,short_fov_deg,closure_pct}, loop:{closed,method,pre_deg,post_deg,match:{early_kf,late_kf}|null,unwrapped_deg,match_zncc,why}, north:{offset_deg,sigma_deg,spread_deg,samples,n_eff,stable,source}|null, declination_applied, keyframes:[{id,frame_id,t_ms,q,cls,sigma_deg}], keyframe_ms, readback_ms, stale_refusals, extractor:'tracer'}`.
   `keyframes[].q` is the final world pose, camera to world, `[w, x, y, z]`: the
   camera frame is x right, y up, looking along -z, so the rotation matrix of `q`
   has the columns `right`, `up`, `-forward`.
+  `focal.closure_pct`, `loop.match_zncc` and `loop.why` (WP 16.3, #1201) are
+  the scan report's `focal.closurePct`, `loop.matchZncc` and `loop.why`,
+  copied by the adapter with no arithmetic. `closure_pct` is what an image
+  closure did to the focal, in PERCENT: `(fClosed / fLock - 1) * 100`, so
+  `f_norm` (the closed focal) and `closure_pct` give the lock's focal as
+  `f_norm / (1 + closure_pct / 100)`. It is null unless the ring closed by
+  image: a ring closed by gyro, a ring still open at Finish and a ring whose
+  closure solve was dropped all carry null, and in each of them `f_norm` is the
+  lock itself. `match_zncc` is how well the closure match read: the settled
+  match's zncc when the ring closed by image, otherwise the best refused read
+  that reached the zncc test, and null when none did. `why` is null once a ring
+  closed by image, and otherwise the reason it did not (`not-locked`,
+  `no-partner`, `no-match`, `low-zncc`, `not-converged`, `not-a-ring`,
+  `ring-short`). The match floor (`ACCEPT.closureZnccMin`, provisional) is not
+  a diagnostics field. A diagnostics file written before these keys existed has
+  none of the three; the scorer reads each as null.
 - `live.jsonl`: one `LiveSnapshot` per keyframe.
 - `Stats` in JSON: `{"n", "p50", "p95", "max"}`.
 
@@ -1331,20 +1347,44 @@ gates is exactly what graded the case. Cost is reported (`cost_ms`, from
   `frames_with_basis`, `complete_fraction`, and, when the ring closed by image
   with a measured residual and a closing keyframe that carries a basis,
   `after_ring_scale` `{residual_deg, turned_deg, closing_frame_id, moving}`
-  (#1060; below). `overlay.moving` stays the raw figure;
+  (#1060; below). `overlay.moving` stays the raw figure. `before_closure`
+  `{closing_frame_id, moving}` (WP 16.3) is the same `moving` block over the
+  moving frames whose event line comes before the closing frame's (the frame of
+  keyframe `loop.match.late_kf`, found as `after_ring_scale` finds it), in
+  delivery order, with the one global yaw removed and the raw poses otherwise:
+  what the user saw before the ring closed. The closing frame is not in it. It is
+  null when there is no image match, no keyframe of that id, or no event line for
+  its frame. It is reported and gated by nothing, and it is the only new key in
+  `overlay`: a case that is not a pan route has none;
 - in `coverage` on a pan route: `footprint_fraction_covered`, beside the
   frustum figure `observable_fraction_covered`. A perfect slit painter on a
   41.14 lens at a pitch of 22.98 degrees scores 0.9397 of the frustum, which is
   why the frustum cannot be the rule, and at least 0.999 of the footprint;
-- on a pan route: `loop` `{closed, method, match, residual_deg, note}`, `focal`
+- on a pan route: `loop` `{closed, method, match, residual_deg, note,
+  match_zncc, why}`, `focal`
   `{f_norm, short_px, truth_fx, effective_fx, state, graded_against,
-  error_fraction, error_fraction_true_fx}` (`error_fraction`, which
+  error_fraction, error_fraction_true_fx, f_lock_error_fraction,
+  f_lock_error_fraction_true_fx}` (`error_fraction`, which
   `focal_err_lt_0_5pct` grades, is against `effective_fx`, the focal the
   delivered frames' rolling shutter leaves a closed ring, equal to `truth_fx`
   without one, when `loop.method` is `image`, and against `truth_fx` otherwise;
   `graded_against` names which; S49), `north`
   `{error_deg, keyframes, reported, sigma_deg}` and `live_fill`
-  `{cells, never, p95_ms, median_ms, max_ms, note}`.
+  `{cells, never, p95_ms, median_ms, max_ms, note}`. The four new keys (WP 16.3)
+  are reported and gated by nothing, because two chart yard gates already turn on
+  one count (#1416, #1417). `loop.match_zncc` and `loop.why` are the
+  diagnostics' own, copied; each is null when the diagnostics do not carry it or
+  it is not a number (a string for `why`). There is no margin over the match
+  floor: the floor is the scanner's provisional `ACCEPT.closureZnccMin`, and a
+  copy of it here would be a number nothing keeps. `f_lock_error_fraction` and
+  `f_lock_error_fraction_true_fx` are `error_fraction` and
+  `error_fraction_true_fx` for the lock's focal instead of the closed one, against
+  the same references: the lock is `f_norm / (1 + closure_pct / 100)` (see the
+  `Diagnostics` keys). A diagnostics with `closure_pct` null (closed by gyro, or
+  not closed) has `f_norm` for its lock, so the two fractions equal
+  `error_fraction` and `error_fraction_true_fx`; a diagnostics with no
+  `closure_pct` key, or a value that is not a number or is at or under -100,
+  says nothing about the lock and both fractions are null.
 
 ### The overlay after the ring's own scale (#1060)
 
@@ -1362,7 +1402,12 @@ the heading turned since the first frame (unwrapped from the REPORTED headings,
 never from truth), bases after it are untouched, and the one global yaw is then
 removed as before. The gate reads the corrected figure only for a ring closed
 by image (`loop.closed`, `loop.method` `image`, a measured `pre_deg`); a gyro
-closure measures no scale and the raw overlay is graded. An error the ring did
+closure measures no scale and the raw overlay is graded, and so is a ring whose
+closing frame cannot be found: a `loop.match` or `keyframes` not shaped as the
+`Diagnostics` keys say (a match that is not an object, a keyframe entry that is not
+an object or has no `id`, the late keyframe's entry with no `frame_id`) gives no
+closing frame, so no `after_ring_scale` and a null `overlay.before_closure`, and
+the scorer does not raise. An error the ring did
 not measure is not excused: a result whose closure measured 0 degrees still
 fails on a ramp. `yaw-ramp` still fails the gate on an ideal result (residual 0).
 

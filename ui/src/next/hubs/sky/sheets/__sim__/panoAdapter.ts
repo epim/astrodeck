@@ -110,10 +110,14 @@ class PanoScanner implements ScannerUnderTest {
       mode_changes: s.modeChanges.map(c => ({ t_ms: c.tMs, from: c.from, to: c.to })),
       axis_mapping: s.axis && { perm: [...s.axis.perm], sign: [...s.axis.sign], unit: s.axis.unit, fit: s.axis.fit, confirmed: s.axis.confirmed },
       tau_ms: s.latency.tauMs, tau_sigma_ms: s.latency.sigmaMs, tau_pairs: s.latency.pairs, tau_applied: s.latency.applied,
-      focal: { state: r.focal.state, f_norm: r.focal.fNorm, sd_pct: r.focal.sdPct, ratios: r.focal.ratios, short_fov_deg: r.focal.shortFovDeg },
+      focal: {
+        state: r.focal.state, f_norm: r.focal.fNorm, sd_pct: r.focal.sdPct, ratios: r.focal.ratios, short_fov_deg: r.focal.shortFovDeg,
+        closure_pct: r.focal.closurePct ?? null,
+      },
       loop: {
         closed: loop.closed, method: loop.method, pre_deg: loop.preDeg ? [...loop.preDeg] : null, post_deg: loop.postDeg,
         match: loop.match ? { early_kf: loop.match.early, late_kf: loop.match.late } : null, unwrapped_deg: loop.unwrappedDeg,
+        match_zncc: loop.matchZncc ?? null, why: loop.why ?? null,
       },
       north: north && {
         offset_deg: north.offsetDeg, sigma_deg: north.sigmaDeg, spread_deg: north.spreadDeg, samples: north.samples,

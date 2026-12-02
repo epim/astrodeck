@@ -230,6 +230,13 @@ def _percentile(values, q):
     return float(np.percentile(np.asarray(values, dtype=np.float64), q))
 
 
+def _number_or_none(value):
+    """``value`` when it is a finite number (a bool is not one), otherwise None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
 def _combined_digest(parts) -> str:
     """SHA-256 over concatenated hex digests, ``cases.py``'s own recipe."""
     digest = hashlib.sha256()
@@ -826,7 +833,8 @@ def global_yaw_deg(events: list, truth: dict) -> float:
 
 
 def _score_overlay(events: list, frames: list, remove_yaw: bool = False,
-                   window_ids: set | None = None) -> dict:
+                   window_ids: set | None = None, record_before_closure: bool = False,
+                   closing_frame_id: str | None = None) -> dict:
     """Overlay attitude error per delivered frame, moving and settled apart.
 
     ``remove_yaw`` and ``window_ids`` are the pan-route additions (spec 7.6).
@@ -853,6 +861,16 @@ def _score_overlay(events: list, frames: list, remove_yaw: bool = False,
     about, so `max_deg` and `frames_over_gate` are reported beside them, and
     the maximum has a gate of its own.
 
+    ``record_before_closure`` (a pan route) adds ``before_closure``, reported
+    and gated by nothing: ``{closing_frame_id, moving}`` where ``moving`` is
+    the block above over the moving frames whose line comes BEFORE the closing
+    frame's, in delivery order, with the same global yaw removed and nothing
+    else done to the poses (the ring's own correction is not in it). It is what
+    the user saw before the ring closed. The closing frame itself is the first
+    frame the closure applies to, so it is not counted. With no
+    ``closing_frame_id``, or one that no line of ``events`` names, there is no
+    closing frame to cut at and the value is null rather than the whole run.
+
     A frame id that arrives more than once is scored once, on its FIRST line.
     Counting a repeat as a second sample would let a scanner raise its own
     sample count by reprocessing a frame, and taking the later line would let
@@ -872,10 +890,13 @@ def _score_overlay(events: list, frames: list, remove_yaw: bool = False,
     posed_ids = set()
 
     moving, settled = [], []
+    moving_before, closing_reached = [], False
     missing = 0
     considered = 0
     for event in first_line_per_frame(events):
         frame_id = event.get("frame_id")
+        if closing_frame_id is not None and frame_id == closing_frame_id:
+            closing_reached = True
         considered += 1
         basis = event.get("basis")
         frame = truth.get(frame_id)
@@ -900,6 +921,8 @@ def _score_overlay(events: list, frames: list, remove_yaw: bool = False,
         }
         if float(frame["angular_rate_deg_s"]) > MOVING_RATE_DEG_S:
             moving.append(sample)
+            if not closing_reached:
+                moving_before.append(sample)
         else:
             settled.append(sample)
 
@@ -931,6 +954,9 @@ def _score_overlay(events: list, frames: list, remove_yaw: bool = False,
         result["frames_in_window"] = len(window_ids)
         result["frames_with_basis"] = with_basis
         result["complete_fraction"] = (with_basis / len(window_ids)) if window_ids else None
+    if record_before_closure:
+        result["before_closure"] = ({"closing_frame_id": closing_frame_id, "moving": block(moving_before)}
+                                    if closing_reached else None)
     return result
 
 
@@ -1476,10 +1502,23 @@ def _score_loop(diagnostics: dict | None, truth: dict) -> dict:
     unchanged by any yaw applied to the whole world, so a result with the
     wrong north is not charged for it here. Closure by the gyro, or no
     closure, has no image match to measure and is reported as such.
+
+    ``match_zncc`` and ``why`` are the report's ``loop.matchZncc`` and
+    ``loop.why`` copied through, reported and gated by nothing (WP 16.3): how
+    well the closure match read (the settled match's when the ring closed by
+    image, otherwise the best refused read that reached the zncc test) and,
+    for a ring that did not close by image, the reason. Each is null when the
+    diagnostics do not carry it, which is every result written before the
+    keys existed, and null when it is not a number or a string. The match
+    floor is not in the diagnostics (``ACCEPT.closureZnccMin`` is provisional
+    and lives in the scanner), so there is no margin here: a second copy of
+    that number would be one nothing keeps.
     """
     loop = (diagnostics or {}).get("loop") or {}
     block = {"closed": bool(loop.get("closed")), "method": loop.get("method"),
-             "match": loop.get("match"), "residual_deg": None, "note": None}
+             "match": loop.get("match"), "residual_deg": None, "note": None,
+             "match_zncc": _number_or_none(loop.get("match_zncc")),
+             "why": loop.get("why") if isinstance(loop.get("why"), str) else None}
     match = loop.get("match")
     if not match:
         return block
@@ -1544,6 +1583,19 @@ def _score_focal(diagnostics: dict | None, camera: dict, readout_ms: float = 0.0
     ``graded_against`` names, and is what ``focal_err_lt_0_5pct`` grades. The
     error against the truth fx itself is always reported beside it as
     ``error_fraction_true_fx``.
+
+    ``f_lock_error_fraction`` and ``f_lock_error_fraction_true_fx`` (WP 16.3)
+    are the same two fractions for the focal the ring's lock held when the
+    closure started, reported and gated by nothing, against the same
+    references. The report's ``f_norm`` is the closed focal after an image
+    closure, and its ``closure_pct`` is ``(fClosed / fLock - 1) * 100``, in
+    percent, so the lock is ``f_norm / (1 + closure_pct / 100)`` exactly. A
+    ``closure_pct`` that is present and null (closed by gyro, or not closed)
+    means no closure moved the focal: the lock IS ``f_norm``, and the two
+    fractions equal ``error_fraction`` and ``error_fraction_true_fx``. A
+    diagnostics with no ``closure_pct`` key (written before it existed) says
+    nothing about the lock, and so does a value that cannot be a closure (not
+    a number, or at or under -100): both fractions are null.
     """
     focal = (diagnostics or {}).get("focal") or {}
     closed_by_image = ((diagnostics or {}).get("loop") or {}).get("method") == "image"
@@ -1555,13 +1607,31 @@ def _score_focal(diagnostics: dict | None, camera: dict, readout_ms: float = 0.0
     block = {"f_norm": focal.get("f_norm"), "short_px": short_px,
              "truth_fx": float(camera["fx"]), "effective_fx": effective,
              "state": focal.get("state"), "graded_against": graded_against,
-             "error_fraction": None, "error_fraction_true_fx": None}
+             "error_fraction": None, "error_fraction_true_fx": None,
+             "f_lock_error_fraction": None, "f_lock_error_fraction_true_fx": None}
     if isinstance(block["f_norm"], (int, float)) and not isinstance(block["f_norm"], bool):
         measured = float(block["f_norm"]) * short_px
         reference = block[graded_against]
         block["error_fraction"] = abs(measured - reference) / reference
         block["error_fraction_true_fx"] = abs(measured - block["truth_fx"]) / block["truth_fx"]
+        lock = _lock_px(measured, focal)
+        if lock is not None:
+            block["f_lock_error_fraction"] = abs(lock - reference) / reference
+            block["f_lock_error_fraction_true_fx"] = abs(lock - block["truth_fx"]) / block["truth_fx"]
     return block
+
+
+def _lock_px(closed_px: float, focal: dict) -> float | None:
+    """The lock's focal in pixels from the report's focal block, or None when it cannot be told (``_score_focal``)."""
+    if "closure_pct" not in focal:
+        return None
+    percent = focal["closure_pct"]
+    if percent is None:
+        return closed_px
+    percent = _number_or_none(percent)
+    if percent is None or percent <= -100.0:
+        return None
+    return closed_px / (1.0 + percent / 100.0)
 
 
 def _score_north(diagnostics: dict | None, truth: dict) -> dict:
@@ -1577,6 +1647,8 @@ def _score_north(diagnostics: dict | None, truth: dict) -> dict:
              "sigma_deg": float(sigma) if isinstance(sigma, (int, float)) else None}
     sin_sum = cos_sum = 0.0
     for keyframe in (diagnostics or {}).get("keyframes") or []:
+        if not isinstance(keyframe, dict):
+            continue
         frame = truth.get(keyframe.get("frame_id"))
         if frame is None:
             continue
@@ -1862,6 +1934,22 @@ def _apply_rulings(gates: dict, horizon: dict, rulings: dict | None) -> tuple[di
     return gates, ruled
 
 
+def _closing_frame_id(diagnostics: dict | None) -> str | None:
+    """The frame of the keyframe ``loop.match.late_kf`` names, the frame the ring's closure first applies to.
+
+    None when there is no image match, no keyframe of that id, or the diagnostics
+    are not shaped as the contract says: both users of it answer "no closing
+    frame" and neither raises on a result the scanner wrote badly.
+    """
+    diagnostics = diagnostics or {}
+    match = (diagnostics.get("loop") or {}).get("match")
+    if not isinstance(match, dict):
+        return None
+    late = match.get("late_kf")
+    return next((k.get("frame_id") for k in diagnostics.get("keyframes") or []
+                 if isinstance(k, dict) and k.get("id") == late), None)
+
+
 def _ring_scaled_events(events: list, diagnostics: dict | None) -> tuple[list, dict] | None:
     """The events with the ring's own measurement of its chain's scale taken out (#1060), or None.
 
@@ -1886,8 +1974,7 @@ def _ring_scaled_events(events: list, diagnostics: dict | None) -> tuple[list, d
     pre, match = loop.get("pre_deg"), loop.get("match")
     if not (loop.get("closed") and loop.get("method") == "image" and pre and match):
         return None
-    closing = next((k["frame_id"] for k in diagnostics.get("keyframes") or []
-                    if k["id"] == match["late_kf"]), None)
+    closing = _closing_frame_id(diagnostics)
     kept = first_line_per_frame(events)
     turned, previous, total = {}, None, 0.0
     for index, event in enumerate(kept):
@@ -1971,7 +2058,9 @@ def score_case(case_dir, result_dir=None) -> dict:
     diagnostics = _read_json(result_dir / "diagnostics.json")
     if pan:
         window_ids = {f["frame_id"] for f in window}
-        overlay_scores = _score_overlay(events, frames, remove_yaw=True, window_ids=window_ids)
+        overlay_scores = _score_overlay(events, frames, remove_yaw=True, window_ids=window_ids,
+                                        record_before_closure=True,
+                                        closing_frame_id=_closing_frame_id(diagnostics))
         ring = _ring_scaled_events(events, diagnostics)
         if ring is not None:
             scaled_events, ring_info = ring
