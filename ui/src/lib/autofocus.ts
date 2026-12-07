@@ -440,6 +440,18 @@ export function readFocusFailure(message: string | null | undefined): FocusFailu
   return hit ? { code: hit.code, explain: hit.explain } : { code: null, explain: null };
 }
 
+/** The words of the Focus view's activity chip for a running `focus` event. The
+ *  validation frame at the end of a sweep is an activity of its own, never a
+ *  point of the count (#1394); `null` when the event names no activity. */
+export function sweepActivity(live: { activity?: string | null; point_index?: number | null; points_planned?: number; position?: number | null } | null | undefined): { mode: "fill" | "orbit"; word: string; line: string } | null {
+  if (!live || !live.activity) return null;
+  if (live.activity === "validating") {
+    return { mode: "orbit", word: "checking", line: live.position != null ? `checking the result at ${live.position}` : "checking the result" };
+  }
+  const line = live.point_index != null ? `point ${live.point_index + 1} of ~${live.points_planned ?? 9}` : "checking the field";
+  return { mode: live.activity === "exposing" ? "fill" : "orbit", word: live.activity === "exposing" ? "capturing" : "measuring", line };
+}
+
 export type FocusTone = "good" | "warn" | "bad" | "neutral";
 export interface PlainVerdict {
   level: AfLevel;

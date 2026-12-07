@@ -30,7 +30,7 @@ import type { FocusEvent } from "../types";
 import { VCurve, type FocusFit } from "../components/graphs";
 import {
   afResultAgeLabel, deriveAutofocusParams,
-  plainFocusVerdict, focusButtonState, readFocusFailure,
+  plainFocusVerdict, focusButtonState, readFocusFailure, sweepActivity,
 } from "../lib/autofocus";
 import {
   FOCUS_EXPOSURE_PRESETS, focusCaptureBlocker, focusCaptureBody,
@@ -910,9 +910,11 @@ export default function FocusView() {
   // point of how many. Cast, not typed — PolarView does the same for its
   // additive native fields.
   const fLive = focus as (typeof focus & {
-    activity?: "exposing" | "measuring" | null;
+    activity?: "exposing" | "measuring" | "validating" | null;
     point_index?: number | null; points_planned?: number; exposure_s?: number;
+    position?: number | null;
   }) | null;
+  const sweepChip = sweepActivity(fLive);
 
   // The SAME classifier FocusVerdict runs on the same frame, hoisted so the pod
   // is gated by it too. Handing the pod the HFR was never enough to keep the
@@ -1517,19 +1519,17 @@ export default function FocusView() {
                     the exposure's own fill clock. A point is exposure + 2-4 s
                     of measurement, and a chart that only grows every ~8 s
                     reads as hung in between. */}
-                {sweeping && fLive?.activity && (
+                {sweeping && fLive && sweepChip && (
                   <div className="flex items-center gap-3 mb-2" data-af-activity>
                     <ActivityRing
-                      mode={fLive.activity === "exposing" ? "fill" : "orbit"}
+                      mode={sweepChip.mode}
                       seconds={fLive.exposure_s ?? afParams.exposure_s}
-                      word={fLive.activity === "exposing" ? "capturing" : "measuring"}
+                      word={sweepChip.word}
                       resetKey={`${fLive.activity}-${fLive.point_index ?? "probe"}`}
                     />
                     <span className="text-[11px] tracking-widest uppercase text-dim"
                       aria-live="polite">
-                      {fLive.point_index != null
-                        ? `point ${fLive.point_index + 1} of ~${fLive.points_planned ?? 9}`
-                        : "checking the field"}
+                      {sweepChip.line}
                     </span>
                   </div>
                 )}

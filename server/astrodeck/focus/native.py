@@ -649,14 +649,16 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         points_planned = 2 * now_sides + 1
         cut_frames = attempted
 
-    def _activity(activity: str | None, *, index: int | None = None) -> None:
+    def _activity(activity: str | None, *, index: int | None = None,
+                  position: int | None = None) -> None:
         """Narrate what the sweep is doing THIS second (mirrors the polar
         driver's `activity`, 2026-08-07). Each point is exposure_s of shutter
         plus 2-4 s of measurement, and a chart that grows every ~8 s reads as
         hung in between — the same dead air the Align screen had."""
         bus.publish("focus", state="running", points=_pts(), best=None,
                     activity=activity, exposure_s=exposure_s,
-                    point_index=index, points_planned=points_planned)
+                    point_index=index, points_planned=points_planned,
+                    position=position)
 
     #: The engine needs at least four measurable points to fit a curve, so a
     #: field with fewer stars than that AT BEST FOCUS certainly cannot produce
@@ -1065,6 +1067,10 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
 
             if action == "move_to":
                 pos = int(s["position"])
+                # The validation frame is measured and charted like a point
+                # but is not one of the sweep's own count: it is published as
+                # its own activity, so the panel never reads "point 10 of ~9".
+                validating = s.get("kind") == "validation"
                 # CLAIM THE SPECULATIVE FRAME FIRST, whatever happens next. This
                 # both hands us the frame when the guess was right and — because
                 # it awaits either way — gives the devices back before any of the
@@ -1138,7 +1144,9 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                     return _failed(reason, _result_pts(), advice)
                 if frame is None:
                     await _approach(pos)
-                    _activity("exposing", index=attempted - cut_frames)
+                    _activity("validating" if validating else "exposing",
+                              index=None if validating else attempted - cut_frames,
+                              position=pos if validating else None)
                     frame = await _expose()
                 attempted += 1
                 # ARM THE NEXT POINT BEFORE MEASURING THIS ONE. That overlap is
@@ -1158,7 +1166,9 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 if nxt is not None and leash_lo <= nxt <= leash_hi:
                     prefetch = Prefetch(
                         nxt, asyncio.create_task(_move_and_expose(nxt)))
-                _activity("measuring", index=attempted - cut_frames - 1)
+                _activity("validating" if validating else "measuring",
+                          index=None if validating else attempted - cut_frames - 1,
+                          position=pos if validating else None)
                 # ONE MEASUREMENT PER POINT, AND ONLY THE CENTRE OF IT.
                 #
                 # The Rust `detect_and_measure` used to run here too, on the
@@ -1403,7 +1413,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                         f"{n} sized)", "focus")
                 bus.publish("focus", state="running", points=_pts(), best=None,
                             activity=None,
-                            point_index=attempted - cut_frames - 1,
+                            point_index=None if validating else attempted - cut_frames - 1,
                             points_planned=points_planned)
 
             elif action == "done":
