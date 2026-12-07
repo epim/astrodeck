@@ -91,6 +91,16 @@ STEP_MAX = 1500
 #: as a V can be read. ``STEP_MIN`` is the floor each cap respects.
 MAX_OUTER_CAPS = 2
 
+#: How many further positions the engine may try when the initial pass left no
+#: side with two trend points although at least two points measured and an
+#: initial position did not (a satellite, a gust: #1370). TWO, because a side
+#: needs two points to count: with points at 0 and +56, one more position
+#: gives -56, one point on each side and still no side, and the sweep would
+#: fail one position later. Two give the low side a second point and the fit
+#: its V. They stay inside the sweep's own span and cost at most two frames on
+#: a sweep that would have failed.
+MAX_SPREAD_EXTENSIONS = 2
+
 #: How many arm points a slope needs before it is a measurement. Below this it
 #: is one or two frames' opinion, and the whole point of the calibration is that
 #: the next sweep BELIEVES it.

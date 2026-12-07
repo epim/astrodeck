@@ -410,6 +410,12 @@ const FAIL_REASONS: { code: string; explain: string }[] = [
       + "sweep had no stars the detector could use. Longer exposure, bin 1, or a "
       + "richer field.",
   },
+  {
+    code: "no_measurement",
+    explain: "The sweep asked for one position again and again and no frame there "
+      + "had stars the detector could use, so it stopped instead of exposing there "
+      + "for ever. Longer exposure, bin 1, a richer field or a narrower step.",
+  },
 ];
 
 export interface FocusFailure {

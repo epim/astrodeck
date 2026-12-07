@@ -54,7 +54,7 @@ from .autofocus import (MAX_DROPS_PER_POSITION, MIN_STARS_PER_POINT,
                         record_measured_span, resolve_sweep, retry_geometry,
                         settle_stored_slope, sweep_levers, thin_points_phrase)
 from .pipeline import Prefetch, SweepPredictor
-from .span import MAX_OUTER_CAPS, STEP_MIN
+from .span import MAX_OUTER_CAPS, MAX_SPREAD_EXTENSIONS, STEP_MIN
 from .window import measure_window, window_frame
 
 # Guarded handle to the Rust wheel. ``NATIVE_AVAILABLE`` (the single source of
@@ -338,9 +338,12 @@ def _new_sweep(config: dict, start_pos: int, *, capping: bool):
     it can shrink itself when its outer point does not measure (#1306).
 
     ``capping`` asks for it (``span.MAX_OUTER_CAPS`` caps, none smaller than
-    ``span.STEP_MIN``). An engine that predates it either rejects the two keys
-    or ignores them, and has no ``geometry()`` to read the shrunk sweep back
-    with, so the answer is "can cap" only when ``geometry`` is there. Without
+    ``span.STEP_MIN``) and for ``span.MAX_SPREAD_EXTENSIONS`` further positions
+    before a sweep that lost its outer points fails for want of a second side
+    (#1370), so only a span the host sized gets either. An engine that
+    predates it either rejects the two keys or ignores them, and has no
+    ``geometry()`` to read the shrunk sweep back with, so the answer is "can
+    cap" only when ``geometry`` is there. Without
     it the sweep runs exactly as it did before, the retry in
     ``run_native_autofocus`` still covers a span that cannot measure, and the
     log says so once."""
@@ -348,7 +351,8 @@ def _new_sweep(config: dict, start_pos: int, *, capping: bool):
         try:
             sweep = _native.FocusSweep(
                 {**config, "max_outer_caps": MAX_OUTER_CAPS,
-                 "min_step": STEP_MIN}, start_pos)
+                 "min_step": STEP_MIN,
+                 "spread_extensions": MAX_SPREAD_EXTENSIONS}, start_pos)
         except (TypeError, ValueError):
             sweep = None
         if sweep is not None and hasattr(sweep, "geometry"):
@@ -563,6 +567,10 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         # than assuming it (see CURVE_FITTING / R_SQUARED_THRESHOLD).
         "curve_fitting": CURVE_FITTING,
         "r_squared_threshold": R_SQUARED_THRESHOLD,
+        # The host's own bound on one position handed out again and again is
+        # MAX_DROPS_PER_POSITION below; the machine keeps the same bound as a
+        # backstop (#1396), so the host's richer salvage path fires first.
+        "max_unmeasured_tries": MAX_DROPS_PER_POSITION,
     }
 
     # (position, hfr, sigma) — sigma is the standard error of that point's median
@@ -1540,6 +1548,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 bus.publish("focus", state="failed", points=_pts(), best=None,
                             message=reason, advice=advice)
                 bus.log("warning", f"native autofocus failed: {reason}"
+                        + (f" ({s['detail']})" if s.get("detail") else "")
                         + (f" — {advice}" if advice else ""), "focus")
                 # The data behind the one-word reason, so the NEXT failure is
                 # diagnosable from the log alone. Second line on purpose: the

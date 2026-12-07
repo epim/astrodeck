@@ -596,6 +596,8 @@ fn build_focus_config(d: &Bound<'_, PyDict>) -> PyResult<FocusConfig> {
     override_field!(d, "max_step", c.max_step, i32);
     override_field!(d, "max_outer_caps", c.max_outer_caps, u32);
     override_field!(d, "min_step", c.min_step, i32);
+    override_field!(d, "spread_extensions", c.spread_extensions, u32);
+    override_field!(d, "max_unmeasured_tries", c.max_unmeasured_tries, u32);
 
     if let Some(s) = get_opt::<String>(d, "method")? {
         c.method = match s.to_lowercase().replace('-', "_").as_str() {
@@ -639,6 +641,7 @@ fn fail_reason_label(r: FailReason) -> &'static str {
         FailReason::OutOfBounds => "out_of_bounds",
         FailReason::HfrWorseThanStart => "hfr_worse_than_start",
         FailReason::FitUnavailable => "fit_unavailable",
+        FailReason::NoMeasurement => "no_measurement",
     }
 }
 
@@ -742,6 +745,12 @@ impl FocusSweep {
             Step::Failed(reason) => {
                 d.set_item("action", "failed")?;
                 d.set_item("reason", fail_reason_label(reason))?;
+                if let Some((pos, tries)) = self.inner.stuck() {
+                    d.set_item(
+                        "detail",
+                        format!("no measurement at {pos} after {tries} tries"),
+                    )?;
+                }
             }
         }
         d.set_item("kind", pending_kind_label(kind))?;

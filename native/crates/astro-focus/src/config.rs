@@ -85,6 +85,18 @@ pub struct FocusConfig {
     /// The smallest `step_size` a cap may shrink the sweep to. Read only when
     /// `max_outer_caps > 0`.
     pub min_step: i32,
+    /// How many further points the extension stage may collect when the
+    /// initial pass left no side with two trend points, at least two points
+    /// measured and at least one initial position did not measure (host
+    /// extension, not in the NINA dossier). `0`, the default, is NINA's
+    /// behaviour: fail `NotEnoughSpread` at once. Two is the least that can
+    /// give a fit, because a side needs two points to count.
+    pub spread_extensions: u32,
+    /// How many times the extension stage may hand out one position without a
+    /// measurement coming back before it fails `NoMeasurement` (host
+    /// extension, not in the NINA dossier). `0`, the default, is NINA's
+    /// behaviour: the position is handed out for as long as the host asks.
+    pub max_unmeasured_tries: u32,
 }
 
 impl Default for FocusConfig {
@@ -103,6 +115,8 @@ impl Default for FocusConfig {
             max_step: i32::MAX,
             max_outer_caps: 0,
             min_step: 1,
+            spread_extensions: 0,
+            max_unmeasured_tries: 0,
         }
     }
 }
