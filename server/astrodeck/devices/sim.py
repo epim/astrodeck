@@ -802,12 +802,14 @@ class SimCamera(Camera):
             # gentle sky background gradient
             yy = np.linspace(0, 1, h)[:, None]
             img += (8.0 + 14.0 * yy) * seconds * (1 + gain / 200.0)
-            # PRO-5 flat panel: a uniform, exposure-linear term so the sim panel
-            # is OBSERVABLE (turning it on brightens frames, letting the ADU
-            # solver converge end to end). Gated on the opt-in knob so a rig that
-            # never touches the panel renders byte-identically to before.
-            if self.rig.flat_illumination > 0:
-                img += self.rig.flat_illumination * seconds
+        # PRO-5 flat panel: a uniform, exposure-linear term so the sim panel
+        # is OBSERVABLE (turning it on brightens frames, letting the ADU
+        # solver converge end to end). Gated on the opt-in knob so a rig that
+        # never touches the panel renders byte-identically to before. The panel
+        # is on the scope, so it lights the frame wherever the tube points and
+        # whether or not the mount is parked (#1395).
+        if light and self.rig.flat_illumination > 0:
+            img += self.rig.flat_illumination * seconds
 
         return np.clip(img, 0, 65535).astype(np.uint16)
 
@@ -1881,7 +1883,8 @@ class SimCoverCalibrator(CoverCalibrator):
 
     ``calibrator_on`` sets ``rig.flat_illumination`` so SimCamera frames actually
     brighten — a coherent rig, like the guide-loop wiring — which lets the ADU
-    solver converge against the sim end to end. The cover starts CLOSED."""
+    solver converge against the sim end to end, whether or not the simulated
+    mount is parked (the panel is on the scope). The cover starts CLOSED."""
 
     max_brightness = 255
     has_cover = True
