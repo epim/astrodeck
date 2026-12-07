@@ -274,6 +274,8 @@ def read_envelope(path: Path) -> dict | None:
         hit = _MEMO.get(str(path))
         if hit is not None and hit[0] == key:
             return dict(hit[1])
+    elif _stat_key(_bak_path(path)) is None:
+        return None             # neither the file nor its backup is there: nothing to open
 
     try:
         env = _valid(read_json(path))

@@ -215,6 +215,49 @@ def test_no_primary_and_no_bak_is_none_not_an_exception(store):
     assert el.load(el.SATELLITES) is None
 
 
+def test_a_file_that_is_not_there_is_not_opened_on_every_load(store, monkeypatch):
+    import astrodeck.persist as persist
+    reads = []
+    real = persist.read_json
+
+    def _counted(path):
+        reads.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(persist, "read_json", _counted)
+    for _ in range(20):
+        assert el.load(el.SATELLITES) is None
+        assert el.load(el.COMETS) is None
+    assert reads == [], f"an absent file was opened {len(reads)} times in 40 loads"
+
+
+def test_a_file_that_appears_after_absent_loads_is_read_on_the_next_load(store, monkeypatch):
+    import astrodeck.persist as persist
+    reads = []
+    real = persist.read_json
+
+    def _counted(path):
+        reads.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(persist, "read_json", _counted)
+    for _ in range(5):
+        assert el.load(el.SATELLITES) is None
+    assert reads == []
+    el.write_envelope(el.SATELLITE_FILE, "celestrak-visual", _ROWS, WHEN)
+    assert el.load(el.SATELLITES)["rows"] == _ROWS
+    assert len(reads) == 1
+
+
+def test_a_missing_primary_with_a_bak_still_recovers(store):
+    el.write_envelope(el.SATELLITE_FILE, "celestrak-visual", _ROWS, WHEN)
+    el.write_envelope(el.SATELLITE_FILE, "celestrak-visual", _ROWS, WHEN + 1.0)
+    el.SATELLITE_FILE.unlink()
+    env = el.load(el.SATELLITES)
+    assert env is not None and env["rows"] == _ROWS
+    assert el.SATELLITE_FILE.is_file()
+
+
 # ========================================== an empty cache is a SENTENCE
 
 def test_no_cache_yields_the_not_downloaded_note_and_no_rows(store):
