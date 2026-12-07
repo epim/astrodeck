@@ -87,7 +87,7 @@ async def test_resume_waits_before_any_recovery_motion(monkeypatch):
     import astrodeck.sequence.resume_arm as resume_mod
     session = NS(id="test-session", name="Test session", owed=lambda: 1,
                  crash_resumes=0, plan=SequencePlan(),
-                 remaining=lambda: {})
+                 remaining=lambda: {}, last_stop={})
     monkeypatch.setattr(resume_mod.session_store, "armed", lambda: session)
     engine = NS(running=False)
     hub = NS(dusk_arm=NS(resume_veto=lambda: "Camera is cooling"),

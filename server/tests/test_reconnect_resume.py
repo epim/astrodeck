@@ -29,7 +29,7 @@ from astrodeck.config import (AppConfig, ConfigStore, EscalationConfig, SafetyCo
                               Site)
 from astrodeck.hub import Hub
 from astrodeck.sequence import ExposureStep, SequenceEngine, SequencePlan, Target
-from astrodeck.sequence.engine import SafetyAbort
+from astrodeck.sequence.engine import DeviceLinkStop
 
 pytestmark = pytest.mark.asyncio
 
@@ -161,7 +161,7 @@ async def test_giving_up_aborts_through_the_normal_park_and_warm_teardown(
     eng = _engine(sim_hub, resume=True, retries=2)
     await sim_hub.devices["camera"].disconnect()
 
-    with pytest.raises(SafetyAbort, match="camera dropped out"):
+    with pytest.raises(DeviceLinkStop, match="camera dropped out"):
         await asyncio.wait_for(eng._reconnect_gate(), timeout=5)
 
 

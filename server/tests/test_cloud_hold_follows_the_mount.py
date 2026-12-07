@@ -1335,7 +1335,7 @@ async def test_a_new_hold_says_its_failed_repoint_though_the_last_one_did(
     # About a real second: many looks at this cadence, and the bound is what
     # ends a hold whose re-point never works.
     monkeypatch.setattr(engine_mod, "CLOUD_MAX_HOLD_MIN", 0.02)
-    with pytest.raises(engine_mod.SafetyAbort, match="cloud hold exceeded"):
+    with pytest.raises(engine_mod.CloudHoldExceeded, match="cloud hold exceeded"):
         await e._hold_for_clear("clouds", bravo)
     assert len(tries) >= 2, f"premise: asked again on a later look: {tries}"
     said = sum("could not point the mount" in m for _l, m, _s in bus_lines)

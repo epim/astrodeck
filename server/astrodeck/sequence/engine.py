@@ -99,7 +99,9 @@ from .recovery import Action, RecoveryLadder
 from .report import FrameRecord, SessionReporter
 from .policy import (MIN_GUIDE_SCALE_ARCSEC_PX, guide_rms_floor_arcsec,
                      resolve_policy)
-from .session import STARVED_AFTER_NIGHTS, Session, SessionFrame, session_store
+from .session import (STARVED_AFTER_NIGHTS, STOP_CLOUD_HOLD, STOP_LINK,
+                      STOP_OTHER, STOP_POSITION, STOP_SAFETY, Session,
+                      SessionFrame, session_store)
 
 # --- Monitor / ETA shared constants (single source of truth) ---------------
 # The cooler "at target" band. Defined ONCE here (master plan §A.7); the hub
@@ -1333,7 +1335,42 @@ class SafetyAbort(DeviceError):
     """Raised by the safety gate / mount-floor guard to tear the run down through
     the shielded park/warm wind-down (§1.9-G). A subclass of ``DeviceError`` so
     the existing ``except Exception`` chain would still catch it — but ``_run``
-    catches it FIRST, above ``except Exception``, to drive the unsafe path."""
+    catches it FIRST, above ``except Exception``, to drive the unsafe path.
+
+    ``stop_kind`` is what ended the run, as a ``STOP_*`` word `_run` stores
+    with the stop (`Session.last_stop`, #1354). A bare SafetyAbort is
+    ``STOP_OTHER``; the subclasses below say the cause by TYPE, never by text.
+    `ResumeArm` waits after every kind but a link's."""
+
+    stop_kind: str = STOP_OTHER
+
+
+class CloudHoldExceeded(SafetyAbort):
+    """A cloud hold ran past its own limit (`_hold_for_clear`): the sky said
+    stop, and for as long as it was held. Told apart by type, never by text
+    (#1354)."""
+
+    stop_kind = STOP_CLOUD_HOLD
+
+
+class SafetyMonitorStop(SafetyAbort):
+    """The safety monitor's verdict ended the run: unsafe with the action
+    set to park, the roof closing, or a pause that outlasted its bound
+    (`_on_unsafe`, `_park_hold_pause`, `_await_safe_and_reopen`). The sky
+    said stop. Told apart by type, never by text (#1354)."""
+
+    stop_kind = STOP_SAFETY
+
+
+class DeviceLinkStop(SafetyAbort):
+    """A role's device dropped out and did not come back within its
+    reconnect attempts (`_reconnect_gate`). The stop is a link that was
+    reopened over and over, not a sky, so auto-resume does not wait the
+    ten minutes after it. A device call that ran past its bound
+    (`_timeout_abort`) is NOT this type: it stays a plain SafetyAbort.
+    Told apart by type, never by text (#1354)."""
+
+    stop_kind = STOP_LINK
 
 
 class SlewRefused(SafetyAbort):
@@ -1423,6 +1460,8 @@ class PositionUnknownStop(SafetyAbort):
     ONLY ON A MOUNT THAT CAN LOSE ITS FRAME for a sync refused in place
     or an unsolved reset-sized jump (``Telescope.frame_can_reset``, finding
     9): on any other mount those stop the target, and the run goes on."""
+
+    stop_kind = STOP_POSITION
 
 
 class RecoverySweep(NamedTuple):
@@ -4360,7 +4399,8 @@ class SequenceEngine:
             # so no ResumeArm tick can see the engine idle with it unmarked.
             if self._ended_position_unknown:
                 self._mark_rig_position_unknown()
-            self._finalize_report("unsafe", end_cause=words, window_end=window)
+            self._finalize_report("unsafe", end_cause=words, window_end=window,
+                                  stop_kind=e.stop_kind)
             # THE MOUNT'S POSITION IS UNKNOWN (#851, ruling R9): nothing may
             # be aimed from it. No park (on the AM5 a park goes to the MODEL's
             # home, which is the thing in doubt) and no roof close (onto a
@@ -4542,13 +4582,18 @@ class SequenceEngine:
         return None, None
 
     def _finalize_report(self, reason: str, *, end_cause: str | None = None,
-                         window_end: str | None = None) -> None:
+                         window_end: str | None = None,
+                         stop_kind: str | None = None) -> None:
         """Finalize the session report (guard None) and publish a ``report``
         event on EVERY terminal path (§1.9-G).
 
         ``end_cause`` and ``window_end`` (`_ending_cause`) are stored with
         ``reason``; both optional, so a caller with nothing to say (a test
         stand-in, an ending that has no cause) finalizes as it always did.
+
+        ``stop_kind`` is the `STOP_*` word of an `unsafe` stop (`SafetyAbort`'s
+        ``stop_kind``, #1354); it goes on the session with the reason and the
+        clock time (`Session.note_stop`), which is where ResumeArm reads it.
 
         Idempotent per run (P3-18): if ``_wind_down`` raises AFTER a successful
         finalize on the complete/dawn path, the outer ``except Exception`` would
@@ -4735,6 +4780,8 @@ class SequenceEngine:
                         "sequence")
             else:
                 self._session.crash_resumes = 0
+            # HOW THIS RUN ENDED, for ResumeArm to read from the file (#1354).
+            self._session.note_stop(reason, stop_kind, time.time())
             # WHAT THE FLAT SOLVES FOUND, FOR TONIGHT (#846).
             if self._flat_metered:
                 self._record_flat_metering(self._session)
@@ -14745,7 +14792,7 @@ class SequenceEngine:
                 # Out of attempts. Fall through to the ordinary teardown rather
                 # than inventing a second abort path: the run cannot shoot
                 # without this device, and SafetyAbort is what parks and warms.
-                raise SafetyAbort(
+                raise DeviceLinkStop(
                     f"{role} dropped out and did not come back after {tries} "
                     f"reconnect attempt{'s' if tries > 1 else ''}")
 
@@ -15139,7 +15186,7 @@ class SequenceEngine:
                 # park-and-close teardown by raising SafetyAbort here — the roof
                 # close rides _wind_down's fenced-park + close ordering and the RUN
                 # ENDS. No reopen.
-                raise SafetyAbort(f"{reason} — closing roof")
+                raise SafetyMonitorStop(f"{reason} — closing roof")
             # Reopen ENABLED (PRO-4 D3): instead of ending the run, CLOSE the roof
             # over the parked gear (park-first, never-crush via close_observatory),
             # wait for safe-again (debounced), REOPEN, re-acquire, and RESUME.
@@ -15169,7 +15216,7 @@ class SequenceEngine:
         if act == "warn":
             return
         if act in ("abort_park_warm", "park"):
-            raise SafetyAbort(reason)
+            raise SafetyMonitorStop(reason)
 
         # act == "pause": stop tracking / park-hold and wait for safe-again.
         if ends_the_wait is not None:
@@ -15424,7 +15471,8 @@ class SequenceEngine:
                 self._safe_streak = 0
             if max_pause_s > 0 and (time.time() - pause_started) >= max_pause_s:
                 bus.log("error", "max pause elapsed while unsafe — parking", "safety")
-                raise SafetyAbort(f"unsafe for over {cfg.safety.max_pause_min} min: {reason}")
+                raise SafetyMonitorStop(
+                    f"unsafe for over {cfg.safety.max_pause_min} min: {reason}")
 
     async def _pause_stop_unconfirmed(self, *, said: bool) -> bool:
         """Read back the safety pause's stop of tracking (#345): True while
@@ -15788,7 +15836,7 @@ class SequenceEngine:
                 # INVARIANT 5: fail-safe — the roof STAYS CLOSED, the run ends.
                 bus.log("error", "max pause elapsed while roof closed — leaving "
                                  "roof CLOSED, ending run", "safety")
-                raise SafetyAbort(
+                raise SafetyMonitorStop(
                     f"unsafe for over {cfg.safety.max_pause_min} min "
                     f"(roof stays closed): {reason}")
 
@@ -16046,7 +16094,7 @@ class SequenceEngine:
                     # The node's own default is Abort + park, and SafetyAbort is
                     # the engine's existing shielded wind-down: it parks, warms
                     # and finalises the report rather than merely stopping.
-                    raise SafetyAbort(
+                    raise CloudHoldExceeded(
                         f"cloud hold exceeded {max_hold_s / 60:.0f} min - parking")
 
                 # SPEND THE DEAD TIME, if the plan asked for it. A hold is a

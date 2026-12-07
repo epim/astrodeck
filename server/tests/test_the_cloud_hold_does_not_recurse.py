@@ -258,7 +258,7 @@ async def test_the_running_hold_keeps_its_own_timeout(sim_hub, monkeypatch):
     (observed) -
         assert 6 == 1
     """
-    from astrodeck.sequence.engine import SafetyAbort
+    from astrodeck.sequence.engine import CloudHoldExceeded
 
     eng = _engine(sim_hub, monkeypatch)
     sky = _Sky(eng, clear_after=None)
@@ -266,7 +266,7 @@ async def test_the_running_hold_keeps_its_own_timeout(sim_hub, monkeypatch):
     seen = _count_entries(eng, monkeypatch)
     monkeypatch.setattr(engine_mod, "CLOUD_MAX_HOLD_MIN", 0.001)
 
-    with pytest.raises(SafetyAbort, match="cloud hold exceeded"):
+    with pytest.raises(CloudHoldExceeded, match="cloud hold exceeded"):
         await eng._hold_for_clear("the sky never opened", eng.plan.targets[0])
     assert seen["n"] == 1
     assert eng._holding_for_clear is False

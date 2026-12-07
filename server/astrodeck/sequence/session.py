@@ -98,6 +98,18 @@ STARVING_KINDS = ("centring", "guide_start", "deferred")
 #: compared with (``Session.set_aside_streak``).
 STARVED_AFTER_NIGHTS = 3
 
+#: The kind of an `unsafe` stop, stored with it (`Session.last_stop`, #1354).
+#: Told apart by the TYPE of the abort that ended the run, never by its text.
+#: The cloud hold's limit, the safety monitor's verdict, a device that
+#: dropped out and did not come back, a mount position nobody knows, and any
+#: other abort (guiding or cooling required, a sun cone, a device call that
+#: ran past its bound).
+STOP_CLOUD_HOLD = "cloud_hold"
+STOP_SAFETY = "safety"
+STOP_LINK = "link"
+STOP_POSITION = "position_unknown"
+STOP_OTHER = "other"
+
 #: Every value ``Session.status`` takes. Named so a caller asking "the newest
 #: session of this flow, whatever became of it" can say so in one word.
 SESSION_STATUSES = ("active", "dormant", "complete", "abandoned")
@@ -221,6 +233,16 @@ class Session(BaseModel):
     # system working, and counting them would park the mount three cloudy holds
     # into a night that was going to clear.
     crash_resumes: int = 0
+    # HOW THE LAST RUN ENDED (#1354): ``{reason, kind, ts}``, the run's
+    # end_reason, for an `unsafe` one the kind of stop (``STOP_*``, else
+    # None), and the clock time it was finalized. Written by
+    # ``note_stop`` in the same save that decides ``dormant``, so ResumeArm
+    # reads the cause from the file and not from the live state of an engine
+    # it happened to watch: a restart does not lose it. Words and a clock
+    # time only, never a site value. Additive, SESSION_SCHEMA still 1: a
+    # build that predates the field ignores the key, and a file without it
+    # reads as empty.
+    last_stop: dict[str, Any] = Field(default_factory=dict)
     # SET ASIDE FOR TONIGHT (#189 S2, #208; spec 3.4, 5.1, 6.7). Each record
     # is ``{target_id, step_id | None, reason, night}``: a panel the group
     # driver set aside whole (step_id None) or a step the reject guard set
@@ -441,6 +463,11 @@ class Session(BaseModel):
         starts, so a live session is always ``auto_resume`` true, and a
         complete one may be; neither is a session auto-resume will start."""
         return self.status == "dormant" and self.auto_resume
+
+    def note_stop(self, reason: str, kind: str | None, ts: float) -> None:
+        """The last run's ending: its end_reason, for an `unsafe` one the kind
+        of stop (``STOP_*``), and the clock time (#1354)."""
+        self.last_stop = {"reason": reason, "kind": kind, "ts": float(ts)}
 
     # ---- set aside and locks (run-owned; the engine writes, a resume reads) --
     def note_set_aside(self, target_id: str, reason: str, *, night: str,

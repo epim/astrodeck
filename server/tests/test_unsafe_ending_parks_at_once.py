@@ -55,6 +55,7 @@ from astrodeck.config import SafetyConfig
 from astrodeck.devices.base import DeviceError, DomeShutterState, SafetyReading
 from astrodeck.sequence.engine import (NightQualityStop, SafetyAbort,
                                        SequenceEngine, SlewRefused)
+from astrodeck.sequence.session import session_store
 
 from test_idle_park_hold import TEARDOWN, sim_hub, temp_store  # noqa: F401
 from test_run_end_completes_the_idle_stop import _Night
@@ -418,12 +419,16 @@ async def test_the_roof_close_waits_on_nothing_but_the_park(
     gate = asyncio.Event()
     got = _retry_parked_on(e, gate, monkeypatch, hang_the_wind_down=True)
     e.engine.start(e.n.plan)
+    sid = e.engine._session.id
     try:
         await e.to_the_end()
         assert e.engine.state.get("end_reason") == "unsafe", (
             f"premise: the rain ended it: {e.engine.state}")
         assert "closing roof" in (e.engine.state.get("detail") or ""), (
             f"premise: the roof closes on unsafe: {e.engine.state}")
+        last = session_store.load(sid).last_stop
+        assert last["reason"] == "unsafe" and last["kind"] == "safety", (
+            f"the roof close was not stored as a safety stop: {last}")
         _premise_the_first_attempt_was_out(e, got)
         ended = e.ended()
         asked, parks, closes = e.at("guider stop"), e.at("park"), e.at("close")

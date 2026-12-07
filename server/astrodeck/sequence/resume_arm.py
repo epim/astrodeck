@@ -117,9 +117,15 @@ floor or one rising towards it, keeps the ladder going as before, and a
 refusal over several targets says how many were below their floors.
 
 A RUN THAT STOPPED UNSAFE IS NOT RESUMED INTO THE SAME SKY (#1308). The first
-attempt after a run this arm saw end ``unsafe`` (the engine's ``end_reason``,
-the cause of the cloud hold limit among others) waits ``RETRY_INTERVAL_S``:
-no solve, no slew, no start before then (``_wait_out_unsafe_stop``).
+attempt after a stop the armed session records as ``unsafe`` (its
+``last_stop``, written by the engine's finalize with the kind of stop and the
+clock time, #1354) waits ``RETRY_INTERVAL_S``: no solve, no slew, no start
+before then (``_unsafe_stop_until``, ``_wait_out_unsafe_stop``). The engine's
+own word for a run this arm watched end ``unsafe`` is the floor under that
+record: the wait is never shorter than it was before #1354, so a stop whose
+record never reached the file is still waited out. Only a link stop does not
+wait (``NO_WAIT_STOP_KINDS``): the cause there is a device that dropped out
+and was reopened, not a sky.
 """
 from __future__ import annotations
 
@@ -150,7 +156,7 @@ from .models import (SequencePlan, Target, TargetGroup, duplicate_name_warning,
 from .panel_order import OrderSnapshot, order_panels, order_pool
 from .policy import resolve_policy
 from .roof import open_for_the_night
-from .session import Session, SessionUnreadable, session_store
+from .session import STOP_LINK, Session, SessionUnreadable, session_store
 
 _log = logging.getLogger(__name__)
 
@@ -641,6 +647,10 @@ _SET_LOOKAHEAD_S = 600.0
 #: ``retry_at``.
 UNSAFE_STOP_WAIT_WORDS = ("the run stopped as unsafe, so auto-resume waits "
                           "before it unparks the mount")
+
+#: The stop kinds after which the first attempt does not wait (#1354): the
+#: cause is a link that dropped and was reopened, not a sky.
+NO_WAIT_STOP_KINDS = frozenset({STOP_LINK})
 
 
 def set_for_tonight_words(candidates: list[Target]) -> str:
@@ -1423,12 +1433,32 @@ class ResumeArm:
         #: the night is in it because a new night is a new sky. Cleared when
         #: nothing is armed and when the window closes.
         self._ended_tonight: tuple[str, str, float] | None = None
-        #: Has a tick seen a run live since the last one it took the end of
-        #: (#1308)? The arm learns the cause of a stop from the engine's
-        #: published ``end_reason``, and only the end of a run it saw is one
-        #: it can read: an engine that has been idle since before the arm
-        #: began holds the end of some earlier run.
+        #: Has a tick seen a run live since the last idle tick (#1308)? It
+        #: marks the first idle tick after a run this arm saw (`tick`).
         self._run_seen = False
+        #: The last tick that saw the engine idle (#1354); None until the
+        #: first one. Process memory only. The constructor does not read the
+        #: clock.
+        self._last_idle_at: float | None = None
+        #: The last run this arm saw, as ``(the last idle tick before it,
+        #: the first idle tick after it)`` (#1354); the first is None when
+        #: the arm had not yet seen the engine idle. Process memory only:
+        #: after a restart it is None and a stored stop is read afresh. It
+        #: tells which stop is that run's own (``_watched_stop_until``).
+        self._watched: tuple[float | None, float] | None = None
+        #: Did the engine say the run in ``_watched`` ended ``unsafe`` (#1308)?
+        #: Read from its published ``end_reason`` on the first idle tick after
+        #: the run. THE FLOOR under the stored record (``_watched_stop_until``):
+        #: a stop whose record never reached the armed session's file (the save
+        #: failed, the run was a flow started by hand, or its session lost its
+        #: switch while it ran) is still waited out. Process memory only.
+        self._watched_unsafe: bool = False
+        #: The deadline of the wait after a stop, fixed the first time the
+        #: stop is seen: ``((session id, stop time), until)`` (#1354).
+        #: Process memory only.
+        self._unsafe_wait: tuple[tuple[str, float | None], float] | None = None
+        #: The stop whose wait the info line has been said for (#1354).
+        self._unsafe_wait_said: tuple[str, float] | None = None
 
     @property
     def recovering(self) -> bool:
@@ -1909,7 +1939,15 @@ class ResumeArm:
             self._clear_hold()              # a live run is not a hold
             self._run_seen = True
             return                          # anything running = no interest
-        stopped_unsafe = self._take_unsafe_stop()
+        if self._run_seen:
+            # THE FIRST TICK AFTER A RUN THIS ARM SAW (#1354). Its wind-down ended inside the last
+            # tick; the stretch it ran in is kept, so a stop stamped inside it is known to be its own,
+            # and the engine's own word for that run is kept beside it, as the floor of the wait.
+            self._run_seen = False
+            self._watched = (self._last_idle_at, now)
+            state = getattr(self.engine, "state", None) or {}
+            self._watched_unsafe = state.get("end_reason") == "unsafe"
+        self._last_idle_at = now
         armed = session_store.armed()
         if armed is None:
             self._retry_at = 0.0            # disarmed from the UI: stop instantly
@@ -2043,8 +2081,9 @@ class ResumeArm:
                             f"every frame it asked for.", "sequence")
             return
         self._gave_up_for = None            # window open (again): fresh night
-        if stopped_unsafe:
-            self._wait_out_unsafe_stop(armed, now)
+        until = self._unsafe_stop_until(armed, now)
+        if until is not None:
+            self._wait_out_unsafe_stop(armed, until, now)
         # AUTOMATIC RESUME OFF MEANS ONE NIGHT (#195). `SequencePlan.resume_
         # across_nights` is False for exactly the flows whose DUSK WINDOW has
         # Automatic resume Off (an explicit choice: `repeat`'s own default,
@@ -2451,32 +2490,93 @@ class ResumeArm:
         self._software_fault_said = None        # the same for a fault (#866)
         bus.log("info", f"auto-resume: '{fresh.name}' resumed", "sequence")
 
-    def _take_unsafe_stop(self) -> bool:
-        """True once, on the first tick after a run it saw ended ``unsafe``
-        (#1308). The engine publishes the cause of every terminal state as
-        ``end_reason`` (``_set_state``), and ``unsafe`` is the cause of a
-        ``SafetyAbort``: the cloud hold limit's, a roof, a safety monitor, a
-        dead link. It is read from there and never from a log line.
+    def _unsafe_stop_until(self, armed: Session, now: float) -> float | None:
+        """When the wait after the last unsafe stop ends, or None when there
+        is no wait (#1308, #1354). TWO SOURCES, AND THE LATER DEADLINE WINS:
+        the armed session's stored stop record (``_stored_stop_until``) and
+        the engine's own word for a run this arm watched
+        (``_watched_stop_until``)."""
+        until = max(self._stored_stop_until(armed, now),
+                    self._watched_stop_until(armed))
+        return until if now < until else None
 
-        ONLY THE END OF A RUN THIS ARM SAW (``_run_seen``): ``end_reason``
-        stays on the engine's state until the next run, so an idle engine
-        that last ended ``unsafe`` before this process began would otherwise
-        delay every tick. A run that began and ended between two ticks is
-        not seen, and is not waited out: today's behaviour. The tick that
-        sees the stop is up to a minute after it, so the wait since the
-        stop is never shorter than the interval."""
-        seen, self._run_seen = self._run_seen, False
-        if not seen:
-            return False
-        state = getattr(self.engine, "state", None) or {}
-        return state.get("end_reason") == "unsafe"
+    def _stored_stop_until(self, armed: Session, now: float) -> float:
+        """One interval after the stamp of the armed session's stored unsafe
+        stop, or 0.0 when the record asks for no wait (#1354).
 
-    def _wait_out_unsafe_stop(self, armed: Session, now: float) -> None:
-        """Hold the first resume attempt after an ``unsafe`` stop back by
-        ``RETRY_INTERVAL_S`` (#1308), so the mount is neither unparked nor
-        slewed, and no solve is taken, into the sky that has just stopped the
-        run. On 2026-11-10 the arm unparked, slewed and solved 44 s after the
-        engine parked for a 45 minute cloud hold, twice.
+        The cause is read from the session's stored stop record
+        (``Session.last_stop``, written by the engine's finalize), so a run
+        that began and ended between two ticks and a stop from before this
+        process began are waited out as well. Only a link stop is not
+        (``NO_WAIT_STOP_KINDS``)."""
+        stop = armed.last_stop
+        if not isinstance(stop, dict) or stop.get("reason") != "unsafe":
+            return 0.0
+        if self._is_link_stop(stop):
+            return 0.0
+        at = self._stop_stamp(stop)
+        # THE DEADLINE IS FIXED THE FIRST TIME THIS STOP IS SEEN, never recomputed: a stamp
+        # in the future (a clock stepped back, another clock) is held for one interval from
+        # now and no longer. Recomputing the base on every tick would give `now` for as long
+        # as `at` is ahead of the clock, so the wait would slide and end only an interval
+        # after the clock passed `at`.
+        # AN UNSAFE STOP WITH NO STAMP IT CAN USE (a hand-edited file) is waited from the tick
+        # that first sees it: the record says a sky stopped the run, and not when.
+        key = (armed.id, at)
+        if self._unsafe_wait is None or self._unsafe_wait[0] != key:
+            self._unsafe_wait = (key, (now if at is None else min(at, now)) + RETRY_INTERVAL_S)
+        return self._unsafe_wait[1]
+
+    @staticmethod
+    def _stop_stamp(stop: dict) -> float | None:
+        """The stop record's clock time, or None when it holds none this can
+        use: missing, not a number, or not finite (a hand-edited file)."""
+        try:
+            at = float(stop["ts"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return at if math.isfinite(at) else None
+
+    @staticmethod
+    def _is_link_stop(stop: dict) -> bool:
+        """Whether the record's kind is one that does not wait. A kind that
+        is not a word (a hand-edited list) is not: ``in`` on a frozenset
+        raises for an unhashable value, and a tick that raises never resumes."""
+        kind = stop.get("kind")
+        return isinstance(kind, str) and kind in NO_WAIT_STOP_KINDS
+
+    def _watched_stop_until(self, armed: Session) -> float:
+        """One interval after the first idle tick that followed a run this
+        arm watched end ``unsafe``, or 0.0 (#1308, #1354). THE FLOOR: the
+        engine publishes the cause of every terminal state as ``end_reason``
+        and the tick keeps whether the watched run's was ``unsafe``, so the
+        wait does not depend on the stop record having reached the armed
+        session's file. The wind-down is not part of the wait: it counts from
+        the first idle tick, never from the stamp taken before the park.
+
+        ONE STOP DOES NOT WAIT: the watched run's own stop when the record
+        says it was a link's (``NO_WAIT_STOP_KINDS``). Its own means stamped
+        inside the stretch the arm watched; a run that was live at this arm's
+        first tick has no idle tick before it, and the stretch then has no
+        lower edge."""
+        watched = self._watched
+        if watched is None or not self._watched_unsafe:
+            return 0.0
+        stop = armed.last_stop
+        if (isinstance(stop, dict) and stop.get("reason") == "unsafe"
+                and self._is_link_stop(stop)):
+            at = self._stop_stamp(stop)
+            if at is not None and at <= watched[1] and (watched[0] is None or watched[0] < at):
+                return 0.0
+        return watched[1] + RETRY_INTERVAL_S
+
+    def _wait_out_unsafe_stop(self, armed: Session, until: float,
+                              now: float) -> None:
+        """Hold the first resume attempt after an ``unsafe`` stop back until
+        ``until`` (#1308), so the mount is neither unparked nor slewed, and no
+        solve is taken, into the sky that has just stopped the run. On
+        2026-11-10 the arm unparked, slewed and solved 44 s after the engine
+        parked for a 45 minute cloud hold, twice.
 
         THE INTERVAL, NOT A CLEAR-SKY VERDICT. The arm's one sky reader
         before it moves is ``resume_veto``: the weather service when one is
@@ -2484,12 +2584,18 @@ class ResumeArm:
         45 minutes under frames that said cloud is the evidence that a sky
         which reads clear to a forecast need not be. The ladder's own solve
         is the first thing to look at the real sky, and it is what must not
-        run at once. After the interval the ladder runs as it always did."""
-        self._retry_at = max(self._retry_at, now + RETRY_INTERVAL_S)
+        run at once. After the interval the ladder runs as it always did.
+
+        A level, not an edge: it is called every tick until ``until``, and the
+        line is said once per stop (``_unsafe_wait_said``)."""
+        self._retry_at = max(self._retry_at, until)
         self._set_hold(armed, UNSAFE_STOP_WAIT_WORDS, self._retry_at)
-        bus.log("info", f"auto-resume: the run stopped as unsafe, so it "
-                        f"waits {int(RETRY_INTERVAL_S / 60)} min before it "
-                        f"unparks the mount for '{armed.name}'", "sequence")
+        said = (armed.id, until)
+        if self._unsafe_wait_said != said:
+            self._unsafe_wait_said = said
+            bus.log("info", f"auto-resume: the run stopped as unsafe, so it "
+                            f"waits {max(1, math.ceil((until - now) / 60))} min before it "
+                            f"unparks the mount for '{armed.name}'", "sequence")
 
     @staticmethod
     def _ended_key(armed: Session, now: float) -> tuple[str, str, float]:
