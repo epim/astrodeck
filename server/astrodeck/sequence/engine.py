@@ -3726,6 +3726,16 @@ class SequenceEngine:
             kw.setdefault("group", group)
         elif "group" not in kw:
             self.state.pop("group", None)
+        # THE SET-ASIDE OF EVERY GROUP (#1355), beside ``group``, which is the
+        # active group's alone. Absent, not empty, when nothing is set aside,
+        # and gone once the run's state is terminal, so a finished run leaves
+        # no list on an idle engine.
+        terminal = kw.get("state", self.state.get("state")) in _TERMINAL_STATES
+        aside = [] if terminal else self._group_set_aside_state()
+        if aside:
+            kw.setdefault("group_set_aside", aside)
+        elif "group_set_aside" not in kw:
+            self.state.pop("group_set_aside", None)
         # ``_first_running`` is a ONE-SHOT edge flag for the run_start alert — it
         # must NOT be persisted into self.state (else every later _set_state
         # re-publishes it and the dispatcher fires "Run started" on every frame).
@@ -6046,6 +6056,25 @@ class SequenceEngine:
                         for p in run.members if p in skipping],
             "meridian_wait": gid in self._meridian_wait,
         }
+
+    def _group_set_aside_state(self) -> list[dict]:
+        """``state.group_set_aside``: one entry per group that holds a
+        set-aside, whichever group the scheduler is on (#1355). Words and flags
+        only, as ``state.group.set_aside`` but with no reason: ``kind`` and
+        ``for_now`` are `_group_state`'s own (the same `_awaiting_expiry`),
+        and the entry carries the group's id and kind so a reader finds it by
+        the block's ``group_id``. Empty when nothing is set aside."""
+        out = []
+        for gid, run in self._group_runs.items():
+            g = self._groups.get(gid)
+            if g is None or not run.set_aside:
+                continue
+            records = [{"panel": run.members.get(p, p),
+                        "kind": run.set_aside_kind.get(p, "panel"),
+                        "for_now": self._awaiting_expiry(run, p)}
+                       for p in run.set_aside]
+            out.append({"id": g.id, "kind": g.kind, "set_aside": records})
+        return out
 
     def _note_group_selected(self, group: TargetGroup | None) -> None:
         """The scheduler is on ``group``'s member now, or on no member."""

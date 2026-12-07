@@ -715,8 +715,8 @@ def _redact_sequence_for(payload: dict, principal: Principal | None) -> dict:
     per-publish flag of its own.
 
     Never raises: on any error a non-holder gets the state without its
-    ``group``, ``live`` and the hop's timing-bearing fields rather than a
-    500."""
+    ``group``, ``group_set_aside``, ``live`` and the hop's timing-bearing
+    fields rather than a 500."""
     if principal is not None and principal.has(CAP_VIEW_SITE_DERIVED):
         if not isinstance(payload, dict) or not (
                 _HOP_SITE_DERIVED_KEY in payload
@@ -742,7 +742,7 @@ def _redact_sequence_for(payload: dict, principal: Principal | None) -> dict:
         return out
     except Exception:  # noqa: BLE001 - never 500 a surface: fail CLOSED
         return {k: v for k, v in payload.items()
-                if k not in ("group", "live", "detail", "target",
+                if k not in ("group", "group_set_aside", "live", "detail", "target",
                              "target_index", "schedule", "session",
                              _HOP_SITE_DERIVED_KEY, _FLIP_SITE_DERIVED_KEY)}
 
@@ -908,6 +908,7 @@ def _redact_ws_event(ev_json: dict, principal: Principal | None) -> dict | None:
                 safe.pop(key, None)
             if ev_json.get("type") == "sequence":
                 safe.pop("group", None)
+                safe.pop("group_set_aside", None)
                 safe.pop("schedule", None)
         if not has_weather:
             _panic_scrub_weather(safe)
