@@ -45,6 +45,7 @@ failing assertion under each):
 """
 from __future__ import annotations
 
+import csv
 import io
 import json
 import time
@@ -288,12 +289,41 @@ def client(tmp_path, monkeypatch, captures):
     reset_active_provider()
 
 
+#: An epoch whose text contains the made-up altitude "41.7" (seconds ending 41,
+#: first decimal 7): the clock value that turned #1399 red one run in a
+#: thousand. Every report this file installs is stamped with it, so the file
+#: runs at the unlucky instant every time and a substring check on a whole
+#: document cannot pass by luck.
+UNLUCKY_TS = 1796060541.7830055
+
+
+def _csv_table(text: str) -> tuple[list[str], list[dict[str, str]]]:
+    """(header, rows as dicts) of a CSV document."""
+    rows = list(csv.reader(io.StringIO(text)))
+    header = rows[0]
+    return header, [dict(zip(header, r)) for r in rows[1:]]
+
+
+def _cells_equal_to_the_altitude(rows: list[dict[str, str]]) -> list[str]:
+    """Every cell that reads as the made-up altitude as a NUMBER (a
+    timestamp that merely contains the digits does not)."""
+    hits = []
+    for row in rows:
+        for column, cell in row.items():
+            try:
+                if float(cell) == 41.7:
+                    hits.append(column)
+            except ValueError:
+                pass
+    return hits
+
+
 def _install_report(monkeypatch, captures, report_id="r1"):
     rep = SessionReport(
         id=report_id, plan_name="Test Plan", started_at=time.time(),
         sky_angles=[dict(SKY_ROW)])
     rep.frames.append(FrameRecord(
-        ts=time.time(), target="Made-Up Target", filter="L",
+        ts=UNLUCKY_TS, target="Made-Up Target", filter="L",
         frame_type="Light", exposure_s=60.0, gain=100, binning=1,
         accepted=True, hfr=2.0, altitude_deg=41.7,
         saved_path=_abs_fits(captures)))
@@ -326,20 +356,24 @@ class TestGetReportRoute:
 class TestReportCsvRoute:
     def test_a_viewer_gets_no_altitude_column_or_value(
             self, client, as_role, monkeypatch, captures):
+        """Stamped at UNLUCKY_TS (#1399): the old `'41.7' not in body` fails at that instant."""
         _install_report(monkeypatch, captures)
         as_role(VIEWER)
         body = client.get("/api/reports/r1/frames.csv").text
-        header = body.splitlines()[0]
+        header, rows = _csv_table(body)
         assert "altitude_deg" not in header, header
-        assert "41.7" not in body, body
+        assert rows, "premise: the CSV has the frame's row"
+        assert not _cells_equal_to_the_altitude(rows), (
+            f"a viewer's CSV carries the altitude in {_cells_equal_to_the_altitude(rows)}")
 
     def test_an_operator_gets_the_altitude_column_and_value(
             self, client, as_role, monkeypatch, captures):
         _install_report(monkeypatch, captures)
         as_role(OPERATOR)
         body = client.get("/api/reports/r1/frames.csv").text
-        assert "altitude_deg" in body.splitlines()[0]
-        assert "41.7" in body
+        header, rows = _csv_table(body)
+        assert "altitude_deg" in header, header
+        assert rows[0]["altitude_deg"] == "41.7", rows[0]
 
 
 class TestReportCsvCarriesEveryField:
@@ -444,8 +478,9 @@ class TestBundleZipRouteStripsAltitudeRegardlessOfTheFlag:
             for light in g["lights"]:
                 assert "altitude_deg" not in light, light
         wcsv = z.read("weights.csv").decode("utf-8")
-        assert "altitude_deg" not in wcsv.splitlines()[0], wcsv
-        assert "41.7" not in wcsv, wcsv
+        header, rows = _csv_table(wcsv)
+        assert "altitude_deg" not in header, wcsv
+        assert rows and not _cells_equal_to_the_altitude(rows), wcsv
 
     def test_an_operator_default_request_zip_still_has_altitude(
             self, client, as_role, monkeypatch, captures):
@@ -457,4 +492,5 @@ class TestBundleZipRouteStripsAltitudeRegardlessOfTheFlag:
         manifest = json.loads(z.read("manifest.json"))
         assert manifest["groups"][0]["lights"][0]["altitude_deg"] == 41.7
         wcsv = z.read("weights.csv").decode("utf-8")
-        assert "41.7" in wcsv
+        header, rows = _csv_table(wcsv)
+        assert rows[0]["altitude_deg"] == "41.7", wcsv
