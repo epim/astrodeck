@@ -1106,7 +1106,16 @@ export class Tracker {
    *  depends on the rate (the camera's latency, a stabiliser that holds the view behind the turn), so a keyframe taken at a
    *  standstill or while the turn was still building is offset from the steady ones, and a match between it and a steady one
    *  carries that offset as a rotation the ring does not have. The same reason as the steady-pair rule of 4.8, applied to the
-   *  closure. The typical rate is the median |omega| of the chain keyframes. */
+   *  closure. The typical rate is the median |omega| of the chain keyframes.
+   *
+   *  #1415 measured what keyframe 0 would give as the partner (2026-12-07, tree 25fef93d, this rule bypassed): in the rig (priors 0.95
+   *  to 1.10, 10 to 30 deg/s, no stabiliser) it was the partner on 11 of 12 rings (0.95 at 20 deg/s closes on neither), the closed focal
+   *  within 0.011 points of the run on keyframe 1 and the worst keyframe yaw error at most 0.234 degrees. In the simulator the closed focal
+   *  moved by +0.027 points on chartyard-pan1-41 (stabiliser, margin 1.8 degrees), -0.015 on its no-stabiliser control, +0.020 on the
+   *  perfect-gyro variant and -0.016 on treeline-pan1-41, but the closure match's rotation error against the truth went from 0.11 to 1.83
+   *  degrees with the stabiliser (0.76 to 1.82 on the variant) and from 0.05 to 0.12 and 0.04 to 0.10 without it: the standstill offset is
+   *  in the match, not in the focal. So the rule stands: keyframe 0 is not a closure partner, not even as a last resort. No real
+   *  recording was measured (#1415). */
   private atRingRate(id: number): boolean {
     const rates: number[] = [];
     for (const L of this.links) if (!L.revisit && L.omega !== null) rates.push(Math.abs(L.omega));
