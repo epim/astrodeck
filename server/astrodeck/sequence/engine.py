@@ -13056,7 +13056,11 @@ class SequenceEngine:
                                 f"{step.count} flats are shot, and the next "
                                 f"step goes on", "sequence")
                         continue
-                for i in range(self._done.get(key, 0), step.count):
+                i = self._done.get(key, 0)
+                # THE FRAME IN FLIGHT HAS ALREADY BEEN HEALED ONCE (#1410):
+                # local to this step, cleared by any exposure that returns.
+                healed_once = False
+                while i < step.count:
                     await self._checkpoint()
                     # CALIBRATION HAS A STOP BOUNDARY TOO (§1.6). Same per-FRAME
                     # placement as _run_step: the frozen dawn / stop-time / max-run
@@ -13138,7 +13142,28 @@ class SequenceEngine:
                     self._set_state(state="running",
                                     detail=f"{target.name}: {step.frame_type} {exp:g}s "
                                            f"[{i + 1}/{step.count}]")
-                    info = await self._capture(step, target, exposure_s=solved_exp)
+                    try:
+                        info = await self._capture(step, target,
+                                                   exposure_s=solved_exp)
+                    except SafetyAbort:
+                        raise
+                    except DeviceError as e:
+                        # The light loop's heal (#16), for the frames this loop
+                        # takes: a camera that fails IN the exposure is healed
+                        # and the same index taken again, round the loop so
+                        # that every gate above looks again. The flat's
+                        # metering (`solved_exp`, `panel_lit`) is this step's
+                        # own and is kept: the retake is shot at the exposure
+                        # the set converged on. When the gate cannot reopen the
+                        # camera its own SafetyAbort leaves here (it parks).
+                        if healed_once or not await self._heal_failed_exposure(e):
+                            raise
+                        healed_once = True
+                        self._end_discarded_frame()
+                        # The retake's wall time holds the reconnect: not overhead.
+                        self._frame_had_event = True
+                        continue
+                    healed_once = False
                     # calibration frames always record + advance (no quality gate on
                     # darks/bias/flats) — but they still go in the report.
                     accepted = self._check_quality(info, calibration=True)
@@ -13148,6 +13173,7 @@ class SequenceEngine:
                     else:
                         if not await self._handle_reject(info, key, i, target, step):
                             self._record_frame(key, i, target, step, info, accepted=False)
+                    i += 1
             finally:
                 if panel_lit:
                     await self._panel_off_safe()
