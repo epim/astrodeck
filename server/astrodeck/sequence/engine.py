@@ -1179,10 +1179,14 @@ class GuideVerdict:
 
     @property
     def word(self) -> str:
-        """The verdict as the ledger keeps it."""
+        """The verdict as the ledger keeps it. An inexact verdict is a floor,
+        so it can prove "over" but never "within": a frame that passed only
+        the floor is "not_judged_in_arcsec" (#1373)."""
         if not self.judged:
             return "unjudged"
-        return "over_ceiling" if self.over else "within_ceiling"
+        if self.over:
+            return "over_ceiling"
+        return "within_ceiling" if self.exact else "not_judged_in_arcsec"
 
 
 def guide_verdict(stats, lo: float, hi: float, ceiling: float,

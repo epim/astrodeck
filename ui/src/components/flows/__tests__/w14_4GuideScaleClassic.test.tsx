@@ -156,7 +156,7 @@ const RULE_NO_SCALE =
   + "Set the guide scope focal length and guide camera pixel size in Settings > Optics.";
 const REJECT_NO_SCALE =
   "No guide scale is set. If the guider reports pixels, this only rejects a runaway over 50 px, "
-  + "and every other frame is kept and recorded as within the ceiling. "
+  + "and every other frame is kept and recorded as not judged in arcsec. "
   + "Set the guide scope focal length and guide camera pixel size in Settings > Optics.";
 
 // ------------------------------------------------------------ the Optics panel

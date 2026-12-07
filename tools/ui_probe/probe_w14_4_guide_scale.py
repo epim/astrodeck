@@ -193,7 +193,7 @@ def run_width(pw, base: str, scratch: Path, width: int, height: int, phone: bool
     page.locator('[aria-label="Settings section"]').get_by_text("Safety", exact=True).click(timeout=20000)
     sized(page, NOTICE_REJECT, f"[{tag}] classic Standards: the reject notice")
     rtext = page.locator(NOTICE_REJECT).first.inner_text().strip()
-    check("runaway over 50 px" in rtext and "recorded as within the ceiling" in rtext,
+    check("runaway over 50 px" in rtext and "recorded as not judged in arcsec" in rtext,
           f"[{tag}] classic reject notice words: {rtext!r}")
     page.screenshot(path=str(scratch / f"classic-standards-{tag}.png"))
 

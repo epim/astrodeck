@@ -171,7 +171,9 @@ class SessionFrame(BaseModel):
     #: next frame.
     reject_reason: str | None = None
     #: What the guider's samples inside this frame's exposure said:
-    #: "within_ceiling", "over_ceiling" or "unjudged" (#1096); None when the
+    #: "within_ceiling", "over_ceiling", "unjudged" (#1096) or
+    #: "not_judged_in_arcsec" (#1373: the guider reported pixels with no
+    #: scale, so the frame passed only the pixel floor); None when the
     #: guider was not guiding, and for ledgers written before the field.
     guide_verdict: str | None = None
 
