@@ -24,6 +24,19 @@ import type { FlowNodeType } from "../../../../../components/flows/flowsTypes";
  */
 export const SEGMENTED_MAX = 4;
 
+/** Px per character at the selected size (13 px IBM Plex Mono, advance 0.6 em, rounded up for the fallback monospace). */
+export const DIAL_CHAR_PX = 8;
+/** Air between two neighbouring labels. */
+export const DIAL_STOP_GAP_PX = 24;
+/** The Dial's own slot, the least a stop gets. */
+export const DIAL_STOP_MIN_PX = 64;
+
+/** The slot a Dial of these labels needs: the longest label at the selected size plus the gap, never under the Dial's own 64 px. */
+export function dialStopPx(labels: readonly string[]): number {
+  const longest = labels.reduce((n, l) => Math.max(n, l.length), 0);
+  return Math.max(DIAL_STOP_MIN_PX, Math.ceil(longest * DIAL_CHAR_PX) + DIAL_STOP_GAP_PX);
+}
+
 /** The options a select should offer for `value`.
  *
  *  COPIED, deliberately, from `components/flows/FlowFieldRow.tsx`'s export of
