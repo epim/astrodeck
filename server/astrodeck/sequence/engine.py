@@ -12538,16 +12538,20 @@ class SequenceEngine:
             # drifts about 15"/min unguided. See `_recentre_after_unguided_focus`.
             guided_before = await self._guiding_active_now()
             _af_t0 = time.monotonic()
+            # Asked with no await before the hop, so it is the answer the hop
+            # sees: a sweep a veto declines never takes the mount to ``site``.
+            travels = (site is not target
+                       and self._sweep_veto(None, site) is None)
             if not await self._autofocus_for_hop(target, site, member):
                 self._give_back_first_acquisition(target, first_here)
             af_s = time.monotonic() - _af_t0
             sweep_s = af_s
             guided_through = guided_before and await self._guiding_active_now()
-            # ``swept_on`` only when the sweep ran elsewhere, so every other
-            # sweep calls this exactly as it always has.
+            # ``swept_on`` only when the mount went elsewhere for the sweep, so
+            # every other sweep calls this exactly as it always has.
             await self._recentre_after_unguided_focus(
                 target, af_s, guided=bool(guided_through),
-                **({} if site is target else {"swept_on": site}))
+                **({"swept_on": site} if travels else {}))
         self._begin_panel_visit(target)
 
         # THE DECISION IS MADE WHENEVER THE PLAN ASKED FOR GUIDING — not only
@@ -24208,11 +24212,13 @@ class SequenceEngine:
         False so the hop's first acquisition is given back and the next hop
         owes the sweep again.
 
-        THE SAME FOR THE TRAILING-FIELD VETO (#855, #1307). A sweep that did
-        not start because the guider is trailing the stars swept nothing, so
-        whatever veto declined it, `_autofocus` answers None and the hop
-        answers False: the first acquisition is given back, not charged."""
-        if _light.no_light_just_now(self.hub) is not None:
+        THE SAME FOR THE TRAILING-FIELD VETO (#855, #1307, #1362). A sweep
+        that did not start because the guider is trailing the stars swept
+        nothing, so whatever veto declined it, `_autofocus` answers None and
+        the hop answers False: the first acquisition is given back, not
+        charged. Both vetoes are asked here through `_sweep_veto`, the one
+        question `_autofocus_sweep` asks, before the mount slews to ``site``."""
+        if self._sweep_veto(None, site) is not None:
             res = await self._autofocus("initial autofocus", target=site)
             return res is not None
         if site is not target:
@@ -24351,42 +24357,32 @@ class SequenceEngine:
         (``_sparse_resweep_owed``): the run carries on at the focus it has and
         asks the sky itself one cadence later.
         """
-        no_light = _light.no_light_just_now(self.hub)
-        if no_light is not None:
-            # The debt is for a sweep, not for this label: a due re-sweep that
-            # was vetoed is owed again one cadence on, as a declined probe is.
-            now = time.monotonic()
-            self._sparse_resweep_owed = True
-            self._sparse_resweep_due = False
-            self._sparse_resweep_next = now + SPARSE_RESWEEP_EVERY_S
-            said = self._no_light_veto_said_at
-            if said is None or now - said >= TRAIL_VETO_LOG_EVERY_S:
-                self._no_light_veto_said_at = now
-                bus.log("warning",
-                        f"{label} skipped: the light check has just said "
-                        f"{no_light}, so a sweep would measure a dark sky; "
-                        f"the run carries on at the focus it has, and the "
-                        f"sweep is owed: it takes a probe in "
-                        f"{SPARSE_RESWEEP_EVERY_S / 60:.0f} minutes and "
-                        f"sweeps only if it finds at least "
-                        f"{SPARSE_FIELD_WARN} stars", "sequence")
-            return None
-        # A SWEEP IS TEN EXPOSURES OVER FIVE MINUTES AND USED TO ASK NOBODY.
-        # On 2026-08-21 one ran to completion on a mount that had stopped four
-        # minutes earlier, consumed the drift as data, returned HFR 8.40 px
-        # against 3.05-3.71 earlier the same night — and applied it. Same read
-        # the light-frame gate uses, so the two cannot disagree.
-        needs_tracking = self._is_light(step) and not getattr(
-            target, "calibration", False)
-        if needs_tracking:
-            # THE STARS ARE TRAILING (#855): a sweep would measure the trail.
-            # Asked first, so a veto changes no state at all (no detail, no
-            # sparse debt, no abandon count). Calibration targets and
-            # dark/bias/flat steps are exempt as from the tracking probe.
-            trail = self._field_trailing_now()
-            if trail is not None:
-                self._say_sweep_vetoed(label, trail)
+        veto = self._sweep_veto(step, target)
+        if veto is not None:
+            kind, what = veto
+            if kind == "no_light":
+                # The debt is for a sweep, not for this label: a due re-sweep
+                # that was vetoed is owed again one cadence on, as a declined
+                # probe is.
+                now = time.monotonic()
+                self._sparse_resweep_owed = True
+                self._sparse_resweep_due = False
+                self._sparse_resweep_next = now + SPARSE_RESWEEP_EVERY_S
+                said = self._no_light_veto_said_at
+                if said is None or now - said >= TRAIL_VETO_LOG_EVERY_S:
+                    self._no_light_veto_said_at = now
+                    bus.log("warning",
+                            f"{label} skipped: the light check has just said "
+                            f"{what}, so a sweep would measure a dark sky; "
+                            f"the run carries on at the focus it has, and the "
+                            f"sweep is owed: it takes a probe in "
+                            f"{SPARSE_RESWEEP_EVERY_S / 60:.0f} minutes and "
+                            f"sweeps only if it finds at least "
+                            f"{SPARSE_FIELD_WARN} stars", "sequence")
                 return None
+            self._say_sweep_vetoed(label, what)
+            return None
+        needs_tracking = self._sweep_needs_tracking(step, target)
         self._set_state(detail=label)
         _t0 = time.time()
         failed_reason: str | None = None
@@ -24752,6 +24748,38 @@ class SequenceEngine:
                 f"autofocus owed since then will take a probe at the next "
                 f"frame boundary and sweep only if it finds at least "
                 f"{SPARSE_FIELD_WARN} stars", "sequence")
+
+    def _sweep_needs_tracking(self, step, target) -> bool:
+        """A sweep measures the sky, so it needs a mount that is following it,
+        except on a calibration target or a dark/bias/flat step.
+
+        A SWEEP IS TEN EXPOSURES OVER FIVE MINUTES AND USED TO ASK NOBODY.
+        On 2026-08-21 one ran to completion on a mount that had stopped four
+        minutes earlier, consumed the drift as data, returned HFR 8.40 px
+        against 3.05-3.71 earlier the same night, and applied it. Same read
+        the light-frame gate uses, so the two cannot disagree."""
+        return self._is_light(step) and not getattr(target, "calibration",
+                                                    False)
+
+    def _sweep_veto(self, step, target) -> tuple[str, Any] | None:
+        """Why a sweep started now would be declined, or None: ("no_light",
+        the verdict's words) or ("trailing", the `_field_trailing_now` tuple).
+        Changes no state and says nothing: the callers say their own line,
+        and `_autofocus_for_hop` asks it before the mount slews anywhere.
+
+        THE STARS ARE TRAILING (#855): a sweep would measure the trail. Asked
+        after the no-light verdict, before any state changes (no detail, no
+        sparse debt, no abandon count). Calibration targets and dark/bias/flat
+        steps are exempt from the trailing question as from the tracking
+        probe."""
+        no_light = _light.no_light_just_now(self.hub)
+        if no_light is not None:
+            return "no_light", no_light
+        if self._sweep_needs_tracking(step, target):
+            trail = self._field_trailing_now()
+            if trail is not None:
+                return "trailing", trail
+        return None
 
     def _say_sweep_vetoed(self, label: str,
                           trail: tuple[float, float, float, bool]) -> None:
