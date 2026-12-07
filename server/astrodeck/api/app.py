@@ -152,7 +152,7 @@ from ..naming import sanitize_component
 from ..plans import PLAN_SCHEMA, PlanUnreadable, plan_library
 from .. import power_guard
 from ..guide.scale import guide_scale_for
-from ..profiles import Profile, profiles, redact_profile
+from ..profiles import Profile, ProfileUnreadable, profiles, redact_profile
 from ..provenance import effective_config
 # The flows package is imported by SUBMODULE. flows/__init__ re-exports only
 # doctor/models/nodes — it predates five of the nine modules — so
@@ -1835,7 +1835,10 @@ def _place_hint(lat: float, lon: float) -> str:
 def _profile_exists(profile_id: str) -> bool:
     """True only if a stored profile with this id already exists. Any lookup
     failure — missing file, or the FIX-A path-traversal guard raising — counts
-    as "does not exist", so a malicious id can never be honored as an upsert."""
+    as "does not exist", so a malicious id can never be honored as an upsert.
+    That includes a file that is there and damaged: ``save_profile`` mints a
+    fresh id for it rather than overwrite what nobody has read. Activate no
+    longer asks this (#1376): it tells a damaged profile from a missing one."""
     try:
         profiles.get(profile_id)
         return True
@@ -6504,6 +6507,8 @@ def create_app(*, bind_host: str | None = None,
                 redact_profile(profiles.get(profile_id)), principal)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
 
     @app.post("/api/profiles", dependencies=[Depends(require(CAP_CONFIG_BACKEND))])
     @declare(CAP_CONFIG_BACKEND)
@@ -6533,6 +6538,8 @@ def create_app(*, bind_host: str | None = None,
             row = await asyncio.to_thread(profiles.rename, profile_id, body.name)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         invalidate = getattr(hub, "invalidate_profile_cache", None)
         if callable(invalidate):
             invalidate()
@@ -6568,6 +6575,8 @@ def create_app(*, bind_host: str | None = None,
                 providers=body.providers, optics=body.optics)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         invalidate = getattr(hub, "invalidate_profile_cache", None)
         if callable(invalidate):
             invalidate()
@@ -6608,6 +6617,8 @@ def create_app(*, bind_host: str | None = None,
                 profiles.set_providers, profile_id, body.providers)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         except ValueError as e:
             # Same 422 contract the global providers route has, so one client-side
             # error path covers both layers.
@@ -6646,6 +6657,8 @@ def create_app(*, bind_host: str | None = None,
             prof = profiles.get(profile_id)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         # Apply is destructive (disconnects the current rig). Refuse if anything
         # is actively running unless forced; the engine is aborted app-side.
         # Auto-resume's recovery ladder is running too (#238): refused
@@ -6681,7 +6694,9 @@ def create_app(*, bind_host: str | None = None,
         rig that can't come up doesn't strand the pointer (boot will still
         degrade-connect it - intended).
 
-        404 when the id is unknown; 409 when a sequence / capture loop / polar
+        404 when the id is unknown; 422 with code ``unreadable`` and the list
+        row's own sentence when the file is there and is damaged (#1376), before
+        a ``force`` touches the run; 409 when a sequence / capture loop / polar
         alignment is running and ``force`` is not set (the connect is destructive
         - it disconnects the current rig). Auto-resume's recovery ladder counts
         as running (#238); forced, it is stopped with its session disarmed and
@@ -6722,8 +6737,12 @@ def create_app(*, bind_host: str | None = None,
                           f"{CAP_CONFIG_BACKEND}: it stops the run and "
                           f"disarms auto-resume",
                 "code": "forbidden"})
-        if not _profile_exists(profile_id):
+        try:
+            profiles.get(profile_id)
+        except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         busy = _teardown_busy_detail()
         if busy is not None and not force:
             raise HTTPException(409, detail={"detail": busy, "code": "running"})
