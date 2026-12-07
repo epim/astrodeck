@@ -13897,6 +13897,7 @@ class SequenceEngine:
                     and guided_at_top
                     and not await self._frame_was_guided()):
                 bus.log("warning", L_SKIP, "sequence")
+                self._restart_frame_clock()
                 continue
 
             self._begin_frame(ti, si, step.exposure_s)
@@ -13916,13 +13917,14 @@ class SequenceEngine:
                 # taken again, round the loop so that every gate above looks
                 # again: a reconnect takes as long as it takes, and the
                 # weather, the window, the flip and the camera turn may have
-                # changed while it did (#16, D-6). LIGHT FRAMES ONLY: a
-                # calibration frame that fails in the exposure still ends the
-                # run, because `_run_calibration` has no round-the-loop path.
-                # It engages for the backends whose `connected` is a
-                # measurement (the native cameras, the Alpaca transport);
-                # NINA, ASIAIR and the Alpaca imageready timeout leave it
-                # true, so they end the run as before (#1385).
+                # changed while it did (#16, D-6). A calibration frame that
+                # fails in the exposure is healed the same way, round
+                # `_run_calibration`'s own loop (#1410). It engages when the
+                # failure is a `DeviceError` and the camera now reads dropped:
+                # the native cameras, an Alpaca camera that times out an
+                # exposure and then says it is not connected, the ASIAIR link.
+                # A NINA or Alpaca transport failure is a raw `httpx` error,
+                # not a `DeviceError`, and ends the run as before (#1385).
                 if healed_once or not await self._heal_failed_exposure(e):
                     raise
                 healed_once = True
@@ -23499,6 +23501,13 @@ class SequenceEngine:
             await self._frame_alerts_tick()
             left = until - time.time()
             if left <= 1e-6:
+                # NOBODY ASKED THE CAMERA FOR A FRAME in this wait (#1411).
+                self._restart_frame_clock()
+                # AND THE WAIT IS AN EVENT, NOT PER-FRAME OVERHEAD (#1431):
+                # the next banked frame's cadence carries it, which the
+                # average, the ETA and the silent bound must not take as the
+                # camera's own lag.
+                self._frame_had_event = True
                 return
             await self._hold_watch_ticks(target, min(HOLD_WATCH_S, left))
 
