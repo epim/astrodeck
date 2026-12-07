@@ -5459,12 +5459,14 @@ class Hub:
             measured = stars if found is None else found.lit_stars
             # Live View (NOV-1): feed the armed accumulator this sub and, if a
             # running mean exists, swap the pixels the IMAGE pipeline renders from
-            # the sub to the stacked mean. detect_stars / measure_stars /
-            # cloud_score stay on the sub below. No-op when unarmed.
+            # the sub to the stacked mean. The stacker registers on `measured`,
+            # the list the readouts use: the lit side's stars on an obstructed
+            # frame (#1350). detect_stars / measure_stars / cloud_score stay on
+            # the sub below. No-op when unarmed.
             ls_info = None
             if self.live_stacker is not None:
                 outcome = await asyncio.to_thread(
-                    self.live_stacker.add, sub, frame.exposure_s, stars=stars)
+                    self.live_stacker.add, sub, frame.exposure_s, stars=measured)
                 mean = self.live_stacker.mean()
                 if mean is not None:
                     data = mean                          # image pipeline shows the stack
