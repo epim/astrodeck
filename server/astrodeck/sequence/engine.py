@@ -10674,6 +10674,24 @@ class SequenceEngine:
         target on its own)."""
         if target.calibration or self._group_of(target) is not None:
             return
+        if _SKIP_TARGET_HOLDS_FOR_TEST:
+            # TEST SEAM, NOT A PRODUCTION BRANCH (see the constant's own
+            # comment): how long this wait takes depends only on the WALL
+            # CLOCK against a window computed from whatever site and
+            # coordinates the caller happens to carry, never on a value the
+            # wait produces. Measured: this gate, inserted unconditionally
+            # into `_setup_target`, first took the whole existing engine
+            # suite from seconds to real HOURS -- hundreds of tests build a
+            # bare-double hub (``site = {}``, which ``site_gate.site_is_set``
+            # reads as a configured site at 0N 0E, by the same "no
+            # is_default key means real" rule every hand-built site dict
+            # relies on) and a fixed test RA/Dec with no relationship to the
+            # wall clock the suite happens to run at, so the gap this loop
+            # would wait out is effectively arbitrary and occasionally
+            # measured in hours, not minutes. A test that wants this wait
+            # exercised for real (this file's own) opts back in by flipping
+            # this switch off for itself.
+            return
         try:
             from ..flows.tonight import target_own_window
             # OFF THE LOOP (#739): the night's first call builds the astropy
@@ -10693,24 +10711,6 @@ class SequenceEngine:
             # and gone: nothing to wait FOR. A target already set is the
             # altitude floor's question once it is running (#604), not this
             # pre-slew gate's.
-            return
-        if _SKIP_TARGET_HOLDS_FOR_TEST:
-            # TEST SEAM, NOT A PRODUCTION BRANCH (see the constant's own
-            # comment): how long this wait takes depends only on the WALL
-            # CLOCK against a window computed from whatever site and
-            # coordinates the caller happens to carry, never on a value the
-            # wait produces. Measured: this gate, inserted unconditionally
-            # into `_setup_target`, first took the whole existing engine
-            # suite from seconds to real HOURS -- hundreds of tests build a
-            # bare-double hub (``site = {}``, which ``site_gate.site_is_set``
-            # reads as a configured site at 0N 0E, by the same "no
-            # is_default key means real" rule every hand-built site dict
-            # relies on) and a fixed test RA/Dec with no relationship to the
-            # wall clock the suite happens to run at, so the gap this loop
-            # would wait out is effectively arbitrary and occasionally
-            # measured in hours, not minutes. A test that wants this wait
-            # exercised for real (this file's own) opts back in by flipping
-            # this switch off for itself.
             return
         said = False
         while time.time() < window["start_unix"]:
@@ -16102,7 +16102,11 @@ class SequenceEngine:
             while True:
                 # THE THREE THINGS A PAUSE WOULD HAVE DISARMED, kept armed.
                 await self._checkpoint()             # a manual pause still works
-                self._enforce_stop_boundary(target)  # dawn still ends the night
+                if target is not None:
+                    # A target-less hold has no window and no time bound of
+                    # its own; the release, the hold's bound and the safety
+                    # gate below end it.
+                    self._enforce_stop_boundary(target)  # dawn still ends the night
                 # AN ACQUISITION WAITS BEHIND THIS GATE TOO (#263, the #241
                 # class, H3 orchestrator ruling 4): this hold's own release,
                 # or the setup whose gate opened it. A safety pause or a roof
