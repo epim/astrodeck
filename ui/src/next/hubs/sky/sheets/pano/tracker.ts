@@ -855,6 +855,11 @@ export class Tracker {
     return rotationFromRays(a, b);
   }
 
+  /** The edge as it reads at focal `fTarget`: re-solved from its correspondences when it was read at `fMeas` (4.8), else the edge itself. */
+  private edgeAt(e: Edge, fMeas: number, fTarget: number): Edge {
+    return Math.abs(fTarget - fMeas) > 1e-9 * fMeas && e.corr.length >= HORN_MIN_CORR ? { ...e, qBA: this.resolveAt(e, fTarget) } : e;
+  }
+
   /** Fuse keyframe `id` with its reference (4.7): the pose, class and weight it gets from the edge `e` (read at `fMeas`, re-solved at `fTarget`
    *  when they differ) and the poses of the keyframes before it, which `poseOf` gives. Writes nothing: `fuse` applies it to the chain, and the
    *  closure solve runs it on candidate edges and its own poses.
@@ -1290,8 +1295,9 @@ export class Tracker {
   private solveFuse(s: ClosureSolve): void {
     s.poses = [this.kfs[0].pose]; s.edges = [null]; s.wYaw = [null];
     for (let id = 1; id <= s.last; id++) {
-      const measured = s.measured.get(id), e = measured ?? s.stored[id].edge;
-      const r = this.fuseCore(id, e, measured ? s.f : s.stored[id].fMeas, s.f, s.sdPct, i => s.poses[i]);
+      const measured = s.measured.get(id), stored = s.stored[id];
+      const e = measured ?? (stored.edge && this.edgeAt(stored.edge, stored.fMeas, s.f));
+      const r = this.fuseCore(id, e, s.f, s.f, s.sdPct, i => s.poses[i]);
       s.poses[id] = r.pose;
       s.edges[id] = e !== null && r.fused.accepted ? e : null;
       s.wYaw[id] = r.wYaw;
