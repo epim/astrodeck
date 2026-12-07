@@ -60,6 +60,7 @@ from ..focus.approach import approach, configured_overshoot
 from ..focus.autofocus import (SWEEP_EXPOSURE_S, SWEEP_GAIN, FieldTrailing,
                                TrackingLost)
 from ..focus.native import SPARSE_FIELD_WARN
+from ..focus.span import SpanMemory
 from ..focus.filter_offsets import narrowband_sweep_settings, solve_filter_slot
 from ..focus.tempcomp import (
     TempCompConfig, decide as temp_comp_decide, status_node as temp_comp_node,
@@ -1966,6 +1967,10 @@ class SequenceEngine:
         #: two failed sweeps until dawn.
         self._sparse_resweep_owed = False
         self._sparse_resweep_due = False
+        #: What this run's sweeps have learned about each target's span,
+        #: per target and exposure setting (#1371). Process memory: `start`
+        #: replaces it, and nothing writes it to disk.
+        self._span_memory = SpanMemory()
         #: ``time.monotonic()`` at which the owed sweep may next fall due,
         #: None while nothing is owed. Set when the debt is created and again
         #: after each gated probe.
@@ -2830,6 +2835,8 @@ class SequenceEngine:
         self._last_good_focus = None
         self._sparse_resweep_owed = False
         self._sparse_resweep_due = False
+        # a new run forgets what the last one learned about each target's span
+        self._span_memory = SpanMemory()
         self._sparse_resweep_next = None
         self._sparse_gated_logged_at = None
         self._trail_veto_logged_at = None
@@ -24537,8 +24544,15 @@ class SequenceEngine:
                 # initial autofocus and every plan refocus must sweep a
                 # sparse field (that is what the retry below is for), and
                 # a keyword nobody else passes is one the stand-ins for
-                # ``run_autofocus`` need not know.
+                # ``run_autofocus`` need not know. The span memory's two
+                # keywords go with every sweep that has a target (#1371), so a
+                # stand-in for ``run_autofocus`` takes ``**kw``.
                 kw = ({"min_probe_stars": SPARSE_FIELD_WARN} if gate else {})
+                if target is not None:
+                    # The span a sweep of this target learned, kept per
+                    # exposure setting: what measures depends on it (#1371).
+                    kw.update(span_memory=self._span_memory,
+                              span_key=(target.id, seconds, gain, binning))
                 return await run_autofocus(
                     cam, foc, hub=self.hub, exposure_s=seconds, gain=gain,
                     binning=binning, expose_guard=self.hub.exposure_guard,

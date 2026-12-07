@@ -312,3 +312,75 @@ def sweep_geometry(cal: FocusCalibration | None, *,
     if notes:
         basis += " — " + ", ".join(notes)
     return SweepGeometry(step, sides, basis, True)
+
+
+#: A remembered span grows by this factor after a sweep at it measured its
+#: outer points comfortably (#1371).
+WIDEN_FACTOR = 2
+
+
+@dataclass(frozen=True)
+class RememberedSpan:
+    """The span a sweep of one target ended on after the sized one would not
+    measure (#1371): ``step`` and ``steps_each_side`` as the engine ended them."""
+    step: int
+    steps_each_side: int
+    #: The nearest outer distance (steps from the start) that failed to measure
+    #: at this key, or None. Widening stops short of it, so a field that
+    #: measures to +/-84 does not ping-pong between a span that fits and a span
+    #: that loses a frame to a cap on every second refocus.
+    blocked_half: float | None = None
+
+    @property
+    def half(self) -> int:
+        return self.step * self.steps_each_side
+
+
+class SpanMemory:
+    """The spans a run has learned, per key. Process memory only: a new run
+    builds a new one and nothing here is ever written to disk, because a
+    learned trait on disk has broken tests before and a span that is too narrow
+    is the worse error."""
+
+    def __init__(self) -> None:
+        self._spans: dict = {}
+
+    def get(self, key) -> RememberedSpan | None:
+        return self._spans.get(key)
+
+    def set(self, key, span: RememberedSpan | None) -> None:
+        if span is None:
+            self._spans.pop(key, None)
+        else:
+            self._spans[key] = span
+
+
+def learn_span(prev: RememberedSpan | None, *, sized_half: float,
+               started: tuple[int, int], ended: tuple[int, int],
+               outer_stars: int, blocked_half: float | None,
+               comfortable_stars: int) -> RememberedSpan | None:
+    """What to remember after a sweep that SUCCEEDED.
+
+    ``started`` and ``ended`` are (step, steps_each_side) as the sweep began
+    and as the engine left it; ``sized_half`` is the half-span the stored
+    calibration sizes; ``outer_stars`` the smaller star count of the two
+    outermost measured points; ``blocked_half`` the nearest outer distance
+    this sweep could not measure, or None. None is the answer when the sized
+    span measured, or when widening would reach it: there is nothing to hold
+    back."""
+    ended_half = ended[0] * ended[1]
+    if ended_half >= sized_half:
+        return None
+    blocked = min([b for b in (blocked_half,
+                               prev.blocked_half if prev else None)
+                   if b is not None], default=None)
+    if ended != started:
+        # The engine cut it: hold the cut.
+        return RememberedSpan(ended[0], ended[1], blocked)
+    if outer_stars >= comfortable_stars:
+        wider = ended_half * WIDEN_FACTOR
+        if blocked is None or wider < blocked:
+            if wider >= sized_half:
+                return None
+            return RememberedSpan(ended[0] * WIDEN_FACTOR, ended[1], blocked)
+    return RememberedSpan(ended[0], ended[1], blocked)

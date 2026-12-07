@@ -1122,7 +1122,8 @@ async def run_autofocus(camera: Camera, focuser: Focuser, *,
                         hub=None, provider=None,
                         tracking_check=None,
                         min_probe_stars: int | None = None,
-                        frame_context=None) -> AutofocusResult:
+                        frame_context=None,
+                        span_memory=None, span_key=None) -> AutofocusResult:
     """Run a V-curve autofocus sweep.
 
     ``step`` None — the default — sizes the sweep from this focuser's measured
@@ -1150,6 +1151,15 @@ async def run_autofocus(camera: Camera, focuser: Focuser, *,
     there, so the sweep can read a point as ``no_light`` and keep its measured
     span through a dark sky. Forwarded to the native provider only; the other
     paths do not classify.
+
+    ``span_memory`` and ``span_key`` (optional, #1371): a ``focus.span.
+    SpanMemory`` and the key under which it holds what this caller's sweeps of
+    one target have learned. With both, a span the sweep sized and the engine
+    then cut because its outer points would not measure sizes the next sweep
+    under the same key, so a field that measures only near focus pays its
+    unmeasurable outer points once. Process memory, never stored.
+    Forwarded to the native provider only, like ``frame_context``; ``None``,
+    the default, remembers and reads nothing.
 
     ``min_probe_stars`` (optional, #558): a line for the sweep's own probe
     frame. When the probe counts fewer stars than this at the start position,
@@ -1196,7 +1206,8 @@ async def run_autofocus(camera: Camera, focuser: Focuser, *,
                 steps_each_side=steps_each_side, binning=binning,
                 expose_guard=expose_guard, tracking_check=tracking_check,
                 min_probe_stars=min_probe_stars,
-                frame_context=frame_context)
+                frame_context=frame_context, span_memory=span_memory,
+                span_key=span_key)
 
     # --- legacy path (no provider context) ----------------------------------
     if getattr(focuser, "supports_native_autofocus", False):
