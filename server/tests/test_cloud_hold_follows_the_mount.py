@@ -54,7 +54,8 @@ from test_cloud_hold_watch import (
     EXP, LEAD_S, MAX_HOLD_S, WATCH, _Watched, _crosses, _crossing_ra,
     _flip_ra, _nearer, _plan, _target)
 from test_idle_park_hold import (  # noqa: F401 (fixtures and harness)
-    LAT, LON, _constraint_waiter, _hhmm, _ra_at, sim_hub, temp_store)
+    LAT, LON, _constraint_waiter, _hhmm, _ra_at, _t0_at_second, sim_hub,
+    temp_store)
 
 CHECKING = "Checking at the science exposure"
 
@@ -774,8 +775,9 @@ async def test_a_new_wait_spell_says_it_again(sim_hub, monkeypatch, bus_lines):
     assert len(said) == 2, f"the second wait spell said nothing: {said}"
 
 
+@pytest.mark.parametrize("second", [5.0, 30.0, 55.0])
 async def test_a_run_that_ends_in_a_cloudy_wait_takes_the_note_with_it(
-        sim_hub, temp_store, monkeypatch, bus_lines):
+        sim_hub, temp_store, monkeypatch, bus_lines, second):
     """The note says the next target's setup opens a hold, so it lives only
     as long as the scheduler that could set one up. Alpha shoots its one
     frame under a clear sky. Bravo sits below its 30 degree start gate,
@@ -784,6 +786,11 @@ async def test_a_run_that_ends_in_a_cloudy_wait_takes_the_note_with_it(
     set up, and the run ends as a dawn cutoff with the sky still closed.
     Two day darks follow the park. The terminal state, and every publish
     after it, carries no note, and the darks say nothing about cloud.
+
+    The night starts at a pinned second of the minute (`_t0_at_second`):
+    Bravo's `HH:MM` stop closes its window at +600 minus that second, so
+    the run's end moved with the second the test started on (#1391).
+    Replayed at 5, 30 and 55 seconds.
 
     Before the fix (H2 T1 verifier): the terminal "complete" state went out
     with the note still saying "the next target's setup opens one", and it
@@ -806,7 +813,7 @@ async def test_a_run_that_ends_in_a_cloudy_wait_takes_the_note_with_it(
         30s'), (3, 'day darks - 2/2 at 30s')]
     """
     w = _Watched(sim_hub, temp_store, monkeypatch, horizon_s=900.0,
-                 closes_at_s=2 * EXP)
+                 closes_at_s=2 * EXP, t0=_t0_at_second(second))
     t0 = w.t0
     a = _target("Alpha", _ra_at(-3.0, t0), 20.0, count=1)
     b = _target("Bravo", _ra_at(+4.0, t0), 0.0, count=1,
@@ -839,6 +846,10 @@ async def test_a_run_that_ends_in_a_cloudy_wait_takes_the_note_with_it(
                 if st == "complete"]
         assert ends, "premise: the terminal state was published"
         t_end = published[ends[0]][0][0]
+        stop_at = 600.0 - second
+        assert stop_at <= t_end - t0 <= stop_at + 5.0, (
+            f"premise: the run ends at Bravo's stop time (+{stop_at:g} s, "
+            f"to the next 5 s tick), not at +{t_end - t0:g} s")
         assert w.sky_cloudy(t_end), "premise: the sky is closed at the end"
         assert any(note for (t, _st, _h, _d), (_t, note) in published
                    if t < t_end), "premise: the wait published the note"
