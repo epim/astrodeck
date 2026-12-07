@@ -792,6 +792,10 @@ class AlertDispatcher:
                                    plan=data.get("plan_name", ""))
             elif state in ("complete", "aborted", "error"):
                 reason = data.get("end_reason") or state
+                # The engine's clipped words for what ended the run (#1357),
+                # on every ending but a complete one; none gives the text
+                # this has always had.
+                cause = (data.get("end_cause") or "").strip()
                 # PHRASED FROM THE REASON, NOT THE STATE. `state` is "complete"
                 # for a dawn cutoff and for a night that ended owing frames, so
                 # the old "Run {state}: {reason}" read "Run complete: incomplete"
@@ -810,7 +814,7 @@ class AlertDispatcher:
                 # `end_reason` verbatim, so the text would say "shutdown"
                 # and not lie either way.
                 alert = AlertEvent("run_end", "info" if state == "complete" else "error",
-                                   f"Run ended: {reason}",
+                                   f"Run ended: {reason}" + (f" - {cause}" if cause else ""),
                                    plan=data.get("plan_name", ""),
                                    extra={"end_reason": reason})
         elif t == "safety":

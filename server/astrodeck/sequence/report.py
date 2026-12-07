@@ -25,8 +25,9 @@ Persistence model (resolves the "second blocking full-file rewrite" critique):
 * :meth:`finalize` stamps ``ended_at`` + ``end_reason`` and writes one last time,
   on the caller's thread; a retry of that write runs on a thread of its own
   (#477).
-* :meth:`attach_existing` re-hydrates a reporter from disk so a crash-resume keeps
-  appending to the same report (C2-5).
+* :meth:`attach_existing` re-hydrates a reporter from disk. It is a tested
+  helper with no production caller today: a crash-resume starts a new report
+  (the session's ``nights`` list gains one), it does not append to the old one.
 
 The header is recomputed from the frame list every snapshot, so a report loaded
 mid-run is always internally consistent.

@@ -26,6 +26,7 @@ import { useStore } from "../../../../store";
 import { explainLock } from "../../../shell/explain";
 import { ActionButton, Card, Label, LockNote, Mono } from "../../../ui";
 import { sendControl } from "../now";
+import { namedCause } from "../now/Interrupted";
 import { resumeTitle } from "../now/resumeTitle";
 import type { Recoverable } from "./planModel";
 
@@ -55,6 +56,7 @@ export function PlanResume({ rec, onDone }: {
 
   const lockedReason = canRun ? null : RESUME_REASON;
   const when = rec.ts ? fmtClock(rec.ts * 1000) : null;
+  const cause = namedCause(rec.end_reason, rec.end_cause);
 
   const resume = () => {
     if (inFlight.current) return;
@@ -105,7 +107,7 @@ export function PlanResume({ rec, onDone }: {
         <Label size={11}>{resumeTitle(rec.end_reason)}</Label>
         <Mono size={10.5} tone="dim">
           {rec.name} stopped at frame {rec.frames_done} of {rec.frames_total}
-          {when ? ` at ${when}` : ""}. Resume picks up where it left off; the frames
+          {when ? ` at ${when}` : ""}. {cause ? `${cause}. ` : ""}Resume picks up where it left off; the frames
           already on disk are intact either way.
         </Mono>
         <div className="nx-plan-row">

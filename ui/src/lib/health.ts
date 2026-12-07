@@ -91,6 +91,9 @@ export function deriveHealthIssues(input: {
   providers?: ProvidersStatus | null;
   seqState?: SequenceState["state"];
   endReason?: string | null;
+  /** What ended the run, in the engine's own words (`end_cause`, #1357). The
+   *  strip says these when present and falls back to `endReason`. */
+  endCause?: string | null;
   wsConnected: boolean;
   telemetryStale?: boolean;
   /** `status.sun_watch` (#894) and whether a mount is connected, which only
@@ -112,6 +115,7 @@ export function deriveHealthIssues(input: {
     providers,
     seqState,
     endReason,
+    endCause,
     wsConnected,
     telemetryStale,
     sunWatch,
@@ -150,10 +154,11 @@ export function deriveHealthIssues(input: {
   }
   if (seqState === "aborted" || seqState === "error") {
     const word = seqState === "error" ? "failed" : "aborted";
+    const detail = (endCause ?? "").trim() || endReason;
     issues.push({
       tier: 2,
       icon: "x",
-      text: `Sequence ${word}${endReason ? ` - ${endReason}` : ""}`,
+      text: `Sequence ${word}${detail ? ` - ${detail}` : ""}`,
     });
   }
   const droppedRole = (backendLinks ?? []).find((l) => l.attempted && !l.ok);

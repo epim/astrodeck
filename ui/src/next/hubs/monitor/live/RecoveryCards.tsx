@@ -32,6 +32,7 @@ import { ActionButton, IncidentCard, Mono, type Incident } from "../../../ui";
 import { nav } from "../../../router";
 import { sendControl } from "../../session/now/sendControl";
 import { MANUAL_STOP_NOTE } from "../../session/now/RunControls";
+import { namedCause } from "../../session/now/Interrupted";
 import { resumeTitle } from "../../session/now/resumeTitle";
 
 /** Verbatim, `inventory-session-monitor.md` §4.4, em-dash rewritten as the
@@ -63,6 +64,8 @@ interface Recoverable {
    *  null - no report, an unreadable one, or an older server that sends no
    *  `end_reason` at all. D-13's title (`resumeTitle.ts`) reads this field. */
   end_reason: string | null;
+  /** The words behind `end_reason` from the same report (#1357), or null. */
+  end_cause: string | null;
 }
 
 /** Only asked while nothing is running: a run in flight is not recoverable, and
@@ -75,7 +78,7 @@ export function useRecoverable(running: boolean): [Recoverable | null, () => voi
     let live = true;
     void api.get<{
       recoverable: boolean; name?: string; frames_done?: number; frames_total?: number;
-      end_reason?: string | null;
+      end_reason?: string | null; end_cause?: string | null;
     }>(
       "/api/sequence/recoverable",
     )
@@ -87,6 +90,7 @@ export function useRecoverable(running: boolean): [Recoverable | null, () => voi
             frames_done: r.frames_done ?? 0,
             frames_total: r.frames_total ?? 0,
             end_reason: r.end_reason ?? null,
+            end_cause: r.end_cause ?? null,
           }
           : null);
       })
@@ -203,6 +207,7 @@ export function InterruptedRunCard(): JSX.Element | null {
   if (!rec) return null;
 
   const at = `${rec.frames_done}/${rec.frames_total}`;
+  const cause = namedCause(rec.end_reason, rec.end_cause);
   const incident: Incident = {
     kind: "interrupted",
     pill: "RECOVERING",
@@ -213,7 +218,7 @@ export function InterruptedRunCard(): JSX.Element | null {
     title: resumeTitle(rec.end_reason),
     sinceMs: null,
     resolvesItself: false,
-    engine: `"${rec.name}" stopped at frame ${at} and its frames are still on disk`,
+    engine: `"${rec.name}" stopped at frame ${at} and its frames are still on disk${cause ? ` (${cause})` : ""}`,
     next: "Nothing restarts by itself - the engine picks up at the next frame when you say so.",
     actions: [
       { id: "recover", label: busy ? "Resuming..." : `RESUME FROM FRAME ${at}`, primary: true, cap: "control.mount" },

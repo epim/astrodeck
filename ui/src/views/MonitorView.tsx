@@ -641,6 +641,7 @@ export default function MonitorView() {
         // ABORTED badge and the "You stopped the run" card), just not alarmed.
         seqState: stoppedByUser ? undefined : state,
         endReason: stoppedByUser ? undefined : seq.end_reason,
+        endCause: stoppedByUser ? undefined : seq.end_cause,
         wsConnected,
         telemetryStale,
         // #894: the sun watch's own state, so "Night looks OK" cannot print
@@ -648,7 +649,7 @@ export default function MonitorView() {
         sunWatch: status?.sun_watch,
         mountConnected: !!status?.connected?.telescope?.connected,
       }),
-    [safety, weather, status, backendLinks, bootConnectFailed, providers, state, seq.end_reason, wsConnected, telemetryStale, runActive, stoppedByUser],
+    [safety, weather, status, backendLinks, bootConnectFailed, providers, state, seq.end_reason, seq.end_cause, wsConnected, telemetryStale, runActive, stoppedByUser],
   );
 
   // ====================================================================== render

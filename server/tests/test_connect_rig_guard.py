@@ -110,7 +110,7 @@ def test_force_gets_through_and_aborts_the_run_first(client, monkeypatch):
     _pretend_a_run_is_live(monkeypatch)
     aborted: list[bool] = []
 
-    async def _abort(self):
+    async def _abort(self, **kw):
         aborted.append(True)
 
     from astrodeck.sequence.engine import SequenceEngine
