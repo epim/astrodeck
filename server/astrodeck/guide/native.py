@@ -767,6 +767,16 @@ def guide_algo_config() -> dict:
         return {}
 
 
+def _guide_scale_from_optics(guide_camera, optics) -> tuple[float, bool]:
+    """(arcsec per UNBINNED guide pixel, known) for a guide camera and an Optics
+    block. Unknown is the 1:1 pixel unit."""
+    guide_fl = getattr(optics, "guide_focal_length_mm", None)
+    px = getattr(guide_camera, "pixel_size_um", None)
+    if guide_fl and guide_fl > 0 and px and px > 0:
+        return 206.265 * float(px) / float(guide_fl), True
+    return 1.0, False
+
+
 def build_native_guider(guide_camera, telescope, *,
                         shares_the_imaging_sensor: bool = False):
     """Assemble a :class:`NativeGuider` over a guide camera and a mount.
@@ -788,18 +798,16 @@ def build_native_guider(guide_camera, telescope, *,
     # the guide camera's pixel size, so on-sky RMS is reported in true arcsec.
     # Falls back to an explicitly reported assumption of 1.0 when either input
     # is missing. This affects calibration pulse sizing, not just display units.
-    # The guide loop runs bin 1.
+    # The scale handed on is per UNBINNED pixel; the guider multiplies it by the
+    # guide binning it is configured with (#1374).
     image_scale, image_scale_known = 1.0, False
     try:
         # PROFILE > GLOBAL, the same rule every other optics consumer applies
         # (#129: reading global config here left the GUIDE scale behind a
         # profile override, silently, because an unset guide FL just degrades).
         from ..profiles import active_profile, resolve_optics
-        guide_fl = resolve_optics(active_profile()).guide_focal_length_mm
-        px = getattr(guide_camera, "pixel_size_um", None)
-        if guide_fl and guide_fl > 0 and px and px > 0:
-            image_scale = 206.265 * float(px) / float(guide_fl)
-            image_scale_known = True
+        image_scale, image_scale_known = _guide_scale_from_optics(
+            guide_camera, resolve_optics(active_profile()))
     except Exception:  # pragma: no cover - defensive; scale stays 1.0
         image_scale, image_scale_known = 1.0, False
 
@@ -828,6 +836,7 @@ def build_native_guider(guide_camera, telescope, *,
         guide_camera, telescope,
         config={**cam_cfg, "image_scale_arcsec": image_scale,
                 "image_scale_known": image_scale_known,
+                "scale_from_optics": True,
                 **guide_algo_config()},
         profile_id_resolver=_active_profile_id,
         shares_the_imaging_sensor=bool(shares_the_imaging_sensor))
@@ -878,6 +887,11 @@ class NativeGuider(Guider):
     _scope_dec_rad: float = _UNKNOWN_DECLINATION
     _caps: dict | None = None
     _needs_cal_said: tuple | None = None
+    #: #1374/#1375: arcsec per UNBINNED guide pixel, and whether it was derived
+    #: from optics (the hub may refresh it) or declared by the caller.
+    #: Class-level for the same ``__new__`` reason.
+    _unbinned_scale: float = 1.0
+    _scale_from_optics: bool = False
 
     def __init__(self, guide_camera: Camera, telescope: Telescope, *,
                  config: dict, profile_id: str | None = None,
@@ -1021,13 +1035,17 @@ class NativeGuider(Guider):
         self._gain = int(cfg.get("gain", _DEFAULT_GAIN))
         self._offset = int(cfg.get("offset", _DEFAULT_OFFSET))
         self._binning = int(cfg.get("binning", 1))
-        self._image_scale = float(cfg.get("image_scale_arcsec", 1.0))
+        # The configured scale is per UNBINNED pixel; ``_image_scale`` is the
+        # effective arcsec per pixel of the binned frame the engine measures.
+        self._unbinned_scale = float(cfg.get("image_scale_arcsec", 1.0))
         # Whether that scale is a REAL arcsec/px value (guide-scope focal length
         # + pixel size known, or the sim's declared plate scale) vs the 1:1
         # fallback the native backend uses when the guide-scope focal length is
         # unset. Drives GuideStats.is_arcsec so the UI never labels raw pixels as
         # arcsec (UX-15). Callers that know their scale is real set it True.
         self._image_scale_known = bool(cfg.get("image_scale_known", False))
+        self._scale_from_optics = bool(cfg.get("scale_from_optics", False))
+        self._image_scale = self._scale_at(self._binning)
         #: The mount's own per-axis guide rates (deg/s, RA then Dec) as last
         #: read from the driver, kept because `regrade_rate_advisory` needs
         #: them AFTER a calibration finishes and `_read_guide_rates` is an
@@ -1135,6 +1153,10 @@ class NativeGuider(Guider):
                     "calibration was measured in the current binning's pixels "
                     "and every correction would silently rescale")
             self._binning = int(binning)
+            self._image_scale = self._scale_at(self._binning)
+            if self._image_scale_known:
+                bus.log("info", f"native guider: guide binning {self._binning}, "
+                        f"image scale now {self._image_scale:g} arcsec/px", "guide")
         if exposure_s is not None:
             self._exposure_s = float(exposure_s)
         if gain is not None:
@@ -1142,6 +1164,41 @@ class NativeGuider(Guider):
         if offset is not None:
             self._offset = int(offset)
         return self.camera_settings()
+
+    def _scale_at(self, binning: int) -> float:
+        """Arcsec per guide pixel at ``binning``. A known scale is per unbinned
+        pixel, so it grows with the binning; an unknown one is the 1:1 pixel unit
+        and stays as it is."""
+        if self._image_scale_known and self._unbinned_scale > 0:
+            return self._unbinned_scale * max(1, int(binning))
+        return self._unbinned_scale
+
+    def refresh_guide_scale(self, optics) -> None:
+        """Re-derive the image scale from ``optics``, the guide optics that run NOW (#1375).
+
+        A guider built while a profile is being activated read the profile being
+        left (the active pointer moves after the build). The hub calls this once
+        the pointer has moved. Only a scale that was derived from optics
+        (``scale_from_optics``) is touched: a scale a caller declared (the
+        simulator's plate scale) is not. A running or calibrating guider keeps
+        its scale: its calibration was measured at it."""
+        if not self._scale_from_optics:
+            return
+        if self.stats().guiding or self._phase_hint is not None:
+            return
+        scale, known = _guide_scale_from_optics(self.cam, optics)
+        if (scale, known) == (self._unbinned_scale, self._image_scale_known):
+            return
+        self._unbinned_scale, self._image_scale_known = scale, known
+        self._image_scale = self._scale_at(self._binning)
+        if known:
+            bus.log("info", f"native guider: image scale is now "
+                    f"{self._image_scale:g} arcsec/px from the guide optics of "
+                    "the profile just activated", "guide")
+        else:
+            bus.log("warning", "native guider: the profile just activated sets "
+                    "no guide scale (guide focal length or camera pixel size "
+                    "missing), so errors are in pixels", "guide")
 
     # ------------------------------------------------------------- profile key
 
@@ -4521,6 +4578,11 @@ class NativeGuider(Guider):
             if old_scale <= 0 or self._image_scale <= 0:
                 return False
             if abs(1.0 - old_scale / self._image_scale) >= 0.01:
+                if announce:
+                    bus.log("warning",
+                            f"native guider: refusing a persisted calibration measured at "
+                            f"{old_scale:g} arcsec/px, this session is at "
+                            f"{self._image_scale:g} - calibrating afresh", "guide")
                 return False
         except (TypeError, ValueError):
             return False

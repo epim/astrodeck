@@ -2010,11 +2010,19 @@ class Hub:
                 # the next effective_optics() is served from memory (no disk read).
                 self._profile_cache = profile
                 self._profile_cache_id = set_active
+            self._rescale_guider_for()
         return {
             "summary": summary,
             "results": [vars(rr) for rr in result.results],
             "backend_links": self.backend_links(),
         }
+
+    def _rescale_guider_for(self) -> None:
+        # The guider was built before the active pointer moved, from the profile
+        # being left (#1375); hand it the guide optics of the one now active.
+        refresh = getattr(self.guider, "refresh_guide_scale", None)
+        if callable(refresh):
+            refresh(resolve_optics(self._active_profile()))
 
     async def connect_profile_id(self, pid: str) -> dict:
         """Connect the persisted profile ``pid`` (its ``to_rigspec()``) and set it
