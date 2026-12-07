@@ -907,14 +907,15 @@ async def _capture_and_solve(hub: Any, solver: Any, session: Any = None):
         # Cleared in ALL exits — a failed solve leaving "solving" on screen
         # would be the exact lie this field exists to remove.
         _publish_activity(session, None)
+    from ..solve import light as _light
     if not result.success:
         # Judged for light (#251): a capped optic says "not enough stars" in
         # the words a cloud does, and ``_solve_until_it_works`` would tell the
         # operator to wait for the sky. The verdict is still a DeviceError, so
         # that retry loop is unchanged; its line now says which it is.
-        from ..solve import light as _light
         raise await _light.failed_solve_error(
             frame, result, prefix="polar plate solve failed", hub=hub)
+    _light.clear_no_light(hub)
     await _sky_angle.note_solved_rotation(hub, result, source="polar alignment",
                                           context=angle)
 

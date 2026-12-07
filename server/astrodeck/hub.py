@@ -8172,6 +8172,11 @@ class Hub:
             await _retire_solve_frame(main_path, "guide_offset_main")
         await _sky_angle.note_solved_rotation(
             self, main, source="guide-scope offset", context=main_angle)
+        if main.success:
+            # The IMAGING optic solved, so it saw sky, whatever the guide
+            # frame does next: the guide scope's own glass says nothing of it.
+            from .solve import light as _light
+            _light.clear_no_light(self)
         guide_path, _guide_frame, _guide_through = await _expose(
             guide_cam, guide_exposure_s, "guide_offset_guide", guide_fov, 1,
             borrow=False)
@@ -8599,13 +8604,14 @@ class Hub:
                 await _retire_solve_frame(tmp, "rotsync")
         finally:
             bus.publish("mount", action="solve_activity", activity=None)
+        from .solve import light as _light
         if not result.success:
             # Judged for light like every solve that exposes its own frame
             # (#251, see ``solve_and_sync``).
-            from .solve import light as _light
             raise await _light.failed_solve_error(
                 frame, result, prefix="rotator sync: plate solve failed",
                 hub=self, narrowband_filter=through)
+        _light.clear_no_light(self)
         rec = await _sky_angle.note_solved_rotation(
             self, result, source="rotator sync", context=angle)
         if rec is None:
@@ -8701,11 +8707,12 @@ class Hub:
                     fov_deg_hint=opt["fov_h_deg"] or None)
             finally:
                 await _retire_solve_frame(tmp, "rotsign")
+            from .solve import light as _light
             if not result.success:
-                from .solve import light as _light
                 raise await _light.failed_solve_error(
                     frame, result, prefix="rotator sign: plate solve failed",
                     hub=self, narrowband_filter=through)
+            _light.clear_no_light(self)
             rec = await _sky_angle.note_solved_rotation(
                 self, result, source="rotator sign calibration",
                 context=angle)
@@ -8841,12 +8848,13 @@ class Hub:
                     fov_deg_hint=opt["fov_h_deg"] or None)
             finally:
                 await _retire_solve_frame(tmp, "rotselftest")
+            from .solve import light as _light
             if not result.success:
-                from .solve import light as _light
                 raise await _light.failed_solve_error(
                     frame, result,
                     prefix="rotator self-test: plate solve failed",
                     hub=self, narrowband_filter=through)
+            _light.clear_no_light(self)
             rec = await _sky_angle.note_solved_rotation(
                 self, result, source="rotator self-test", context=angle)
             if rec is None:
@@ -9213,12 +9221,13 @@ class Hub:
                     fov_deg_hint=opt["fov_h_deg"] or None)
             finally:
                 await _retire_solve_frame(tmp, "rotate")
+            from .solve import light as _light
             if not result.success:
                 # Judged for light (#251, see ``solve_and_sync``).
-                from .solve import light as _light
                 raise await _light.failed_solve_error(
                     frame, result, prefix="rotate: plate solve failed",
                     hub=self, narrowband_filter=through)
+            _light.clear_no_light(self)
             # The loop's next move is computed through the rotator's offset, so
             # an attempt whose solve could not calibrate it must stop here: a
             # move commanded through a stale offset is a rotation to the wrong
