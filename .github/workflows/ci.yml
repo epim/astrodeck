@@ -480,10 +480,10 @@ jobs:
   # `photosphere-sim` area of tools/ci/areas.json (the simulator, and what its
   # tests read outside it) and the already-green rule, and `ci-ok` waits for them.
   # The called workflow has no push or pull_request trigger of its own, so a tree is
-  # graded here once. A job that calls a workflow is named `photosphere-sim / sim`
-  # in the run's job list, which tools/ci/already_green.py does not match, so on a
-  # push to main this job is never skipped as already green: it runs whenever the
-  # area is selected.
+  # graded here once. A job that calls a workflow is listed in the run as
+  # `photosphere-sim / sim`; tools/ci/already_green.py takes every `<job> / ...`
+  # entry as that job's legs, so a push to main skips this job when the pull
+  # request run passed it on the same tree.
   photosphere-sim:
     needs: changes
     if: needs.changes.outputs.photosphere-sim == 'true' && needs.changes.outputs.already-green-photosphere-sim != 'true'

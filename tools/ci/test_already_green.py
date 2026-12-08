@@ -54,12 +54,21 @@ def job(name, conclusion="success", status="completed", attempt=1):
     return {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt}
 
 
+LISTED = {
+    "container-security": ["container-security (amd64)", "container-security (arm64)"],
+    "photosphere-sim": ["photosphere-sim / sim"],
+}
+
+
 def passing_jobs(**overrides):
-    """What a green run reports: every gated job a success, two matrix legs, windows-com skipped."""
+    """What a green run reports: every gated job a success under the name the run lists it by.
+
+    A matrix job is listed once per leg, and a job that calls a workflow as
+    `<job> / <called job>` (LISTED); windows-com was skipped.
+    """
     jobs = []
     for name in GATED:
-        names = ["container-security (amd64)", "container-security (arm64)"] \
-            if name == "container-security" else [name]
+        names = LISTED.get(name, [name])
         jobs.extend(overrides.get(n, job(n)) for n in names)
     jobs.append(job("windows-com", conclusion="skipped"))
     return jobs
@@ -303,6 +312,50 @@ class DecisionTests(unittest.TestCase):
         self.assertFalse(verdicts["server"].green)
         verdicts = decide(recorded(runs_answer(run(5)), jobs_answer([job("server-extra")])), jobs=["server"])
         self.assertIn("no job server", verdicts["server"].reason)
+
+    def called(self, jobs, attempt=1):
+        """The verdict for `photosphere-sim` over a run that lists `jobs`."""
+        api = recorded(runs_answer(run(5, attempt=attempt)), jobs_answer(jobs))
+        return decide(api, jobs=["photosphere-sim"])["photosphere-sim"]
+
+    def test_a_job_that_calls_a_workflow_is_green_when_the_called_job_passed(self):
+        verdicts = decide(recorded(runs_answer(run(5)), jobs_answer([job("photosphere-sim / sim")])),
+                          jobs=["photosphere-sim"])
+        self.assertEqual(greens(verdicts), ["photosphere-sim"])
+        self.assertTrue(verdicts["photosphere-sim"].reason.startswith("passed in pull request run 5"))
+
+    def test_one_of_two_called_jobs_failing_makes_the_job_not_green_and_names_it(self):
+        verdict = self.called([job("photosphere-sim / sim"),
+                               job("photosphere-sim / lint", conclusion="failure")])
+        self.assertFalse(verdict.green)
+        self.assertIn("photosphere-sim / lint", verdict.reason)
+        self.assertIn("failure", verdict.reason)
+
+    def test_a_called_job_that_was_skipped_or_cancelled_is_not_green(self):
+        for conclusion in ("skipped", "cancelled"):
+            verdict = self.called([job("photosphere-sim / sim", conclusion=conclusion)])
+            self.assertFalse(verdict.green, conclusion)
+            self.assertIn("photosphere-sim / sim", verdict.reason)
+            self.assertIn(conclusion, verdict.reason)
+
+    def test_a_called_job_from_an_earlier_attempt_is_not_green(self):
+        verdict = self.called([job("photosphere-sim / sim", attempt=1)], attempt=2)
+        self.assertFalse(verdict.green)
+        self.assertIn("earlier attempt", verdict.reason)
+
+    def test_a_called_job_name_that_only_shares_a_prefix_is_not_a_leg(self):
+        others = [job("photosphere-sim-other / sim", conclusion="failure"),
+                  job("photosphere-simulator / sim", conclusion="failure")]
+        self.assertTrue(self.called([job("photosphere-sim / sim"), *others]).green)
+        verdict = self.called([job("photosphere-sim-other / sim"), job("photosphere-simulator")])
+        self.assertFalse(verdict.green)
+        self.assertIn("no job photosphere-sim", verdict.reason)
+
+    def test_a_matrix_inside_a_called_workflow_needs_every_leg(self):
+        verdict = self.called([job("photosphere-sim / sim (1)"),
+                               job("photosphere-sim / sim (2)", conclusion="failure")])
+        self.assertFalse(verdict.green)
+        self.assertIn("sim (2)", verdict.reason)
 
     def test_a_job_from_an_earlier_attempt_is_not_green(self):
         api = recorded(runs_answer(run(5, attempt=2)), jobs_answer(passing_jobs()))
@@ -617,6 +670,22 @@ class WorkflowRatchetTests(unittest.TestCase):
             condition = str(self.jobs[name]["if"])
             self.assertIn("needs.changes.outputs.%s == 'true'" % name, condition, name)
             self.assertIn("needs.changes.outputs.already-green-%s != 'true'" % name, condition, name)
+
+    def test_a_job_that_calls_a_workflow_is_listed_by_the_name_the_rule_reads(self):
+        import yaml  # PyYAML: installed by the `changes` job
+
+        callers = {name: j for name, j in self.jobs.items()
+                   if str(j.get("uses", "")).startswith("./.github/workflows/")}
+        self.assertIn("photosphere-sim", callers)
+        for caller_id, caller in callers.items():
+            path = REPO / str(caller["uses"]).removeprefix("./")
+            called = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+            names = ["%s / %s" % (caller.get("name", caller_id), j.get("name", called_id))
+                     for called_id, j in called.items()]
+            self.assertEqual(LISTED.get(caller_id), names, caller_id)
+            if caller_id in GATED:
+                refusal = already_green.job_refusal(caller_id, run(5), jobs_answer([job(n) for n in names]))
+                self.assertIsNone(refusal, caller_id)
 
     def test_the_main_only_jobs_are_never_skipped_by_it(self):
         for name in ("windows-com", "binary-smoke-windows"):
