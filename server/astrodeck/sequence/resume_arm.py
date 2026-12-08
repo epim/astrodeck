@@ -493,7 +493,8 @@ RECOVERY_AF_BINNING = 2
 
 #: The words ``recovery`` reports for the ladder's current step, in ladder
 #: order (#220). "starting" covers the moment between the tick raising
-#: ``recovering`` and the ladder's first step.
+#: ``recovering`` and the ladder's first step. "autofocus" is also reached
+#: after "recentre", when the sweep waited for the mount to track (#1361).
 #:
 #: WORDS, NEVER NUMBERS. ``GET /api/sequence/resume-arm`` is CAP_VIEW_STATUS,
 #: which a viewer holds, and a step that carried the target's altitude or the
@@ -2852,6 +2853,14 @@ class ResumeArm:
         It names each step in ``_ladder_step`` as it reaches it, for
         ``recovery``: words from ``LADDER_STEPS``, never a number.
 
+        A SWEEP FOR A MOUNT THAT IS NOT TRACKING WAITS FOR STEP 3 (#1361). The
+        sweep's probe refuses a stopped mount, and a mount at park is one, so
+        step 1 only notes that a sweep is owed (``sweep_owed``, a local: the
+        fingerprint that stays untrusted until a sweep vouches is the record,
+        and the next tick derives the debt from it again) and step 3 takes it
+        once the goto has set tracking on the first target. A ladder that
+        holds before then takes no sweep and vouches for nothing.
+
         COOLING IS NOT HERE, deliberately. ``SequenceEngine._run`` already awaits
         ``_cool_and_wait(plan.cool_to, plan.cool_timeout_s)`` under the
         ``require_cooling``/``cooling_action`` policy, sharing the
@@ -2954,6 +2963,7 @@ class ResumeArm:
         #    a measurement. Driving it back to the remembered value would be a
         #    guess about a device that just said it does not know where it is.
         pos = None
+        sweep_owed = False
         self._ladder_step = "focus"
         try:
             foc = self.hub.require("focuser")
@@ -2992,43 +3002,31 @@ class ResumeArm:
                         "current position, so check focus before trusting "
                         "tonight's frames", "sequence")
             else:
+                # ASKED FIRST (#1361): it awaits, and ``_must_stop`` must have
+                # no await between the question and the sweep.
+                tracking = await self._mount_tracking()
                 if self._must_stop():
                     return None
-                bus.log("info", "focuser lost its position across the restart — "
-                                "running autofocus before resuming", "sequence")
-                self._ladder_step = "autofocus"
-                try:
-                    result = await self._autofocus()
-                except Exception as e:  # noqa: BLE001
-                    self._recovery_sweep = None
-                    return f"autofocus after restart failed: {e}"
-                # THE RUN STANDS ON THIS SWEEP IF IT FOUND FOCUS (#402), so
-                # the run's first acquisition does not sweep the same focuser
-                # again two minutes later. Kept in memory for ``tick``.
-                await self._note_recovery_sweep(foc, result)
-                # An autofocus is the MEASUREMENT the fingerprint could not
-                # make, so record where it left the drawtube. Without this the
-                # next step's refusal (cloud, no solve) sends the whole ladder
-                # back through autofocus on every ten-minute retry, because
-                # nothing else can re-establish trust once a gap has opened.
-                #
-                # ONLY A SWEEP THAT FOUND FOCUS IS A MEASUREMENT (#457). A
-                # failed native sweep returns ``success`` False after putting
-                # the drawtube back where it started, which after a restart is
-                # the position the focuser forgot, and vouching for it
-                # recorded that position as measured: a refusal after it (a
-                # failed solve) then left the next tick trusting the focuser
-                # and not sweeping again, and a plan with no initial
-                # autofocus imaged the night on it. The same test
-                # `_note_recovery_sweep` applies, so a result that is not a
-                # result (a test's stub, which returns None) vouches for
-                # nothing either. The ladder still goes on after a failed
-                # sweep, with that function's warning, as it did.
-                if getattr(result, "success", None) is True:
-                    try:
-                        _fp.vouch(focuser_position=await foc.get_position())
-                    except Exception:  # noqa: BLE001 — bookkeeping, never a refusal
-                        pass
+                if tracking is False:
+                    # A MOUNT THAT IS NOT TRACKING CANNOT BE SWEPT (#1361): the
+                    # sweep's probe refuses it before the first frame. Step 3
+                    # sets tracking on the first target, so the sweep waits
+                    # for it there. Only a mount that said it is not tracking
+                    # defers: one that cannot say is swept now, as before.
+                    sweep_owed = True
+                    bus.log("info", "focuser lost its position across the "
+                                    "restart and the mount is not tracking, so "
+                                    "the autofocus waits until the mount has "
+                                    "been re-centred on its first target",
+                            "sequence")
+                else:
+                    bus.log("info", "focuser lost its position across the "
+                                    "restart — running autofocus before "
+                                    "resuming", "sequence")
+                    self._ladder_step = "autofocus"
+                    reason = await self._sweep_the_focuser(foc)
+                    if reason is not None:
+                        return reason
 
         # 2. POINTING — re-measure where the mount STANDS, unless it stands at
         #    park. Never gated on the fingerprint.
@@ -3606,9 +3604,31 @@ class ResumeArm:
             if isinstance(centring, dict) and centring.get("sync_unverified"):
                 return await self._recentre_hold(
                     REFUSED_SYNC_UNVERIFIED_RECENTRE_WORDS, repark)
+            # THE SWEEP THAT WAITED FOR THE MOUNT TO TRACK (#1361), taken
+            # here and not earlier: every step-3 hold has returned above, so
+            # a ladder that holds at the target never reaches it and never
+            # vouches for the focus. It moves no axis. It runs unguided at
+            # the target, and the run's own setup slews and re-centres the
+            # first target again when it starts, so nothing here re-aims.
+            if sweep_owed:
+                if isinstance(centring, dict) and centring.get("aborted"):
+                    bus.log("info", "auto-resume: the re-centre was abandoned, "
+                                    "so the autofocus that waited for the "
+                                    "mount to track is not taken", "sequence")
+                else:
+                    if self._must_stop():
+                        return None
+                    self._ladder_step = "autofocus"
+                    reason = await self._sweep_the_focuser(foc)
+                    if reason is not None:
+                        return await self._recentre_hold(reason, repark)
             # The mount is tracking this target now: ``tick`` hands it to the
             # engine's idle clock with the start (#202).
             self._recentred = tgt
+        elif sweep_owed:
+            bus.log("info", "auto-resume: there is no target to re-centre on, "
+                            "so the mount is not tracking and the autofocus "
+                            "that waited for it is not taken", "sequence")
         return None
 
     async def _mount_is_parked(self) -> bool:
@@ -3624,6 +3644,23 @@ class ResumeArm:
             raise
         except Exception:  # noqa: BLE001 - unreadable is not parked
             return False
+
+    async def _mount_tracking(self) -> bool | None:
+        """Does the mount report tracking right now? None when it cannot say
+        (an engine with no such read, a read that raised): an unreadable state
+        is not "not tracking", so the ladder sweeps at step 1 as it always did
+        (#1361). Read through the engine's ``_tracking_now``, the read the
+        sweep's own probe makes, so the ladder defers a sweep exactly when
+        that probe would have refused it."""
+        ask = getattr(self.engine, "_tracking_now", None)
+        if not callable(ask):
+            return None
+        try:
+            return await ask()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - unreadable is not "not tracking"
+            return None
 
     async def _park_for_resume(self) -> bool:
         """Park the mount through the engine's fenced park (the hub motion
@@ -3822,12 +3859,13 @@ class ResumeArm:
         end a ladder that must carry on after a sweep that found no focus.
 
         A MOUNT THAT IS NOT TRACKING IS A SWEEP THAT DID NOT FIND FOCUS, not a
-        refusal. The ladder focuses before it slews and sets tracking (step 2
-        and 3), so a mount standing at park is not tracking here, and a
-        refusal would hold the whole resume on a sweep it can never take. The
-        probe refuses the sweep before its first frame, nothing moves, and the
-        ladder goes on with the focus not vouched for, so the run's own
-        initial autofocus measures it once the mount is tracking."""
+        refusal: a refusal would hold the whole resume on a sweep it can never
+        take. The probe refuses the sweep before its first frame, nothing
+        moves, and the ladder goes on with the focus not vouched for. The
+        ladder no longer reaches this on the common parked path, because it
+        defers the sweep until step 3 has set tracking (#1361); it still
+        stands for a mount that stops tracking mid-sweep, and the run's own
+        initial autofocus measures the focus when the sweep found none."""
         from ..focus.autofocus import AutofocusResult, TrackingLost
         from ..focus.native import run_native_autofocus
         foc = self.hub.require("focuser")
@@ -3839,6 +3877,46 @@ class ResumeArm:
         except TrackingLost as e:
             return AutofocusResult(False, int(await foc.get_position()), None,
                                    [], str(e))
+
+    async def _sweep_the_focuser(self, foc) -> str | None:
+        """Sweep the focuser the restart left untrusted, keep the sweep for
+        the run and vouch for the position when it found focus. Returns the
+        hold's reason when the sweep raised, else None (#1361). Step 1 calls
+        it for a mount that is tracking, step 3 for one that waited."""
+        from ..devices import fingerprint as _fp
+        try:
+            result = await self._autofocus()
+        except Exception as e:  # noqa: BLE001
+            self._recovery_sweep = None
+            return f"autofocus after restart failed: {e}"
+        # THE RUN STANDS ON THIS SWEEP IF IT FOUND FOCUS (#402), so
+        # the run's first acquisition does not sweep the same focuser
+        # again two minutes later. Kept in memory for ``tick``.
+        await self._note_recovery_sweep(foc, result)
+        # An autofocus is the MEASUREMENT the fingerprint could not
+        # make, so record where it left the drawtube. Without this the
+        # next step's refusal (cloud, no solve) sends the whole ladder
+        # back through autofocus on every ten-minute retry, because
+        # nothing else can re-establish trust once a gap has opened.
+        #
+        # ONLY A SWEEP THAT FOUND FOCUS IS A MEASUREMENT (#457). A
+        # failed native sweep returns ``success`` False after putting
+        # the drawtube back where it started, which after a restart is
+        # the position the focuser forgot, and vouching for it
+        # recorded that position as measured: a refusal after it (a
+        # failed solve) then left the next tick trusting the focuser
+        # and not sweeping again, and a plan with no initial
+        # autofocus imaged the night on it. The same test
+        # `_note_recovery_sweep` applies, so a result that is not a
+        # result (a test's stub, which returns None) vouches for
+        # nothing either. The ladder still goes on after a failed
+        # sweep, with that function's warning, as it did.
+        if getattr(result, "success", None) is True:
+            try:
+                _fp.vouch(focuser_position=await foc.get_position())
+            except Exception:  # noqa: BLE001 — bookkeeping, never a refusal
+                pass
+        return None
 
     async def _note_recovery_sweep(self, foc, result) -> None:
         """Keep the sweep ``_autofocus`` just made as ``_recovery_sweep``
