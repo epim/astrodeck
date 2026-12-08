@@ -285,6 +285,16 @@ STATUS_DEVICE_READ_TIMEOUT_S = 2.0
 #: poll reads the role again, which is what shows a hung device.
 RECONNECT_STATUS_HOLD_S = 30.0
 
+#: The longest ONE ``reconnect_role`` may take (#1412): its disconnect and its
+#: connect together. A device open that never returns (an SDK open on a USB
+#: device that is re-enumerating, an Alpaca server that accepts and stalls)
+#: would otherwise hold the run at the reconnect gate with the mount tracking
+#: and no abort. A timeout is a failed attempt: the gate counts it like any
+#: other and ends the run through its own abort. The same 30 s as the status
+#: hold above and the engine's ``MOUNT_RECONNECT_TIMEOUT_S``: far past a
+#: healthy open, short against a night.
+RECONNECT_ATTEMPT_TIMEOUT_S = 30.0
+
 #: Bound on each filter-wheel command the plate solve's borrow and return send
 #: (#815): the move itself and the reads that follow a move that failed. Also
 #: the read that names the filter a solve frame goes through (#935). The
@@ -2522,9 +2532,22 @@ class Hub:
         guider holds the device object, so a replacement object would bypass
         the profile and strand the guider (#967; it used to raise ``KeyError:
         'host'`` here, caught below, and return False without trying).
+
+        One attempt is bounded by ``RECONNECT_ATTEMPT_TIMEOUT_S`` (#1412): a
+        device that does not answer its reopen in time is a failed attempt, so
+        the caller's own count of attempts ends the wait.
         """
         async with self._holding_status_reads_off(role):
-            return await self._replay_role_connection(role)
+            try:
+                return await asyncio.wait_for(
+                    self._replay_role_connection(role),
+                    RECONNECT_ATTEMPT_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                bus.log("warning",
+                        f"reconnect {role} timed out after "
+                        f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
+                        f"answer its reopen; counted as a failed attempt", "hub")
+                return False
 
     async def _replay_role_connection(self, role: str) -> bool:
         """The two replay shapes of ``reconnect_role``."""
