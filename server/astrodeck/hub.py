@@ -379,6 +379,14 @@ CENTERING_STUCK_MIN_ERR_FACTOR = 5.0
 #: slow approach is not mistaken for divergence.
 ROTATE_MIN_GAIN_DEG = 0.5
 
+#: The oldest calibration record `_rotation_already_set` will vouch for the
+#: camera's angle (#1389): the watch's own bound for "no solve has arrived"
+#: (`rotator_watch.STALE_OBSERVATION_S`, 15 minutes; the 2026-11-11 turn went
+#: from 5 to 80 degrees inside that). Older than this the rotator's own
+#: reading is a memory, and the rotate loop measures. A refusal hands the hop
+#: to the rotate branch, whose cost `_rotation_already_set` describes.
+ROTATE_SHORTCUT_MAX_AGE_S = _rotator_watch.STALE_OBSERVATION_S
+
 #: A rotate move whose solved sky change is under this fraction of the move
 #: commanded is logged as "the rotator moved but the camera did not" (#526,
 #: H4 orchestrator ruling 3). On 2026-09-28 a -5.7 degree correction after
@@ -9372,7 +9380,7 @@ class Hub:
         every hop calibrates the rotator (``sky_angle.note_solved_rotation``),
         and nothing turns it between panels.
 
-        ALL THREE MUST HOLD, and each is the reason the reading is evidence:
+        ALL FIVE MUST HOLD, and each is the reason the reading is evidence:
 
         * CALIBRATED: the newest sky-angle record says so, and it is THIS
           rotator's calibration. The record does not name the device, so the
@@ -9394,6 +9402,21 @@ class Hub:
           (calibrated on the other side) is exactly 180 off the camera's true
           PA, and mod 180 that is no difference at all. The same reason the
           calibration is never folded by pier side (``sky_angle``).
+        * FRESH (#1389): that calibration solve was exposed no more than
+          ``ROTATE_SHORTCUT_MAX_AGE_S`` ago, and the record says when. "Not
+          moved" compares the rotator's own reading with itself, which a camera
+          that slips in its holder does not change, so an old record vouches
+          for nothing the rotate loop has measured.
+        * NOT UNDER A WATCH WARNING OR STOP (#1389): the camera-turn watch
+          (``rotator_watch``) holds neither, because a camera it says has
+          turned is exactly the case this reading cannot see.
+
+        A refusal on either of the last two hands the hop to the rotate branch
+        of ``goto_and_center``. That branch measures the angle with a solve and
+        then does what it does for any hop without a remembered angle: the
+        rotator preflight (``ensure_rotator_ready``) when this connect has not
+        run it, and a rotator move when the measured angle is off. That is the
+        cost of not trusting an old angle; trusting it is the hazard of #1333.
 
         Reads only: nothing moves and nothing is exposed. Never raises
         (cancellation aside): a rotator that cannot be read here is left to the
@@ -9401,6 +9424,30 @@ class Hub:
         try:
             rec = self.last_sky_angle
             if not isinstance(rec, dict) or rec.get("calibrated") is not True:
+                return None
+            exposed = rec.get("exposed_at")
+            if (isinstance(exposed, bool)
+                    or not isinstance(exposed, (int, float))
+                    or not math.isfinite(exposed)):
+                bus.log("info", "rotator: the shortcut is not taken (the "
+                        "remembered angle has no usable time); the rotate "
+                        "loop measures the angle", "rotator")
+                return None
+            age = time.time() - exposed
+            if not 0.0 <= age <= ROTATE_SHORTCUT_MAX_AGE_S:      # NaN fails; a future record fails
+                why = (f"the last solve is {age:.0f} s old, limit "
+                       f"{ROTATE_SHORTCUT_MAX_AGE_S:.0f} s"
+                       if age > ROTATE_SHORTCUT_MAX_AGE_S
+                       else "the last solve is not dated before now")
+                bus.log("info", f"rotator: the shortcut is not taken ({why}); "
+                        "the rotate loop measures the angle", "rotator")
+                return None
+            verdict = self.rotator_watch.verdict(self._observing_night())
+            if verdict.kind in ("warn", "stop"):
+                held = "a stop" if verdict.kind == "stop" else "a warning"
+                bus.log("info", "rotator: the shortcut is not taken (the "
+                        f"camera-turn watch holds {held}); the rotate loop "
+                        "measures the angle", "rotator")
                 return None
             offset = float(rot.sync_offset_deg)
             rec_offset = float(rec.get("offset_deg"))
