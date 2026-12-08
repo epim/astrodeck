@@ -518,7 +518,12 @@ def _stars_above(img: np.ndarray, k_sigma: float, max_stars: int, bg: float,
     ys, xs = _peaks(img, k_sigma, bg, noise, obstruction)
     if len(ys) == 0:
         return []
-    order = np.argsort(img[ys, xs])[::-1]
+    # BRIGHTEST FIRST, TIES BY POSITION (#1359). `np.argsort` is not stable and
+    # numpy picks its sort kernel by CPU, so equal pixel values (every integer
+    # frame has thousands) came out in an order that depended on the machine,
+    # and the order decides which pixel centres a star and how a blended blob
+    # splits. `np.lexsort` is a stable multi-key sort: last key first.
+    order = np.lexsort((xs, ys, -img[ys, xs]))
     ys, xs = ys[order], xs[order]
 
     stars: list[Star] = []

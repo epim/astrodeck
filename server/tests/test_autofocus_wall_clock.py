@@ -12,7 +12,7 @@ accounting is tested by moving one constant and checking the bill moves with
 it.
 
 The second half runs the four scenarios and asserts STRUCTURAL facts: not "the
-sweep takes 153 s" -- which is a number in a cost model and would have to be
+sweep takes 146 s" -- which is a number in a cost model and would have to be
 edited every time the model improves -- but "one Rust pass per run", "nothing
 is wasted at the turn-round", "the tube ends where the run says it does".
 
@@ -189,6 +189,43 @@ def test_a_smaller_frame_costs_less_to_measure():
     assert measured == {0}
 
 
+def test_a_strongly_defocused_point_is_not_billed_past_the_size_it_was_fitted_at():
+    """The size term was fitted at 4.0 and 4.6 px and checked against one logged
+    point of about 24 px (the 2026-10-19 outer points, 10 to 11 s). Uncapped it
+    billed that point 28 s (#1372). Above the fitted size it is a cap: the pass
+    is billed as if the star were `size_px_cap` px, while the size it returns is
+    the model's own, because the sweep needs the true V."""
+
+    def bill_one_pass(sc, offset_px):
+        """``(billed seconds, size returned, size the model says)`` for one
+        whole-frame pass, ``offset_px`` of defocus from focus."""
+        bill = clock.Bill()
+        _detect, size_fn, _r, _s, _m = clock.measurement_stubs(sc, bill)
+        arr = clock.PositionedArray(sc.cost.sensor_shape, dtype="uint16")
+        arr.physical_pos = float(sc.focus + offset_px * sc.k)
+        arr.exposure_index = 0
+        size_px, _n = size_fn(arr)
+        return bill.take(), size_px, sc.hfr(arr.physical_pos)
+
+    sc = clock.sparse_83()
+    billed, size_px, true_size = bill_one_pass(sc, 24)
+    assert true_size > 20.0
+    assert billed == pytest.approx(0.5 + 6.0 + 0.9 * 4.6)
+    assert 10.0 <= billed <= 11.0
+    assert size_px == pytest.approx(true_size)
+
+    # Below the fitted size nothing changed: the cap bites only above it.
+    billed, _size_px, true_size = bill_one_pass(sc, 0)
+    assert true_size == pytest.approx(3.5)
+    assert billed == pytest.approx(0.5 + 6.0 + 0.9 * 3.5)
+
+    # The cap is a field of the scenario's cost, not a constant of the stub.
+    wider = dataclasses.replace(
+        sc, cost=dataclasses.replace(sc.cost, size_px_cap=10.0))
+    billed, _size_px, _true = bill_one_pass(wider, 24)
+    assert billed == pytest.approx(0.5 + 6.0 + 0.9 * 10.0)
+
+
 def test_a_crop_of_a_sparse_field_falls_below_the_per_point_minimum():
     """The fallback case the plan has to handle: `focus_size` caps its voters
     near 25, so a quarter-frame window of a 34-star field yields one or two --
@@ -363,15 +400,16 @@ def test_the_camera_now_does_most_of_the_work(reports):
     s point and the camera idle for four fifths of the run; the rest was 26
     million pixels being measured twice.
 
-    Measured now: on the three rich scenarios the camera is busy for 57 to 61
-    percent of the wall clock (88 s of shutter and download in a 144-153 s run),
+    Measured now: on the three rich scenarios the camera is busy for 60 to 63
+    percent of the wall clock (88 s of shutter and download in a 139-146 s run),
     and total measurement is about the same as total camera time rather than
     five times it.
 
-    `sparse_83` is the honest exception at 35 percent busy (88 s of 251 s): its
-    field is too thin to crop, so ten whole-frame `focus_size` passes still
-    dominate it. That is the remaining cost, and it is named here rather than
-    averaged away.
+    `sparse_83` is the honest exception at 56 percent busy (88 s of 157 s):
+    its field is too thin to crop, so ten whole-frame `focus_size` passes
+    still dominate it. That is the remaining cost, and it is named here rather
+    than averaged away. (It was 35 percent, 88 s of 251 s, before the size term
+    was capped at the size it was fitted at, #1372.)
     """
     for name, r in reports.items():
         busy = r.exposures * (6.0 + 2.0)
@@ -386,8 +424,8 @@ def test_the_camera_now_does_most_of_the_work(reports):
         assert r.cpu_s < 1.2 * busy, name
     sparse = reports["sparse_83"]
     fraction = sparse.exposures * 8.0 / sparse.wall_s
-    assert 0.30 <= fraction <= 0.45, (
-        f"the whole-frame field is {fraction:.0%} busy, not the ~35 percent "
+    assert 0.50 <= fraction <= 0.62, (
+        f"the whole-frame field is {fraction:.0%} busy, not the ~56 percent "
         f"this test recorded")
 
 
@@ -431,13 +469,15 @@ def test_the_cost_constants_are_the_ones_measured_on_the_rig():
     assert (cost.rust_base_s, cost.rust_per_star_s) == (25.0, 0.021)
     assert (cost.size_fixed_s, cost.size_base_s, cost.size_per_px_s) == (
         0.5, 6.0, 0.9)
+    assert cost.size_px_cap == 4.6
 
     def rust(stars, frac=1.0):
         return cost.rust_base_s * frac + cost.rust_per_star_s * stars
 
     def size(hfr, frac=1.0):
-        return cost.size_fixed_s + (cost.size_base_s
-                                    + cost.size_per_px_s * hfr) * frac
+        return cost.size_fixed_s + (
+            cost.size_base_s
+            + cost.size_per_px_s * min(hfr, cost.size_px_cap)) * frac
 
     # Whole-frame detector: 67.1 s at 1999 stars and 59.9 s at 1462 on the rig.
     assert rust(1999) == pytest.approx(67.1, abs=1.0)
@@ -457,8 +497,8 @@ def test_the_cost_constants_are_the_ones_measured_on_the_rig():
 
 def test_the_sparse_field_is_now_the_expensive_one(reports):
     """THE INVERSION, and the surprising half of the result. Same nine points,
-    same geometry, same exposures -- and the RICH field is now 100 s FASTER than
-    the sparse one (148 s against 251), where before lane 1 it was 175 s slower.
+    same geometry, same exposures -- and the RICH field is now 15 s FASTER than
+    the sparse one (142 s against 157), where before lane 1 it was 175 s slower.
 
     Why: the measurement window is sized from the probe's star count, and 34
     stars has nothing to give away, so `sparse_83` measures every point over the
@@ -467,24 +507,26 @@ def test_the_sparse_field_is_now_the_expensive_one(reports):
     paid once, at the probe.
     """
     rich, sparse = reports["rich_83"], reports["sparse_83"]
-    assert rich.wall_s < sparse.wall_s - 80
+    assert rich.wall_s < sparse.wall_s - 10
     assert rich.exposures == sparse.exposures
     assert rich.moves == sparse.moves
     assert rich.size_mean_frac < sparse.size_mean_frac
 
 
-#: What each scenario cost on the tree that landed all three lanes, from
-#: `python tests/_focus_clock.py` on 2026-09-08. A MEASUREMENT, not a target:
+#: What each scenario cost with the size term capped at the size it was fitted
+#: at (#1372), from `python tests/_focus_clock.py` on 2026-12-07. Before the
+#: cap these read 153.4, 144.5, 251.1 and 148.4 (2026-09-08). A MEASUREMENT,
+#: not a target:
 #: when a change moves one of these legitimately, re-run the harness, update
 #: this dict AND the table in `_focus_clock.py`'s docstring, and say in the
 #: commit which way it moved. The margin below is what stops a silent
 #: regression -- a re-added full-frame pass or a lost overlap costs tens of
 #: seconds, which is many times the tolerance.
 _WALL_S = {
-    "rich_at_focus": 153.4,
-    "rich_turnround": 144.5,
-    "sparse_83": 251.1,
-    "rich_83": 148.4,
+    "rich_at_focus": 146.1,
+    "rich_turnround": 139.4,
+    "sparse_83": 156.5,
+    "rich_83": 141.7,
 }
 
 
@@ -497,7 +539,7 @@ def test_each_scenario_still_costs_what_it_did_when_it_was_measured(reports):
         wall = reports[name].wall_s
         assert abs(wall - expected) <= 0.10 * expected, (
             f"{name}: {wall:.1f} s against the {expected:.1f} s measured on "
-            f"2026-09-08 -- re-run tests/_focus_clock.py and update the table")
+            f"2026-12-07 -- re-run tests/_focus_clock.py and update the table")
 
 
 def test_the_report_table_renders(reports):
