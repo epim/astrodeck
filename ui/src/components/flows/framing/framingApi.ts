@@ -103,6 +103,7 @@ export const READOUT_KINDS = {
   // RunReadouts, #409); the rig block's flag below is always a boolean.
   hop_s: "number|null", hop_measured: "boolean|null", efficiency: "number?",
   preflip_idle_s: "number|null", angle_tolerance_deg: "number|null",
+  max_turn_deg: "number|null",
   focus: "focus", autofocus_every: "number", refocus_delta_c: "number",
 } as const satisfies { readonly [K in keyof Required<RunReadouts>]: Kind };
 
