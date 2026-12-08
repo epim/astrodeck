@@ -389,6 +389,7 @@ class TestTheOptionFollowsTheSolverConfiguredNow:
         config_mod.stamping_enabled(store.cfg())
         assert _read(path) == before
 
+    @pytest.mark.real_solver_probe
     def test_the_machine_is_looked_at_once_in_a_while_not_once_a_frame(
             self, monkeypatch):
         """Cost: the probe is a few ``Path.exists`` calls, cached for a few

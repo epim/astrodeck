@@ -123,6 +123,42 @@ def _fresh_solver_probe(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _a_machine_with_no_plate_solver():
+    """The machine the suite runs on has no plate solver, whatever it has.
+    ``config._solver_configured`` looks at the real machine (an installed
+    ASTAP), and the option that follows it (``solve_saved_lights``, #826)
+    is read by every config load, so a test that asserts that option's
+    default failed on any PC with ASTAP and passed on CI (#1346). Every
+    test starts from CI's answer; a test that wants a solver pins its own
+    (``monkeypatch.setattr(config_mod, "_solver_configured", ...)``), which
+    runs after this and wins. Yields the real probe for
+    ``_the_real_solver_probe_for_a_test_that_asks``.
+
+    Session scope, so the pin stands before and after the config guard
+    (``_a_test_leaves_the_config_as_it_found_it``) reads the config a cold
+    store would load: pinned on one side only, a test that loads the shared
+    store cold would be blamed for moving ``solve_saved_lights`` on a machine
+    with ASTAP."""
+    import astrodeck.config as config_mod
+    real = config_mod._solver_configured
+    with pytest.MonkeyPatch.context() as pin:
+        pin.setattr(config_mod, "_solver_configured", lambda: False)
+        yield real
+
+
+@pytest.fixture(autouse=True)
+def _the_real_solver_probe_for_a_test_that_asks(
+        request, monkeypatch, _a_machine_with_no_plate_solver):
+    """A test of the probe itself says so with
+    ``@pytest.mark.real_solver_probe`` and gets the real function back."""
+    if request.node.get_closest_marker("real_solver_probe"):
+        import astrodeck.config as config_mod
+        monkeypatch.setattr(config_mod, "_solver_configured",
+                            _a_machine_with_no_plate_solver)
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _no_calibration_settle(monkeypatch):
     """Runtime seam (test-suite fast-path), the native guider's half of
@@ -2719,6 +2755,10 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "native: needs the astrodeck_native wheel; skipped without "
         "it, an ERROR under ASTRODECK_REQUIRE_NATIVE=1 (_native_gate.py)")
+    config.addinivalue_line(
+        "markers", "real_solver_probe: calls config._solver_configured itself, so the "
+        "suite's pin of it to False is not applied (test_w3_9_solve_saved_lights.py, "
+        "test_1346_suite_ignores_installed_solver.py)")
     # Before pytest's own tmpdir plugin reads ``--basetemp`` (#909, #916).
     basetemp = _own_basetemp(config)
     if basetemp is not None:
