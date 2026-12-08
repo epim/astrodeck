@@ -42,7 +42,7 @@ messages carry no altitude, azimuth or hour angle.
 MUTANTS (each applied to a byte backup of ``resume_arm.py``, restored and
 sha256-checked):
 
-* "rising and setting treated alike": ``_has_set_for_tonight`` always
+* "rising and setting treated alike": ``has_set_for_tonight`` always
   False. The setting case retries every ten minutes.
 * "no cloud-limit delay": the first attempt after an ``unsafe`` stop is made
   at once.
@@ -323,7 +323,7 @@ async def test_a_setting_target_below_its_floor_ends_the_attempts(rig):
     no slew, no start, and no "retrying in 10 min" line. The hold carries the
     same words and promises no retry.
 
-    RED under mutant "rising and setting treated alike" (``_has_set_for_tonight``
+    RED under mutant "rising and setting treated alike" (``has_set_for_tonight``
     always False), which retries every ten minutes (observed verbatim):
 
             assert len(said) == 1, said
@@ -383,7 +383,7 @@ async def test_a_rising_target_below_its_floor_keeps_the_ten_minute_retry(rig):
     every ten minutes, and nothing about having set.
 
     RED under a mutant that reads every target below its floor as set (the
-    ``_has_set_for_tonight`` test constant True): the first tick ends the
+    ``has_set_for_tonight`` test constant True): the first tick ends the
     night and the retries never come (observed verbatim):
 
             assert len(held) == 4, held

@@ -180,22 +180,16 @@ UNGUARDED: dict[str, str] = {
     # `gating_status` and `constraint_gate` were here; all three are guarded
     # now and in GUARDED below (backlog WP-09, #191 collateral, 2026-09-30:
     # #540's altitude/hour-angle/Moon half closed alongside the DUSK window
-    # fix). The remaining one is not reached at the placeholder.
-    "sequence/resume_arm.py:_floor_eta_note":
-        "reads `schedule._lat_lon(self.hub.site)` for the start-floor hold's "
-        "ETA, but is called only after `engine._frame_altitude` read an "
-        "altitude below the floor, and that answers None at a default site "
-        "(#121), so the note is never computed at the placeholder. The claim "
-        "rests on its one caller, in `ResumeArm`'s re-centre floor check; a "
-        "second caller would need its own guard.",
+    # fix). `ResumeArm._floor_eta_note` was the last one: it reads through
+    # `site_gate.site_lat_lon` now (#1353) and is guarded.
 
     # --- NOT A REAL SITE BY CONSTRUCTION.
     "devices/sim.py:_side_for_ra":
         "the simulator's own pier-side model. There is no operator and no "
         "mount; 0,0 is as good a fiction as any.",
     "sequence/schedule.py:_lat_lon":
-        "the shared extractor `gating_status`, `constraint_gate` and "
-        "`ResumeArm._floor_eta_note` read through. It returns floats, never "
+        "the shared extractor `gating_status` and `constraint_gate` read "
+        "through. It returns floats, never "
         "None, because `gating_status` and `constraint_gate` unpack it and "
         "compute at once, so a None would raise in the scheduler's tick "
         "rather than refuse. The guard "

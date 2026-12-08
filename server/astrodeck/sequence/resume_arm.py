@@ -109,7 +109,7 @@ A TARGET THAT HAS SET IS NOT WAITED FOR (#1308). On 2026-11-10 the start-floor
 refusal said "retrying in 10 min" fourteen times over 2 h 14 min for a mosaic
 whose panels had set below their floors and could not rise again that night.
 When every target the resume could still run is below its floor, falling, and
-not back at it before tonight ends (``_has_set_for_tonight``), ``_recover``
+not back at it before tonight ends (``has_set_for_tonight``), ``_recover``
 refuses before it touches a device, ``tick`` says so once and makes no further
 attempt for that session that night (``_ended_tonight``), and the window's
 close is the info line above. One target that can still run, a panel above its
@@ -637,7 +637,7 @@ NOTHING_TONIGHT_UNMETERED = (
 #: (``_run_scheduled``), and so the re-centre leaves out (#283).
 _DROPPED_STATES = ("window_closed", "never_rises")
 
-#: How far ahead ``ResumeArm._has_set_for_tonight`` looks to tell a target
+#: How far ahead ``has_set_for_tonight`` looks to tell a target
 #: that is setting from one that is rising (#1308): ten minutes, the step the
 #: scheduler's own gate-crossing search takes.
 _SET_LOOKAHEAD_S = 600.0
@@ -1133,6 +1133,93 @@ def flats_would_not_meter(session: Session, night: str) -> bool:
                for r in session.set_aside_on(night))
 
 
+def end_of_tonight(target: Target, site, twilight_deg: float,
+                   now: float) -> float | None:
+    """The instant tonight ends for ``target``: the dawn that closes the dark
+    window or the target's own stop, whichever is first; None when the night
+    cannot be placed (an unset site, a polar day)."""
+    night = schedule.observing_night(site, twilight_deg, now)
+    if night is None:
+        return None
+    end = night[1]
+    own_stop = schedule.resolve_window(target.schedule, site, twilight_deg,
+                                       now)[1]
+    return end if own_stop is None else min(end, own_stop)
+
+
+def has_set_for_tonight(target: Target, site, twilight_deg: float,
+                        now: float) -> bool:
+    """Has ``target`` set below its start floor for tonight (#1308)?
+
+    All three: it is below the floor its plan asks for, it is falling, and it
+    does not climb back to that floor before tonight ends. Rising and setting
+    are told apart by the altitude ten minutes on, and "cannot come back" by
+    the scheduler's own gate-crossing search (``_time_to_gate``) over the rest
+    of the night (``end_of_tonight``). A target that is rising keeps today's
+    ten minute retry even if the floor is not reached before dawn: it has not
+    set, and the words would be wrong.
+
+    NOBODY CAN SAY IS NOT SET, as in the floor check of ``_recover`` (#121): no
+    floor, an unset site, an altitude that cannot be computed or a night that
+    cannot be placed all answer False, so the refusal that follows is today's.
+    """
+    floor = float(getattr(getattr(target, "schedule", None),
+                          "min_altitude_deg", 0.0) or 0.0)
+    if floor <= 0:
+        return False
+    from ..site_gate import site_lat_lon
+    from .engine import _frame_altitude
+    latlon = site_lat_lon(site)
+    if latlon is None:
+        return False
+    alt = _frame_altitude(target, site, now)
+    if alt is None or alt >= floor:
+        return False
+    ahead = _frame_altitude(target, site, now + _SET_LOOKAHEAD_S)
+    if ahead is None or ahead >= alt:
+        return False
+    end = end_of_tonight(target, site, twilight_deg, now)
+    if end is None:
+        return False
+    return schedule._time_to_gate(target, *latlon, floor, now, end) is None
+
+
+def every_candidate_has_set(candidates: list[Target], site,
+                            twilight_deg: float, now: float) -> bool:
+    """True when there is a candidate and every one has set for tonight
+    (``has_set_for_tonight``): the question ``ResumeArm._recover`` ends the
+    night on, asked here by ``spent_tonight`` as well so the two cannot
+    drift (#1352)."""
+    return bool(candidates) and all(
+        has_set_for_tonight(c, site, twilight_deg, now) for c in candidates)
+
+
+def _a_centring_set_aside_holds_a_panel(session: Session, site,
+                                        twilight_deg: float, night: str,
+                                        now: float) -> bool:
+    """Is a light target that still owes frames left out of the candidates
+    only because its centring set-aside has not yet expired, and would it be
+    a candidate again, in an open dark window, when it does (#534)?"""
+    remaining = session.remaining()
+    kept = {id(r) for r in standing_set_asides(
+        session, night, now + SET_ASIDE_EXPIRY_S)}
+    for rec in standing_set_asides(session, night, now):
+        if id(rec) in kept or rec.get("step_id") is not None:
+            continue
+        panel = next((t for t in session.plan.targets
+                      if t.id == rec.get("target_id")
+                      and not t.calibration and _owes(t, remaining)), None)
+        if panel is None:
+            continue
+        freed = float(rec["ts"]) + SET_ASIDE_EXPIRY_S
+        if window_open(session, site, twilight_deg, freed) and any(
+                c.id == panel.id for c in recentre_candidates(
+                    session, night, site=site, twilight_deg=twilight_deg,
+                    now=freed)):
+            return True
+    return False
+
+
 def spent_tonight(session: Session, site, twilight_deg: float,
                   now: float) -> bool:
     """True when the ladder would refuse ``session`` as ``NOTHING_TONIGHT`` at
@@ -1151,7 +1238,17 @@ def spent_tonight(session: Session, site, twilight_deg: float,
     its cooler stays where it is. The records that would expire are read from
     ``standing_set_asides`` itself, asked at a clock past every expiry; the
     session is spent only if, at the first of them, it would still be refused
-    or the sky would be closed."""
+    or the sky would be closed.
+
+    THE THIRD WAY A SESSION IS SPENT IS THE ARM'S OWN REFUSAL (#1352, #1308):
+    every candidate has set below its floor and cannot come back before
+    tonight ends. It is asked through the same ``every_candidate_has_set``
+    ``ResumeArm._recover`` ends the night on, so the two cannot drift, EXCEPT
+    in one shape: a light target that still owes frames and is left out only
+    by a centring set-aside that has not expired
+    (``_a_centring_set_aside_holds_a_panel``). The arm ends the night there
+    (#1434); ``spent_tonight`` keeps the answer it always gave, False, so the
+    cooler is held for a panel that is due back."""
     night = night_key(now)
 
     def nothing_at(at: float) -> bool:
@@ -1160,7 +1257,12 @@ def spent_tonight(session: Session, site, twilight_deg: float,
             night)
 
     if not nothing_at(now):
-        return False
+        if _a_centring_set_aside_holds_a_panel(session, site, twilight_deg, night, now):
+            return False
+        return every_candidate_has_set(
+            recentre_candidates(session, night, site=site,
+                                twilight_deg=twilight_deg, now=now),
+            site, twilight_deg, now)
     kept = {id(r) for r in standing_set_asides(
         session, night, now + SET_ASIDE_EXPIRY_S)}
     expiring = [float(r["ts"]) for r in standing_set_asides(session, night, now)
@@ -2603,51 +2705,6 @@ class ResumeArm:
         clock is in, and the session's revision."""
         return (armed.id, night_key(now), armed.updated_ts)
 
-    def _has_set_for_tonight(self, target: Target, now: float,
-                             twilight_deg: float) -> bool:
-        """Has ``target`` set below its start floor for tonight (#1308)?
-
-        All three: it is below the floor its plan asks for, it is falling,
-        and it does not climb back to that floor before tonight ends. Rising
-        and setting are told apart by the altitude ten minutes on, and
-        "cannot come back" by the scheduler's own gate-crossing search
-        (``_time_to_gate``) over the rest of the night, the dawn that closes
-        the dark window or the target's own stop, whichever is first. A target
-        that is rising keeps today's ten minute retry even if the floor is
-        not reached before dawn: it has not set, and the words would be
-        wrong.
-
-        NOBODY CAN SAY IS NOT SET, as in the floor check below (#121): no
-        floor, an unset site, an altitude that cannot be computed or a night
-        that cannot be placed all answer False, so the refusal that follows is
-        today's."""
-        floor = float(getattr(getattr(target, "schedule", None),
-                              "min_altitude_deg", 0.0) or 0.0)
-        if floor <= 0:
-            return False
-        from ..site_gate import site_lat_lon
-        from .engine import _frame_altitude
-        site = self.hub.site
-        latlon = site_lat_lon(site)
-        if latlon is None:
-            return False
-        alt = _frame_altitude(target, site, now)
-        if alt is None or alt >= floor:
-            return False
-        ahead = _frame_altitude(target, site, now + _SET_LOOKAHEAD_S)
-        if ahead is None or ahead >= alt:
-            return False
-        night = schedule.observing_night(site, twilight_deg, now)
-        if night is None:
-            return False
-        end = night[1]
-        own_stop = schedule.resolve_window(target.schedule, site,
-                                           twilight_deg, now)[1]
-        if own_stop is not None:
-            end = min(end, own_stop)
-        return schedule._time_to_gate(target, *latlon, floor, now,
-                                      end) is None
-
     def _still_startable(self, armed: Session) -> tuple[Session | None, str]:
         """The armed session as it is NOW, if this tick may still start it,
         or None and the reason it may not.
@@ -2838,8 +2895,8 @@ class ResumeArm:
         # attempts. One that can still run, a panel above its floor or a
         # target rising towards it, keeps the ladder going as before.
         twilight = cfg.safety.twilight_deg if cfg else -12.0
-        if candidates and all(self._has_set_for_tonight(c, now, twilight)
-                              for c in candidates):
+        if every_candidate_has_set(candidates, getattr(self.hub, "site", None),
+                                   twilight, now):
             self._ladder_set_tonight = True
             return set_for_tonight_words(candidates)
 
@@ -3650,17 +3707,37 @@ class ResumeArm:
         ``gating_status``'s ``eta_s`` for a target waiting on altitude - so the
         hold and the Tonight page cannot quote different numbers for the same
         wait. Best-effort throughout: no site, no crossing inside a sidereal
-        day, or any arithmetic failure simply means no note.
+        day or before tonight ends, or any arithmetic failure simply means no
+        note, except that a night that can be placed and has no crossing says
+        so.
+
+        THE SEARCH ENDS WHERE TONIGHT ENDS (#1353), the dawn or the target's
+        own stop (``end_of_tonight``): for a target that is setting the first
+        crossing in a whole day is the next evening's rise, which is not a
+        wait this night allows. Nothing found by then reads "does not reach
+        its floor again tonight".
 
         Site-derived, so it goes only into the hold's ``site_detail``, never
         into its words (#233)."""
         try:
-            lat, lon = schedule._lat_lon(self.hub.site)
-            eta = schedule._time_to_gate(target, lat, lon, floor,
-                                         self._clock(), None)
+            from ..site_gate import site_lat_lon
+            site = self.hub.site
+            latlon = site_lat_lon(site)
+            if latlon is None:
+                return ""
+            now = self._clock()
+            cfg = config_store.cfg()
+            twilight = cfg.safety.twilight_deg if cfg else -12.0
+            end = end_of_tonight(target, site, twilight, now)
+            eta = schedule._time_to_gate(target, *latlon, floor, now, end)
         except Exception:  # noqa: BLE001 - a missing ETA is not a failure
             return ""
-        if eta is None or eta <= 0:
+        if eta is None:
+            # With no placeable night (end None) the search ran a sidereal
+            # day and found nothing: no note, as before.
+            return (f" (it does not reach {floor:.0f} deg again tonight)"
+                    if end is not None else "")
+        if eta <= 0:
             return ""
         mins = eta / 60.0
         return (f" (it reaches {floor:.0f} deg in about "
