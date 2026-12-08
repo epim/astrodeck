@@ -20,6 +20,7 @@
       "hop_measured": null,
       "preflip_idle_s": null,
       "angle_tolerance_deg": null,
+      "max_turn_deg": null,
       "focus": "once",
       "autofocus_every": 0,
       "refocus_delta_c": 0.0

@@ -731,18 +731,17 @@ async def test_pixels_from_phd2_with_a_profile_pair_are_judged_in_arcsec_by_the_
 async def test_the_same_night_with_an_old_profile_is_not_judged_in_arcsec(
         group_hub, grouped, monkeypatch):
     """No pair: the frame passes the 0.1 arcsec/px floor, has no figure, and
-    the once-per-run line names PHD2's two ways out. Pins today's behaviour
-    (the ledger word is #1373's)."""
+    the once-per-run line names PHD2's two ways out, and the ledger says the
+    frame was not judged in arcsec."""
     _profile("old", guide_focal_length_mm=240.0)
     grouped.set_active_profile("old")
     night, frames = await _night(group_hub, monkeypatch)
     assert frames[0].auto_accepted is True
     assert not frames[0].metrics.get("guide_rms")
     # The UI's "Reject above" notice (ui/src/lib/guideScaleNotice.ts) says such
-    # a frame is kept and recorded as within the ceiling. That is #1373's word,
-    # and it is pinned here so the day #1373 is fixed this fails and the notice
-    # is reworded with it.
-    assert frames[0].guide_verdict == "within_ceiling"
+    # a frame is kept and recorded as not judged in arcsec: the same word the
+    # engine writes here.
+    assert frames[0].guide_verdict == "not_judged_in_arcsec"
     said = night.said("reports pixels")
     assert len(said) == 1
     assert said[0].startswith(PHD2Guider.scale_hint + ": the guider reports "

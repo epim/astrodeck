@@ -5,7 +5,7 @@
 //
 // THE CONTROL MAP (wave R7's brief for this task):
 //   select, <= 4 options  -> `Segmented`   (a real radiogroup: one tab stop)
-//   select, > 4 options   -> `Dial`        (ordered stops, 64 px, drag or tap)
+//   select, > 4 options   -> `Dial`        (ordered stops, 64 px or more by `dialStopPx`, drag or tap)
 //   text with a NUMERIC default -> `NumberField`
 //   text with a string default  -> `TextInput`
 //   cycleplan             -> `FlowCyclePlanRows`
@@ -58,7 +58,7 @@ import { NxIcon } from "../../../../icons";
 import { Dial, Field, Label, NumberField, Popover, Segmented, TextInput } from "../../../../ui";
 import { FlowCyclePlanRows } from "./FlowCyclePlanRows";
 import {
-  SEGMENTED_MAX, fieldAriaLabel, fieldIsNumeric, numericValue, selectOptions, splitUnit,
+  SEGMENTED_MAX, dialStopPx, fieldAriaLabel, fieldIsNumeric, numericValue, selectOptions, splitUnit,
 } from "./fieldModel";
 
 /** The 284 px desktop column vs the sheet body. The sheet is the surface driven
@@ -213,6 +213,7 @@ export function FlowFieldRow({
             label={field.label}
             hint={field.unit ?? "drag or tap"}
             options={opts.map((o) => ({ value: o, label: o }))}
+            stopPx={dialStopPx(opts)}
             value={stored}
             onChange={write}
             lockedReason={lockedReason}

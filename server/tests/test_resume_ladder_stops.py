@@ -428,11 +428,11 @@ async def test_a_step_that_finishes_during_the_abort_s_await_is_not_followed_by_
     tick = await _park(lad, "limits")
     real_abort = lad.rig.engine.abort
 
-    async def abort_that_lets_the_step_finish() -> None:
+    async def abort_that_lets_the_step_finish(**kw) -> None:
         limits.release.set()
         for _ in range(TURN_CAP // 10):
             await asyncio.sleep(0)
-        await real_abort()
+        await real_abort(**kw)
 
     monkeypatch.setattr(lad.rig.engine, "abort",
                         abort_that_lets_the_step_finish)

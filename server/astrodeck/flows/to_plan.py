@@ -93,7 +93,8 @@ COMPILED_NODE_TYPES: frozenset[str] = frozenset(
 #: blocks the frame loop above the dawn boundary, the safety gate and the
 #: dead-man ping, and a paused loop has no frame boundaries for a resume rule to
 #: be evaluated at - so a hold built from pause/resume would sit through sunrise
-#: with the watchdog silent, waiting for a rule that can never fire.
+#: with the frame loop's own dead-man ping off, waiting for a rule that can
+#: never fire.
 #: `hold_for_clear` is the self-releasing hold that keeps all three armed.
 PORTED_ACTIONS: dict[tuple[str, str], str] = {
     ("holdresume", "pause"): "hold_for_clear",

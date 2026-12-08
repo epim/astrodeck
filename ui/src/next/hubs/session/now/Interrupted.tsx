@@ -8,13 +8,17 @@
 // ending, and an operator who had pressed STOP was told the rig had restarted,
 // which reads as a crash they never saw. The recoverable route now says why the
 // session went dormant (`end_reason`, from its last report, server
-// `_why_dormant`), and the card words a cause from that alone: "aborted" is
-// the operator's STOP; `END_REASON_RESTART` is the server's word for the traces
-// only a process that stopped under the run leaves (a last report that never
-// recorded an ending, on a session the boot sweep turned dormant); any other
-// ending, and an answer with no `end_reason` at all (an older server), gets no
-// cause sentence. A sentence about a cause the answer did not carry is the
-// defect, not a fallback. One gap stays, the server's: a polite stop of the
+// `_why_dormant`), and the card words a cause from that and `end_cause` alone:
+// "aborted" is the operator's STOP; `END_REASON_RESTART` is the server's word
+// for the traces only a process that stopped under the run leaves (a last
+// report that never recorded an ending, on a session the boot sweep turned
+// dormant); any other ending is worded from the answer's `end_cause` (the same
+// report's stored words, #1357) when it holds one, and gets no cause sentence
+// when it holds none, as does an answer with no `end_reason` at all (an older
+// server); an abort that names its own cause (a disconnect, a forced connect, a
+// forced profile apply or activate) is worded from it, not as a STOP. A
+// sentence about a cause the answer did not carry is the defect, not a
+// fallback. One gap stays, the server's: a polite stop of the
 // server under a run finalizes "aborted" too, so it reads as a STOP (#565).
 //
 // THE DISTINCTION THIS CARD EXISTS FOR is worth 75 minutes of clear sky on
@@ -49,6 +53,7 @@ import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { api } from "../../../../api";
 import { accessPhrase, useCanControlMount } from "../../../../lib/caps";
 import { fmtClock } from "../../../../lib/eta";
+import { OPERATOR_STOP_CAUSE } from "../../../../lib/troubleshoot";
 import { useSeq, useStore } from "../../../../store";
 import { useBreakpoint } from "../../../breakpoint";
 import { ActionButton, Label, Mono } from "../../../ui";
@@ -75,15 +80,28 @@ export const STOPPED_BY_HAND = "You stopped it";
 /** The cause sentence for a restart, said only on `END_REASON_RESTART`. */
 export const SERVER_RESTARTED = "The server restarted";
 
-/** The card's cause sentence for the route's `end_reason`, or null when the
- *  answer carries no cause the card can word: every other ending (the sky, the
- *  window, an error, an unsafe stop each end a run for their own reasons, and
- *  a guess among them would be the #487 defect again), null, and a server
- *  older than #487 that sends no `end_reason`. */
-export function causeSentence(endReason: unknown): string | null {
-  if (endReason === END_REASON_ABORTED) return STOPPED_BY_HAND;
+/** The words the route's `end_cause` names when they say something the card
+ *  and its title do not already: the stored cause of an abort that names its
+ *  own action, an unsafe stop, an error, a quality stop, an unfinished night.
+ *  First letter up, no trailing full stop (the card adds its own). Null for a
+ *  restart, for no cause, for a blank one and for the default operator cause,
+ *  which `STOPPED` in a title already says (#1357). */
+export function namedCause(endReason: unknown, endCause?: unknown): string | null {
+  if (endReason === END_REASON_RESTART || typeof endCause !== "string") return null;
+  const words = endCause.trim();
+  if (words === "" || words === OPERATOR_STOP_CAUSE) return null;
+  return words.charAt(0).toUpperCase() + words.slice(1).replace(/\.$/, "");
+}
+
+/** The card's cause sentence for the route's `end_reason` and `end_cause`, or
+ *  null when the answer carries no cause the card can word: the restart word
+ *  and an operator's STOP (no cause, or the default one) keep their own
+ *  sentences, any other stored cause is worded as it is, and an ending with no
+ *  cause stored (and a server older than #487 that sends no `end_reason`)
+ *  gets none - a guess among the endings would be the #487 defect again. */
+export function causeSentence(endReason: unknown, endCause?: unknown): string | null {
   if (endReason === END_REASON_RESTART) return SERVER_RESTARTED;
-  return null;
+  return namedCause(endReason, endCause) ?? (endReason === END_REASON_ABORTED ? STOPPED_BY_HAND : null);
 }
 
 interface Recoverable {
@@ -96,6 +114,9 @@ interface Recoverable {
   /** Why the session went dormant (#487): the last report's own word,
    *  `END_REASON_RESTART`, or null. Absent from a server older than #487. */
   end_reason?: string | null;
+  /** The words behind `end_reason` from the same report (#1357), or null.
+   *  Absent from a server older than #1357. */
+  end_cause?: string | null;
 }
 
 const LIVE = new Set(["running", "holding", "paused", "aborting"]);
@@ -148,7 +169,7 @@ export function Interrupted(): JSX.Element | null {
   const done = rec.frames_done ?? 0;
   const total = rec.frames_total ?? 0;
   const when = rec.ts ? fmtClock(rec.ts * 1000) : null;
-  const cause = causeSentence(rec.end_reason);
+  const cause = causeSentence(rec.end_reason, rec.end_cause);
   const lockedReason = canControl ? null : `Resuming a run needs ${accessPhrase("control.mount")}.`;
 
   return (

@@ -543,10 +543,28 @@ async def test_a_stop_that_became_true_while_reconnecting_is_honoured(
 async def test_the_reconnect_does_not_make_the_healed_camera_look_silent(
         sim_hub, resume_on, monkeypatch):
     """A reconnect takes time nobody asked the camera for a frame. With the
-    silent rule's constants shrunk (floor 0.5 s) and the reopen taking 1 s, the
+    silent rule's floor 30 s and a reopen that takes 60 virtual seconds, the
     gate that the retake goes round to must find the frame clock restarted, or
     it reopens the camera it has just healed."""
-    monkeypatch.setattr(engine_mod, "_CAMERA_SILENT_FLOOR_S", 0.5)
+    import types
+    real_time = time.time
+
+    class _Clock(types.ModuleType):
+        """engine_mod.time for this test: the real clock plus a skew."""
+        skew = 0.0
+
+        def __init__(self):
+            super().__init__("time")
+
+        def time(self) -> float:
+            return real_time() + self.skew
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    clock = _Clock()
+    monkeypatch.setattr(engine_mod, "time", clock)
+    monkeypatch.setattr(engine_mod, "_CAMERA_SILENT_FLOOR_S", 30.0)
     monkeypatch.setattr(engine_mod, "_CAMERA_SILENT_FACTOR", 0.01)
     _Strand(sim_hub.devices["camera"])
     reconnects = _Reconnects(sim_hub, monkeypatch)
@@ -555,10 +573,10 @@ async def test_the_reconnect_does_not_make_the_healed_camera_look_silent(
     took = {}
 
     async def slow_connect():
-        t0 = time.time()
-        await asyncio.sleep(1.0)
+        t0 = clock.time()
+        clock.skew += 60.0          # the reopen "takes" a virtual minute; nothing real is waited
         await real_connect()
-        took["s"] = time.time() - t0
+        took["s"] = clock.time() - t0
 
     sim_hub.devices["camera"].connect = slow_connect
     eng = SequenceEngine(sim_hub)

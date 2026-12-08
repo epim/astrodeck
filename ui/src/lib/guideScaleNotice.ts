@@ -17,8 +17,8 @@
 //   "reject" the frame reject ("Reject above"): a pixel guider is judged through
 //            the 0.1 arcsec-per-pixel floor, so only a runaway over ten times the
 //            ceiling in pixels rejects; every other frame is kept and the ledger
-//            records it as within the ceiling (`policy.guide_rms_floor_arcsec`,
-//            `GuideVerdict.word`; the word is #1373). A server test pins both.
+//            records it as `not_judged_in_arcsec` (`policy.guide_rms_floor_arcsec`,
+//            `GuideVerdict.word`). A server test pins both.
 import type { GuideScale } from "../types";
 
 export type GuideScaleNoticeKind = "rule" | "reject";
@@ -58,7 +58,7 @@ export function guideScaleNotice(
   return (
     `No guide scale is set. If the guider reports pixels, this only rejects a `
     + `runaway over ${runaway} px, and every other frame is kept and recorded as `
-    + `within the ceiling. ${action}`
+    + `not judged in arcsec. ${action}`
   );
 }
 

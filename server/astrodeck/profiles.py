@@ -17,14 +17,14 @@ from __future__ import annotations
 import copy
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .config import PROFILES_DIR, PROVIDER_CAPABILITIES, Optics
-from .persist import (ensure_dir, list_json, read_json_or, safe_id_path,
-                      write_json_atomic)
+from .persist import (ensure_dir, list_json, read_json, read_json_or,
+                      safe_id_path, write_json_atomic)
 
 if TYPE_CHECKING:  # avoid an import cycle at runtime (backend imports are lazy)
     from .devices.backend import RigSpec
@@ -50,6 +50,43 @@ class LibraryFull(ValueError):
 
     def __init__(self, message: str, code: str = "library_full"):
         super().__init__(message)
+        self.code = code
+
+
+#: Why a profile file that does not parse, or is not UTF-8 text, is unreadable.
+NOT_JSON = "not valid JSON"
+
+#: Why JSON that is not an object is: there is no profile in it.
+NO_PROFILE = "it holds no profile"
+
+#: The start of the reason for a file whose profile ``Profile`` does not
+#: validate; ``_invalid_reason`` says where and why after it.
+INVALID = "fails validation"
+
+#: Longest name an unreadable row carries: a list line, read from a file
+#: nothing validated.
+_NAME_MAX = 120
+
+#: Longest rule a reason carries. Pydantic's own words for a bound are far
+#: shorter; the cut is for a validator's sentence.
+_RULE_MAX = 160
+
+
+class ProfileUnreadable(ValueError):
+    """A profile file on disk that this build cannot read as a profile (#1376).
+
+    ``reason`` is the sentence the list row and the 422 carry, the same words
+    in both places, and it never holds a value read from the file. ``name`` is
+    the name the file gives, when it gives one a person can read, else None.
+    A ``ValueError`` and never a ``KeyError``: the routes answer that 404, and
+    "not found" is false for a profile that is on disk and damaged."""
+
+    def __init__(self, profile_id: str, reason: str, name: str | None = None,
+                 code: str = "unreadable"):
+        super().__init__(reason)
+        self.profile_id = profile_id
+        self.reason = reason
+        self.name = name
         self.code = code
 
 
@@ -301,6 +338,50 @@ def redact_profile(profile: "Profile | dict") -> dict:
     return data
 
 
+def _invalid_reason(exc: ValidationError) -> str:
+    """``INVALID`` and the first error pydantic reports, named by its path in
+    the profile and the rule it breaks, with the rest counted:
+    ``fails validation: optics.focal_length_mm: input should be less than or
+    equal to 20000 (and 1 more error)``.
+
+    NEVER THE VALUE. Pydantic's ``str(exc)`` quotes ``input_value=``, and a
+    profile holds the site's name and a host's address, so the reason is built
+    from ``errors(include_input=False)`` alone. The path comes from the
+    error's ``loc``, which holds the model's field names and list positions;
+    a validator's free text may quote what it was given, so an error of that
+    kind says only that the field is not valid."""
+    errors = exc.errors(include_input=False, include_url=False)
+    if not errors:
+        return INVALID
+    first = errors[0]
+    where = ".".join(str(p) for p in first.get("loc", ())) or "the profile"
+    kind = str(first.get("type", ""))
+    if kind == "missing":
+        what = f"{where} is missing"
+    else:
+        if kind == "assertion_error" or kind.startswith("value_error"):
+            rule = "is not valid"
+        else:
+            rule = str(first.get("msg", ""))
+            rule = rule[:1].lower() + rule[1:]
+            if len(rule) > _RULE_MAX:
+                rule = rule[:_RULE_MAX - 3] + "..."
+        what = f"{where}: {rule}"
+    more = len(errors) - 1
+    if more:
+        what += f" (and {more} more error{'s' if more != 1 else ''})"
+    return f"{INVALID}: {what}"
+
+
+def _raw_name(raw: Any) -> str | None:
+    """The name a damaged file gives its profile, cut to ``_NAME_MAX``; None
+    when it gives none a person can read."""
+    name = raw.get("name") if isinstance(raw, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return name.strip()[:_NAME_MAX]
+
+
 class ProfileLibrary:
     """uuid-keyed profile store; one ``profiles/<id>.json`` per profile."""
 
@@ -319,27 +400,65 @@ class ProfileLibrary:
         """
         return safe_id_path(self._dir, profile_id)
 
-    def _all(self) -> list[Profile]:
-        out: list[Profile] = []
+    def _read_profile(self, path: Path) -> Profile:
+        """The profile a file holds, or raise: ``ProfileUnreadable`` for a file
+        that is there and is not a profile this build reads, and ``OSError``
+        (``FileNotFoundError`` among them) for one that is gone or that the OS
+        will not open.
+
+        THE ONE JUDGMENT (#1376): ``list`` makes a row of the refusal, and
+        ``get`` and the routes answer 422 with it, so they cannot disagree
+        about which files are profiles. Nested past the parser's depth,
+        ``json`` raises RecursionError, not a ValueError, and it is damage
+        like any other."""
+        try:
+            raw = read_json(path)
+        except (ValueError, RecursionError):  # not JSON, or not UTF-8
+            raise ProfileUnreadable(path.stem, NOT_JSON) from None
+        if not isinstance(raw, dict):
+            raise ProfileUnreadable(path.stem, NO_PROFILE)
+        try:
+            return Profile(**raw)
+        except ValidationError as e:
+            raise ProfileUnreadable(path.stem, _invalid_reason(e),
+                                    _raw_name(raw)) from None
+
+    def _all(self) -> list[Profile | ProfileUnreadable]:
+        out: list[Profile | ProfileUnreadable] = []
         for p in list_json(self._dir):
-            raw = read_json_or(p)
-            if not isinstance(raw, dict):
-                continue
             try:
-                out.append(Profile(**raw))
-            except Exception:
+                out.append(self._read_profile(p))
+            except ProfileUnreadable as e:
+                out.append(e)
+            except OSError:
+                # A sharing violation says nothing about the file; the next
+                # list shows it.
                 continue
         return out
 
     def list(self, active_id: str | None = None) -> list[dict]:
-        """Lightweight rows (no full device intent) for the picker."""
-        return [p.row(active_id) for p in self._all()]
+        """Lightweight rows (no full device intent) for the picker. A file that
+        is not a readable profile is a row of its own, ``{"id", "name"?,
+        "unreadable"}``, so it does not vanish from the picker (#1376)."""
+        rows: list[dict] = []
+        for p in self._all():
+            if isinstance(p, ProfileUnreadable):
+                row = {"id": p.profile_id, "unreadable": p.reason}
+                if p.name is not None:
+                    row = {"id": p.profile_id, "name": p.name,
+                           "unreadable": p.reason}
+                rows.append(row)
+            else:
+                rows.append(p.row(active_id))
+        return rows
 
     def get(self, profile_id: str) -> Profile:
-        raw = read_json_or(self._path(profile_id))
-        if not isinstance(raw, dict):
-            raise KeyError(profile_id)
-        return Profile(**raw)
+        """The profile, ``KeyError`` when there is none, ``ProfileUnreadable``
+        when the file is there and damaged."""
+        try:
+            return self._read_profile(self._path(profile_id))
+        except OSError:  # FileNotFoundError is an OSError
+            raise KeyError(profile_id) from None
 
     def save(self, profile: Profile) -> dict:
         """Upsert by id; atomic write of ``profiles/<id>.json``. Returns the row.

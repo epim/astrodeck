@@ -137,6 +137,12 @@ export interface RunReadouts {
   /** `framing.angle_tolerance_deg` for this layout (A.2 combined with
    *  convergence); null for a single target, which has no seams. */
   angle_tolerance_deg: number | null;
+  /** The largest angle the rotator can be asked to turn between two panels:
+   *  the spread of the live panels' own commanded angles about the block's
+   *  layout angle (a corrected mosaic commands each its own). 0 for a
+   *  rotating block whose panels share one angle; null for a single target
+   *  and for a block that does not rotate. Geometry only, not a cost. */
+  max_turn_deg: number | null;
   /** How the run refocuses (spec 5.6 step 6): on temperature, every
    *  `autofocus_every` frames, or once, at the first panel. */
   focus: "temperature" | "frames" | "once";
@@ -1080,6 +1086,9 @@ const finiteNum = (v: unknown): v is number => typeof v === "number" && Number.i
  *    hop: not measured on this rig yet
  *    meridian: no idle before the flip
  *    focus: refocus on temperature
+ *  and, for a block whose panels are each commanded their own angle (a 3x3
+ *  at Dec 75), one line after the hop line:
+ *    rotator: each panel is commanded its own angle, turning up to 11.9 deg between hops
  *
  *  Nothing here is arithmetic the server did not do. The product form of the
  *  first line is written only when the server's own three numbers multiply
@@ -1114,6 +1123,9 @@ export function runLines(r: RunReadouts, rig: RigBlock | null | undefined): stri
     } else {
       lines.push("hop: not measured on this rig yet");
     }
+    if (finiteNum(r.max_turn_deg) && r.max_turn_deg >= 0.1) {
+      lines.push(`rotator: each panel is commanded its own angle, turning up to ${r.max_turn_deg.toFixed(1)} deg between hops`);
+    }
   }
   if (typeof r.preflip_idle_s === "number" && Number.isFinite(r.preflip_idle_s)) {
     const min = Math.round(r.preflip_idle_s / 6) / 10;
@@ -1140,8 +1152,9 @@ export function runLines(r: RunReadouts, rig: RigBlock | null | undefined): stri
 // aside tonight with the engine's reason, and the ones done. Three facts, from
 // two answers the sheet already holds and never from a count of its own:
 //
-//   - WHICH PANEL AND WHAT IS SET ASIDE come from the live `state.group`,
-//     read through flowRunState: `groupForBlock` finds the group by the
+//   - WHICH PANEL AND WHAT IS SET ASIDE come from the live `state.group`
+//     (for a group the scheduler is not on, its entry in
+//     `state.group_set_aside`), read through flowRunState: `groupForBlock` finds the group by the
 //     progress block's `group_id` (the id the plan minted and the engine
 //     publishes, never the name, which two blocks can share), and
 //     `panelStateOf` says what one panel is doing, with the meridian rule

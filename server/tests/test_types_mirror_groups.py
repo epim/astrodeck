@@ -55,6 +55,7 @@ from _group_harness import (GROUP_NAME, Night, grid_plan,  # noqa: F401
                             group_hub, group_store)
 from astrodeck.hub import Hub
 from astrodeck.sequence import SequenceEngine
+from astrodeck.sequence.group_rules import GroupRun
 from astrodeck.sequence.models import (Instruction, SequencePlan, Target,
                                        TargetGroup)
 from astrodeck.sequence.session import Session
@@ -775,3 +776,50 @@ def test_the_sequence_state_carries_the_group():
         E   KeyError: 'group'
     """
     assert _interface("SequenceState")["group"] == "SequenceGroupState"
+
+
+async def test_the_group_set_aside_type_is_what_the_engine_publishes(group_hub):
+    """``state.group_set_aside`` (#1355) is a list of entries with exactly the
+    keys of types.ts's ``SequenceGroupSetAside``, each set-aside record with
+    exactly the keys of its ``set_aside`` element, both ways round, each
+    published value one its TS type admits, and ``SequenceState`` declares the
+    key optional (it is absent when nothing is set aside).
+
+    RED under the engine mutant "an entry gains a key" (``"reason"`` added to
+    each record `_group_set_aside_state` builds):
+
+        E   AssertionError: SequenceGroupSetAside.set_aside[] drifted: the
+            engine publishes ['reason'], which types.ts does not declare, ...
+
+    and under "SequenceState loses the key" (the ``group_set_aside?:`` line
+    removed): ``KeyError: 'group_set_aside'``.
+    """
+    eng = SequenceEngine(group_hub)
+    eng._groups = {"g-m": TargetGroup(id="g-m", name="Mosaic"),
+                   "g-p": TargetGroup(id="g-p", name="Pool", kind="pool")}
+    eng._group_runs = {
+        "g-m": GroupRun({"t1": "1-1", "t2": "1-2"}, max_failed_visits=3),
+        "g-p": GroupRun({"c1": "A", "c2": "B"}, max_failed_visits=3)}
+    eng._group_runs["g-m"].set_aside["t1"] = "dew"
+    eng._group_runs["g-p"].set_aside["c2"] = "rejects"
+    eng._set_state(state="running")
+    published = eng.state["group_set_aside"]
+    assert {e["kind"] for e in published} == {"mosaic", "pool"}, "premise"
+    ts = _interface("SequenceGroupSetAside")
+    ts_record = _members(ts["set_aside"].strip()[1:-3])
+    for entry in published:
+        assert set(entry) == set(ts), _drift(
+            "SequenceGroupSetAside", set(entry), set(ts))
+        wrong = {k: (entry[k], ts[k]) for k in entry
+                 if not _ts_admits(entry[k], ts[k])}
+        assert not wrong, f"types.ts types these otherwise: {wrong}"
+        for record in entry["set_aside"]:
+            assert set(record) == set(ts_record), _drift(
+                "SequenceGroupSetAside.set_aside[]", set(record),
+                set(ts_record))
+            wrong = {k: (record[k], ts_record[k]) for k in record
+                     if not _ts_admits(record[k], ts_record[k])}
+            assert not wrong, f"types.ts types these otherwise: {wrong}"
+    assert _interface("SequenceState")["group_set_aside"] == (
+        "SequenceGroupSetAside[]")
+    assert "group_set_aside" in _optional("SequenceState")

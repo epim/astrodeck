@@ -695,6 +695,7 @@ class AlpacaCamera(_AlpacaDevice, Camera):
         try:
             while not await self._get("imageready"):
                 if time.monotonic() > deadline:
+                    await self._confirm_still_connected()
                     raise DeviceError("imageready timeout")
                 await asyncio.sleep(min(0.5, max(0.1, seconds / 20)))
         except asyncio.CancelledError:
@@ -713,6 +714,17 @@ class AlpacaCamera(_AlpacaDevice, Camera):
             # disabled while full_well is None).
             full_well=self.full_well, data_is_linear=True,
         )
+
+    async def _confirm_still_connected(self) -> None:
+        """The camera answered HTTP but never said the image was ready (#1385):
+        ask whether it still says it is connected."""
+        try:
+            up = await self._get("connected")
+        except Exception:  # noqa: BLE001 - _get already measured a transport failure or NotConnected; any other refusal proves presence
+            return
+        if up is False:
+            self.connected = False
+            self.link_lost = False
 
     async def _download_image(self) -> np.ndarray:
         """Prefer the binary ImageBytes protocol; fall back to JSON arrays."""

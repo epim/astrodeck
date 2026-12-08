@@ -57,6 +57,17 @@ export const EMPTY_HINT =
   + "exported from another AstroDeck.";
 export const RETRY_LABEL = "RETRY";
 
+/** The one sentence above the profile files the server could not read (#1376).
+ *  It says what is true of every one of them; each line says why that one. */
+export const UNREADABLE_NOTE =
+  "These profile files could not be read, so none can be activated. "
+  + "Nothing on disk was changed.";
+
+/** One such file's line: its name (its id when the file holds no readable
+ *  name) and the reason the server gave. */
+export const unreadableLine = (name: string, reason: string): string =>
+  `${name}: ${reason}`;
+
 // ------------------------------------------------------------------- buttons
 
 export const IMPORT_LABEL = "IMPORT";

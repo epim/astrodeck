@@ -476,6 +476,65 @@ async def test_a_centring_set_aside_that_already_expired_once_warms(rig):
     assert warms == [{"source": "wind-down"}]
 
 
+def _floored(name: str, ra: float, floor: float) -> Target:
+    """A light target at +30 degrees with a start floor, at SITE."""
+    return Target(name=name, ra_hours=ra, dec_deg=30.0,
+                  schedule=Schedule(min_altitude_deg=floor),
+                  steps=[ExposureStep(filter="L", exposure_s=60, count=2)])
+
+
+async def test_it_warms_when_every_target_of_the_armed_session_has_set(
+        rig, bus_lines):
+    """#1352: the arm ends the night for a session whose every target has set
+    below its floor and cannot come back before dawn, so no resume is coming
+    and the cooler warms through the ordinary ramp. At the pinned clock a
+    13 h target at +30 is falling below a 40 degree floor."""
+    _h, engine, warms, clock = rig
+    _arm_with([_floored("Set", 13.0, 40.0)], at=clock["t"])
+    await engine._wind_down(park=False, warm=True)
+    assert warms == [{"source": "wind-down"}]
+    assert _held_back(bus_lines) == []
+
+
+async def test_it_holds_the_cooler_while_a_target_rises_towards_its_floor(
+        rig, bus_lines):
+    """The control: a 0 h target below its floor but rising, and it reaches
+    the floor before dawn. It has not set, so the tick will start it."""
+    _h, engine, warms, clock = rig
+    _arm_with([_floored("Rising", 0.0, 40.0)], at=clock["t"])
+    await engine._wind_down(park=False, warm=True)
+    assert warms == []
+    assert len(_held_back(bus_lines)) == 1
+
+
+@pytest.mark.parametrize("other, floor", [(13.0, 20.0), (0.0, 40.0)])
+async def test_it_holds_the_cooler_while_one_target_has_set_and_another_can_run(
+        rig, bus_lines, other, floor):
+    """One target has set and another can still run (above its floor, or
+    rising towards it): the session is not spent and the cooler stays."""
+    _h, engine, warms, clock = rig
+    _arm_with([_floored("Set", 13.0, 40.0), _floored("Other", other, floor)],
+              at=clock["t"])
+    await engine._wind_down(park=False, warm=True)
+    assert warms == []
+    assert len(_held_back(bus_lines)) == 1
+
+
+async def test_it_holds_the_cooler_while_a_panel_is_waiting_out_its_centring_set_aside(
+        rig, bus_lines):
+    """The mixed shape (#1352 ruling, #1434): a set target beside a panel that
+    is only waiting out its 45 minute centring set-aside. The arm ends the
+    night for it, but the panel is due back in 35 minutes, so the cooler is
+    held exactly as ``spent_tonight`` always held it."""
+    _h, engine, warms, clock = rig
+    panel = _high("Waiting panel")
+    _arm_with([_floored("Set", 13.0, 40.0), panel], at=clock["t"],
+              aside=[panel], kind=CENTRING, ts=clock["t"] - 600.0)
+    await engine._wind_down(park=False, warm=True)
+    assert warms == []
+    assert len(_held_back(bus_lines)) == 1
+
+
 def test_the_wind_down_and_the_tick_ask_the_same_readiness_question(rig):
     """The tick refuses a session as ``NOTHING_TONIGHT`` by
     ``recentre_candidates`` and ``nothing_to_shoot_tonight`` (the pair

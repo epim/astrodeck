@@ -42,7 +42,7 @@ messages carry no altitude, azimuth or hour angle.
 MUTANTS (each applied to a byte backup of ``resume_arm.py``, restored and
 sha256-checked):
 
-* "rising and setting treated alike": ``_has_set_for_tonight`` always
+* "rising and setting treated alike": ``has_set_for_tonight`` always
   False. The setting case retries every ten minutes.
 * "no cloud-limit delay": the first attempt after an ``unsafe`` stop is made
   at once.
@@ -323,7 +323,7 @@ async def test_a_setting_target_below_its_floor_ends_the_attempts(rig):
     no slew, no start, and no "retrying in 10 min" line. The hold carries the
     same words and promises no retry.
 
-    RED under mutant "rising and setting treated alike" (``_has_set_for_tonight``
+    RED under mutant "rising and setting treated alike" (``has_set_for_tonight``
     always False), which retries every ten minutes (observed verbatim):
 
             assert len(said) == 1, said
@@ -383,7 +383,7 @@ async def test_a_rising_target_below_its_floor_keeps_the_ten_minute_retry(rig):
     every ten minutes, and nothing about having set.
 
     RED under a mutant that reads every target below its floor as set (the
-    ``_has_set_for_tonight`` test constant True): the first tick ends the
+    ``has_set_for_tonight`` test constant True): the first tick ends the
     night and the retries never come (observed verbatim):
 
             assert len(held) == 4, held
@@ -567,8 +567,11 @@ async def test_a_set_night_ends_at_info_when_the_window_closes(rig):
 
 # ------------------------------------- (3) a cloud-limit stop does not unpark
 
-async def _run_then_stop(rig, t: float, *, end_reason: str) -> float:
-    """Let the arm see a run, then end it the way the engine ends one, and
+async def _run_then_stop(rig, t: float, *, end_reason: str,
+                         kind: str | None = None) -> float:
+    """Let the arm see a run, then end it the way the engine ends one, stamp
+    the armed session's stored stop record the way the engine's finalize does
+    (``kind`` for an ``unsafe`` one, the time ten seconds after ``t``), and
     return the clock of the first tick that sees it idle."""
     task = asyncio.get_running_loop().create_future()
     rig.engine._task = task         # ``running`` reads the run's task
@@ -582,13 +585,17 @@ async def _run_then_stop(rig, t: float, *, end_reason: str) -> float:
     else:
         rig.engine._set_state(state="complete", end_reason=end_reason,
                               schedule=None, session=None)
+    armed = session_store.armed()
+    assert armed is not None, "premise: a session is armed"
+    armed.note_stop(end_reason, kind, t + 10.0)
+    session_store.save(armed)
     assert not rig.engine.running, "premise: the run is over"
     return t + CHECK_INTERVAL_S
 
 
 async def test_a_cloud_limit_stop_makes_no_move_before_the_retry_interval(rig):
     """The run stopped ``unsafe`` (the cloud hold limit's cause, read from
-    the engine's published ``end_reason``, never from a log line). The
+    the session's stored stop record, never from a log line). The
     first attempt waits RETRY_INTERVAL_S from the tick that saw the stop: no
     blind solve, no re-centre, no start at one minute, none one second before
     the interval, and the attempt is made at the interval.
@@ -599,8 +606,9 @@ async def test_a_cloud_limit_stop_makes_no_move_before_the_retry_interval(rig):
     frames that said cloud is evidence the verdict is not to be trusted
     over.
 
-    RED under mutant "no cloud-limit delay" (``_take_unsafe_stop`` always
-    False), which solves, slews and starts at once (observed verbatim):
+    RED under mutant "no cloud-limit delay" (``NO_WAIT_STOP_KINDS`` widened
+    to the cloud hold, or ``_unsafe_stop_until`` returning None), which
+    solves, slews and starts at once (observed verbatim):
 
             assert _moved(rig) == ([], [], []), _moved(rig)
         E   AssertionError: ([12.0], [(0.7123, 41.269)], ['s-w13-2'])
@@ -610,7 +618,8 @@ async def test_a_cloud_limit_stop_makes_no_move_before_the_retry_interval(rig):
     t = _dark_clock(site)
     session_store.save(_session([_target("t-a", "Veil", *M31)]))
 
-    seen = await _run_then_stop(rig, t, end_reason="unsafe")
+    seen = await _run_then_stop(rig, t, end_reason="unsafe",
+                                kind="cloud_hold")
     await rig.tick_at(seen)
     assert _moved(rig) == ([], [], []), _moved(rig)
     hold = rig.arm.hold
@@ -642,10 +651,10 @@ async def test_an_ordinary_stop_keeps_the_first_attempt_timing(rig, reason):
     assert not _said(rig, "waits"), _said(rig, "waits")
 
 
-async def test_a_stop_the_arm_never_saw_run_is_not_delayed(rig):
-    """An engine whose last end was ``unsafe`` but whose run the arm never
-    saw (the process started after it, or the run lasted under a tick) is
-    not a stop this arm knows to wait out: no delay, today's behaviour."""
+async def test_an_engine_state_alone_is_not_a_stop_to_wait_out(rig):
+    """An engine whose state says ``unsafe`` with no stop record on the armed
+    session is not a stop to wait out: the arm reads the engine's word only
+    for a run it watched (#1354), and it watched none here."""
     site = rig.hub.site
     t = _dark_clock(site)
     session_store.save(_session([_target("t-a", "Veil", *M31)]))
@@ -664,8 +673,11 @@ async def test_the_delay_does_not_survive_the_next_run(rig):
     site = rig.hub.site
     t = _dark_clock(site)
     session_store.save(_session([_target("t-a", "Veil", *M31)]))
-    seen = await _run_then_stop(rig, t, end_reason="unsafe")
+    seen = await _run_then_stop(rig, t, end_reason="unsafe",
+                                kind="cloud_hold")
+    assert rig.arm._watched is None, "premise: no idle tick before the run"
     await rig.tick_at(seen)
+    assert rig.arm._watched == (None, seen), rig.arm._watched
     assert rig.starts == [], _moved(rig)
     await rig.tick_at(seen + RETRY_INTERVAL_S)
     assert rig.starts == ["s-w13-2"], _moved(rig)

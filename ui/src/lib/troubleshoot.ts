@@ -112,8 +112,16 @@ const GENERIC: Diagnosis = {
 // and all five callers of SequenceEngine.abort() (POST /api/sequence/abort,
 // POST /api/disconnect, POST /api/connect/rig forced, and forced profile
 // apply/activate) are explicit operator actions, so "sequence aborted" means a
-// human stopped this run.
+// human stopped this run. A stop that names its own cause (a disconnect, a
+// forced connect, a forced profile apply or activate, #1357) is still
+// `userInitiated` and reads "The run was stopped", with the stored words.
 const USER_ABORT_DETAIL = "sequence aborted";
+
+/** The engine's default `end_cause` for an operator's STOP
+ *  (`engine.py` `_CAUSE_OPERATOR`; held to it by
+ *  server/tests/test_1357_cause_on_the_remaining_surfaces.py). The one
+ *  definition in `ui/src`. */
+export const OPERATOR_STOP_CAUSE = "stopped on an operator's request";
 
 export interface FailureContext {
   /** Terminal sequence state (`SequenceState.state`). */
@@ -134,6 +142,8 @@ function endCauseSentence(words: string): string {
   return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
 }
 
+function stopCard(title: string, cause: string): Diagnosis { return { title, cause, fix: "", topic: null, userInitiated: true }; }
+
 function userAbortDiagnosis(ctx: FailureContext): Diagnosis {
   const { framesDone, framesTotal } = ctx;
   const at =
@@ -142,13 +152,11 @@ function userAbortDiagnosis(ctx: FailureContext): Diagnosis {
       : framesDone != null
         ? ` after ${framesDone} frames`
         : "";
-  return {
-    title: "You stopped the run",
-    cause: `You aborted the run${at}. Nothing failed - the frames already captured are saved.`,
-    fix: "",
-    topic: null,
-    userInitiated: true,
-  };
+  const named = (ctx.endCause ?? "").trim();
+  if (named !== "" && named !== OPERATOR_STOP_CAUSE) {
+    return stopCard("The run was stopped", `${endCauseSentence(named)} The run ended${at}. Nothing failed - the frames already captured are saved.`);
+  }
+  return stopCard("You stopped the run", `You aborted the run${at}. Nothing failed - the frames already captured are saved.`);
 }
 
 /** True when this terminal state is the operator's own hold-to-abort. Pure. */

@@ -446,9 +446,9 @@ ActionKind = Literal[
     # FIRST line of that loop - above _enforce_stop_boundary (the dawn/stop
     # window), above _safety_gate, and above _frame_alerts_tick (the dead-man
     # ping). A rule-fired pause therefore disarms the dawn stop, the safety gate
-    # and the watchdog heartbeat together, and a run held for weather would sit
-    # through sunrise with nothing left to end it and nothing feeding the
-    # deadman.
+    # and the frame loop's own ping together, and a run held for weather would
+    # sit through sunrise with nothing left to end it and no ping from the frame
+    # loop (the dispatcher's wall-clock loop keeps feeding the deadman either way).
     #
     # And a `resume` RULE could never release it anyway: rules are evaluated at
     # frame boundaries, and a paused loop has none. The run would wait forever

@@ -46,8 +46,9 @@
 // the progress answer a save blanks, #449), and it opens read-only as an
 // Example does: no DONE, the fieldset disabled, the sky read-only, so it
 // writes nothing. What it adds is the run: each panel of the framed grid is
-// drawn as the live `state.group` and the progress route say it is
-// (framingModel `runPanelsOf`, `panelDrawState`): the panel being shot with
+// drawn as the live `state.group` (or, for a mosaic the scheduler is not on,
+// its entry of `state.group_set_aside`, #1355) and the progress route say it
+// is (framingModel `runPanelsOf`, `panelDrawState`): the panel being shot with
 // corner ticks, a panel set aside tonight dotted with "!" and its reason in
 // PANELS, and a panel done hatched once the slice's live re-read (#214) banks
 // its last sub. The group is this block's only by the progress block's
@@ -86,7 +87,7 @@ import { effectiveOptics, opticsOverrideProfile } from "../../../lib/effective";
 import { fovFromOptics, mosaicGrid, mosaicTotalFov } from "../../../lib/framing";
 import type { FlowCompileResult } from "../../../lib/flowsApi";
 import type { CatalogEntry, FramingSession, MosaicPanel } from "../../../types";
-import { groupForBlock, type PanelRunState } from "../flowRunState";
+import { asideOnlyGroup, groupForBlock, type PanelRunState } from "../flowRunState";
 import { MosaicNightCard } from "../../../next/hubs/sky/frame/MosaicNightCard";
 import type { SkyPanel } from "../../atlas/PanelLayer";
 import { raHms, decDms } from "../QuickFlow";
@@ -393,7 +394,8 @@ function FramingSheetBody({ node, onClose, viewWhy, runMode }: {
   const runGroupId = runMode ? progressBlock?.group_id ?? null : null;
   const runGrid = progressBlock?.grid ?? null;
   const runKey = useStore((s) =>
-    JSON.stringify(runPanelsOf(groupForBlock(s.sequence, runGroupId), rows, cols, runGrid, s.sequence)));
+    JSON.stringify(runPanelsOf(groupForBlock(s.sequence, runGroupId) ?? asideOnlyGroup(s.sequence, runGroupId, "mosaic"),
+      rows, cols, runGrid, s.sequence)));
   const run = useMemo(() => JSON.parse(runKey) as Record<string, PanelRunState>, [runKey]);
 
   // ---- coverage (run mode, #177): the banked lights laid over their panels.

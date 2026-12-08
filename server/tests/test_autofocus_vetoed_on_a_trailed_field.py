@@ -187,8 +187,8 @@ async def test_a_sweep_is_not_started_while_the_guider_trails(sim_hub,
     """THE F+17 SWEEP, REFUSED. Guiding at 773" is a trail; nothing is swept,
     nothing moves, and the log says why in one line.
 
-    Mutant M11 "no entry veto" (the E9b ``if needs_tracking: ...`` block
-    deleted), observed: ``AssertionError: a sweep ran on a trailing field: ok
+    Mutant M11 "no entry veto" (the ``if self._sweep_needs_tracking(...)``
+    block in ``_sweep_veto`` deleted), observed: ``AssertionError: a sweep ran on a trailing field: ok
     True, 1 sweep(s)``."""
     stub = _Guider(guiding=True, rms_total=773.0, is_arcsec=True)
     eng = await _engine(sim_hub, monkeypatch, stub)
@@ -336,8 +336,8 @@ async def test_calibration_work_is_not_vetoed(sim_hub, monkeypatch, kind):
     image the sky, so they are exempt from the trail veto exactly as from the
     tracking probe: the sweep runs, and with no probe wired.
 
-    Mutant F5 "calibration vetoed too" (``if needs_tracking:`` -> ``if
-    True:`` above the veto), observed: ``AssertionError: dark-step at a 773"
+    Mutant F5 "calibration vetoed too" (``if self._sweep_needs_tracking(...)``
+    in ``_sweep_veto`` -> ``if True:``), observed: ``AssertionError: dark-step at a 773"
     guide RMS: want a sweep, got ok None and 0 sweep(s)``."""
     stub = _Guider(guiding=True, rms_total=773.0, is_arcsec=True)
     eng = await _engine(sim_hub, monkeypatch, stub)

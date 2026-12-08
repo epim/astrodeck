@@ -941,6 +941,23 @@ export interface SequenceState {
    *  publish of a run carries the settled words: none is running or waiting.
    *  A word a client does not know reads as unwritten. */
   stages?: Record<string, string>;
+  /** The set-aside panels and candidates of EVERY group of the run, whichever
+   *  group the scheduler is on (#1355): one entry per group that holds a
+   *  set-aside, words and flags only (no reason, no time). ABSENT when nothing
+   *  is set aside and once the run is over. `group` is still the active
+   *  group's alone, and the only carrier of a set-aside's reason. */
+  group_set_aside?: SequenceGroupSetAside[];
+}
+
+/** One entry of `SequenceState.group_set_aside` (#1355): a group of the run
+ *  and the members it holds set aside. `panel` is the member's label (a
+ *  mosaic's "<row>-<col>", a pool's candidate name), `kind` and `for_now` as
+ *  on `SequenceGroupState.set_aside`, which also carries the reason this
+ *  entry leaves out. */
+export interface SequenceGroupSetAside {
+  id: string;
+  kind: "mosaic" | "pool";
+  set_aside: { panel: string; kind: string; for_now: boolean }[];
 }
 
 /** `SequenceState.group`: the published state of the mosaic group being shot
@@ -2623,6 +2640,17 @@ export interface ProfileRow {
   // once, including the ones the profile left at its own defaults.
   providers?: Partial<ProvidersConfig> | null;
   optics?: Optics | null;
+}
+
+/** `GET /api/profiles` lists a profile file the server could not read as this
+ *  row and nothing else: no `mode`, `devices_count` or `active`. `unreadable`
+ *  is the whole reason (the field's path and the rule, never the value);
+ *  `name` is present only when the file held a readable string name. A readable
+ *  row never has the key (server `profiles.ProfileLibrary.list`). */
+export interface UnreadableProfileRow {
+  id: string;
+  name?: string;
+  unreadable: string;
 }
 
 export interface ApplyResult {

@@ -45,7 +45,7 @@ test("the rule's sentence", () => {
 test("the reject's sentence says what the engine does: a runaway over ten times the ceiling, the rest kept", () => {
   eq(guideScaleNotice("reject", FL, undefined, 5),
     "No guide scale is set. If the guider reports pixels, this only rejects a runaway over 50 px, "
-    + "and every other frame is kept and recorded as within the ceiling. "
+    + "and every other frame is kept and recorded as not judged in arcsec. "
     + "Set the guide scope focal length in Settings > Optics.", "5 arcsec");
   eq(guideScaleNotice("reject", FL, undefined, 1.2)?.includes("over 12 px"), true, "1.2 arcsec");
   eq(guideScaleNotice("reject", FL, undefined, 0.35)?.includes("over 3.5 px"), true, "0.35 arcsec");
@@ -73,7 +73,7 @@ test("the pixels note names what is missing and never assumes the focal length",
 
 const total = passed + failed;
 console.log(`guideScaleNotice.test: ${passed}/${total} passed`);
-for (const f of failures) console.log("  " + f);
+for (const f of failures) console.log(f);
 if (failed) (globalThis as any).process.exitCode = 1;
 export const result = { passed, failed, total };
 export default result;

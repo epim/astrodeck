@@ -393,7 +393,8 @@ test("a single target's block says its subs and hours once; a block with no read
   const one = JSON.parse(JSON.stringify(FX.compile));
   Object.assign(one.readouts.n2, { mode: "single", panels: 1, subs_per_panel: 40, subs_total: 40,
     panel_s: 2400, total_s: 2400, passes: null, visit_passes: null, visits_per_panel: null,
-    visits_total: null, hop_s: null, hop_measured: null, preflip_idle_s: null, angle_tolerance_deg: null });
+    visits_total: null, hop_s: null, hop_measured: null, preflip_idle_s: null, angle_tolerance_deg: null,
+    max_turn_deg: null });
   const blocks: any = M.reviewBlocks((flowRead as any).flow, one);
   eq(blocks[0].lines, ["40 subs on one panel", "0.67 h in all"], "a single target's lines");
   const none: any = M.reviewBlocks((flowRead as any).flow, { ...FX.compile, readouts: {} });

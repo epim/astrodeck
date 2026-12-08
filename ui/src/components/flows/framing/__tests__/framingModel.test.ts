@@ -1095,7 +1095,7 @@ const DEFAULT_3x2: RunReadouts = {
   node_id: "t", mode: "rotate", panels: 6, steps: 7, rounds: 45,
   subs_per_panel: 315, subs_total: 1890, pass_s: 780.0, panel_s: 35100.0, total_s: 210600.0,
   passes: 1, visit_min_s: 0.0, visit_passes: 1, visits_per_panel: 45, visits_total: 270,
-  hop_s: 150.0, hop_measured: false, preflip_idle_s: 0.0, angle_tolerance_deg: 5.974,
+  hop_s: 150.0, hop_measured: false, preflip_idle_s: 0.0, angle_tolerance_deg: 5.974, max_turn_deg: 0.0,
   focus: "temperature", autofocus_every: 0, refocus_delta_c: 1.0,
 };
 /** `_looped()` on a rig that has timed a 160 s hop over 6 hops, no focus
@@ -1106,7 +1106,7 @@ const MEASURED_3x2: Required<RunReadouts> = {
   node_id: "t", mode: "rotate", panels: 6, steps: 7, rounds: 45,
   subs_per_panel: 315, subs_total: 1890, pass_s: 780.0, panel_s: 35100.0, total_s: 210600.0,
   passes: 1, visit_min_s: 0.0, visit_passes: 1, visits_per_panel: 45, visits_total: 270,
-  hop_s: 160.0, hop_measured: true, preflip_idle_s: 0.0, angle_tolerance_deg: 5.974,
+  hop_s: 160.0, hop_measured: true, preflip_idle_s: 0.0, angle_tolerance_deg: 5.974, max_turn_deg: 0.0,
   efficiency: 0.8298, focus: "once", autofocus_every: 0, refocus_delta_c: 0.0,
 };
 /** `rig_readout` for that rig. */
@@ -1118,7 +1118,7 @@ const SEQUENTIAL_3x2: RunReadouts = {
   node_id: "t", mode: "sequential", panels: 6, steps: 7, rounds: 45,
   subs_per_panel: 315, subs_total: 1890, pass_s: 780.0, panel_s: 35100.0, total_s: 210600.0,
   passes: 1, visit_min_s: 0.0, visit_passes: null, visits_per_panel: 1, visits_total: 6,
-  hop_s: 150.0, hop_measured: false, preflip_idle_s: 0.0, angle_tolerance_deg: 5.974,
+  hop_s: 150.0, hop_measured: false, preflip_idle_s: 0.0, angle_tolerance_deg: 5.974, max_turn_deg: 0.0,
   focus: "once", autofocus_every: 0, refocus_delta_c: 0.0,
 };
 /** A single TARGET (M42) owning one CAPTURE of 3 x 60 s: no hops, no group
@@ -1130,7 +1130,7 @@ const SINGLE: RunReadouts = {
   node_id: "t", mode: "single", panels: 1, steps: 1, rounds: null,
   subs_per_panel: 3, subs_total: 3, pass_s: null, panel_s: 180.0, total_s: 180.0,
   passes: null, visit_min_s: null, visit_passes: null, visits_per_panel: null, visits_total: null,
-  hop_s: null, hop_measured: null, preflip_idle_s: null, angle_tolerance_deg: null,
+  hop_s: null, hop_measured: null, preflip_idle_s: null, angle_tolerance_deg: null, max_turn_deg: null,
   focus: "once", autofocus_every: 0, refocus_delta_c: 0.0,
 };
 
@@ -1188,6 +1188,23 @@ test("the RUN lines reproduce the spec's worked strings for the default cycle on
     "meridian: up to 10.6 min idle before the flip",
     "focus: a sweep only at the first panel; set a temperature delta to refocus as the night cools",
   ], "measured hop, the compact 2x2's idle, no refocus");
+});
+
+test("the RUN lines say how far the rotator turns between hops, only when it turns", () => {
+  const turn = "rotator: each panel is commanded its own angle, turning up to 11.9 deg between hops";
+  const base = runLines(DEFAULT_3x2, RIG);
+  // After the hop line, before the meridian line.
+  eq(runLines({ ...DEFAULT_3x2, max_turn_deg: 11.9 }, RIG),
+    [...base.slice(0, 4), turn, ...base.slice(4)], "11.9 deg of turn");
+  for (const none of [null, 0, 0.04]) {
+    const got = runLines({ ...DEFAULT_3x2, max_turn_deg: none }, RIG);
+    eq(got.filter((l) => l.startsWith("rotator:")), [], `no line for ${none}`);
+  }
+  eq(runLines({ ...DEFAULT_3x2, max_turn_deg: 0.1 }, RIG)[4],
+    "rotator: each panel is commanded its own angle, turning up to 0.1 deg between hops", "the boundary");
+  // A single target makes no hop, so a stray spread prints nothing.
+  eq(runLines({ ...SINGLE, max_turn_deg: 11.9 }, RIG).filter((l) => l.startsWith("rotator:")), [],
+    "a single target");
 });
 
 // MUTANT "hop without the measured flag" (runLines: `rig.hop_measured === true &&` deleted).

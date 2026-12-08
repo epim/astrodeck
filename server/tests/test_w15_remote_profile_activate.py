@@ -146,7 +146,7 @@ class _Spy:
         self.calls: list[str] = []
         spy = self
 
-        async def _abort(_self):
+        async def _abort(_self, **kw):
             spy.calls.append("abort")
 
         def _stop_recovery(_self, *a, **kw):

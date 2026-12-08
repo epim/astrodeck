@@ -284,3 +284,153 @@ fn reattempt_then_succeed() {
         other => panic!("expected Done after reattempt, got {other:?}"),
     }
 }
+
+// ---- a pass that lost its outer points tries further positions (#1370) ----
+
+const GAP_START: i32 = 11_170;
+
+/// Drive a sweep against `measure(position, earlier_visits) -> Option<..>`,
+/// where `earlier_visits` is how many times that position was emitted before
+/// this time, and `None` is a frame the host could not measure (no measurement
+/// is added, and the host asks `next()` again). Returns the emitted positions
+/// and the terminal step.
+fn drive_gappy<F>(mut sweep: FocusSweep, mut measure: F) -> (Vec<i32>, Step)
+where
+    F: FnMut(i32, usize) -> Option<(f64, f64, u32)>,
+{
+    let mut emitted: Vec<i32> = Vec::new();
+    for _ in 0..200 {
+        match sweep.next() {
+            Step::MoveTo(pos) => {
+                let earlier = emitted.iter().filter(|p| **p == pos).count();
+                emitted.push(pos);
+                if let Some((hfr, sd, n)) = measure(pos, earlier) {
+                    sweep.add_measurement(pos, hfr, sd, n);
+                }
+            }
+            end => return (emitted, end),
+        }
+    }
+    panic!("sweep did not terminate");
+}
+
+fn offsets(emitted: &[i32]) -> Vec<i32> {
+    emitted.iter().map(|p| p - GAP_START).collect()
+}
+
+fn gap_cfg(spread_extensions: u32) -> FocusConfig {
+    FocusConfig {
+        step_size: 56,
+        offset_steps: 4,
+        curve_fitting: CurveFitting::Hyperbolic,
+        r_squared_threshold: 0.7,
+        spread_extensions,
+        ..FocusConfig::default()
+    }
+}
+
+/// The 2026-10-19 field: a hyperbola with a 3.3 px waist at `GAP_START`.
+fn gap_field(pos: i32) -> (f64, f64, u32) {
+    let d = (pos - GAP_START) as f64;
+    ((3.3f64 * 3.3 + (0.106 * d) * (0.106 * d)).sqrt(), 0.1, 30)
+}
+
+/// The outer three positions fail their first visit (a satellite, a gust) and
+/// measure on any later one.
+fn outer_points_lost_once(pos: i32, earlier: usize) -> Option<(f64, f64, u32)> {
+    let lost = [224, 168, 112].contains(&(pos - GAP_START));
+    if lost && earlier == 0 {
+        None
+    } else {
+        Some(gap_field(pos))
+    }
+}
+
+#[test]
+fn spread_extensions_zero_is_nina() {
+    let (emitted, end) = drive_gappy(
+        FocusSweep::new(gap_cfg(0), GAP_START),
+        outer_points_lost_once,
+    );
+    assert_eq!(offsets(&emitted), [224, 168, 112, 56, 0, 0]);
+    assert!(
+        matches!(end, Step::Failed(FailReason::NotEnoughSpread)),
+        "{end:?}"
+    );
+}
+
+#[test]
+fn one_extension_cannot_make_a_second_side() {
+    // One point on each side is still no side (a side needs two), so the one
+    // extra position only moves the failure one position later.
+    let (emitted, end) = drive_gappy(
+        FocusSweep::new(gap_cfg(1), GAP_START),
+        outer_points_lost_once,
+    );
+    assert_eq!(offsets(&emitted), [224, 168, 112, 56, 0, -56, 0]);
+    assert!(
+        matches!(end, Step::Failed(FailReason::NotEnoughSpread)),
+        "{end:?}"
+    );
+}
+
+#[test]
+fn two_extensions_reach_a_fit() {
+    let (emitted, end) = drive_gappy(
+        FocusSweep::new(gap_cfg(2), GAP_START),
+        outer_points_lost_once,
+    );
+    let got = offsets(&emitted);
+    assert_eq!(
+        got[..got.len().min(7)],
+        [224, 168, 112, 56, 0, -56, -112],
+        "{emitted:?}"
+    );
+    assert!(matches!(end, Step::Done(_)), "{end:?}");
+}
+
+#[test]
+fn extensions_never_leave_the_configured_span() {
+    // Reverse sweep (Overshoot with only IN backlash): the initial pass runs
+    // start-112, start-56, start, and a hole in the middle leaves the lowest
+    // point a whole span below the start. The first extension would go to
+    // -168, past the span of 2 * 56, so the sweep fails there instead.
+    let cfg = FocusConfig {
+        step_size: 56,
+        offset_steps: 2,
+        curve_fitting: CurveFitting::Hyperbolic,
+        r_squared_threshold: 0.7,
+        backlash_in: 100,
+        backlash_out: 0,
+        spread_extensions: 2,
+        ..FocusConfig::default()
+    };
+    assert!(cfg.reverse_sweep());
+    let (emitted, end) = drive_gappy(FocusSweep::new(cfg, GAP_START), |pos, _| {
+        (pos - GAP_START != -56).then(|| gap_field(pos))
+    });
+    assert_eq!(offsets(&emitted), [-112, -56, 0, 0], "{emitted:?}");
+    assert!(
+        matches!(end, Step::Failed(FailReason::NotEnoughSpread)),
+        "{end:?}"
+    );
+}
+
+#[test]
+fn a_flat_curve_that_measured_everywhere_still_fails_at_once() {
+    let flat = |_pos: i32, _earlier: usize| Some((3.0, 0.1, 30));
+    let (plain, plain_end) = drive_gappy(FocusSweep::new(gap_cfg(0), GAP_START), flat);
+    let (extended, end) = drive_gappy(FocusSweep::new(gap_cfg(2), GAP_START), flat);
+    assert!(
+        matches!(plain_end, Step::Failed(FailReason::NotEnoughSpread)),
+        "{plain_end:?}"
+    );
+    assert!(
+        matches!(end, Step::Failed(FailReason::NotEnoughSpread)),
+        "{end:?}"
+    );
+    assert_eq!(
+        extended, plain,
+        "the option changed what a flat sweep emits"
+    );
+}

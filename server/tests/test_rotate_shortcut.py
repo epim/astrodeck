@@ -10,7 +10,7 @@ the last panel: the centring solve at the end of every hop calibrates the
 rotator (``sky_angle.note_solved_rotation``), and nothing turns it between
 panels.
 
-The shortcut skips the rotate solve when all three hold:
+The shortcut skips the rotate solve when all five hold:
 
 * the rotator is CALIBRATED: the newest sky-angle record (``hub.last_sky_angle``)
   says calibrated, and it is this rotator's calibration (the rotator object is
@@ -20,7 +20,10 @@ The shortcut skips the rotate solve when all three hold:
 * it already READS the target within ``RotatorConfig.tolerance_deg``, MOD 180.
   A centred rectangle turned half a turn covers the same sky (5.7), and a
   meridian flip turns the field 180 degrees under a rotator that never moved,
-  so without the mod the shortcut would miss every hop after a flip.
+  so without the mod the shortcut would miss every hop after a flip;
+* that calibration is FRESH (#1389): its record carries a usable time and the
+  solve was exposed no more than ``hub.ROTATE_SHORTCUT_MAX_AGE_S`` ago;
+* the camera-turn watch (``rotator_watch``) holds NO WARNING OR STOP (#1389).
 
 Every case counts the SOLVER'S calls on the simulator, told apart by the file
 each path writes (``_solve/rotsync-<token>.fits`` for the calibration below,

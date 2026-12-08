@@ -132,7 +132,8 @@ async def test_a_failed_sweep_then_a_refused_solve_sweeps_again(
     """The focuser forgot its position, the ladder's sweep finds no focus
     and puts the drawtube back where it began, and the plate solve then
     refuses the tick. Nothing measured the focuser, so the fingerprint
-    still distrusts it, and the next tick, ten minutes later, sweeps again,
+    still distrusts it, and the next ladder that starts with a tracking
+    mount, ten minutes later, sweeps again,
     from the same forgotten position.
 
     Mutant "vouch unconditionally" (the ``success`` guard before the
@@ -152,6 +153,12 @@ async def test_a_failed_sweep_then_a_refused_solve_sweeps_again(
     assert began == [FORGOT_AT] and len(said) == 1, (
         f"premise: the first tick swept once and the sweep found no focus: "
         f"sweeps began at {began}, lines {said}")
+    # The refused ladder left the mount parked. A parked mount's sweep now
+    # waits for the re-centre (#1361, pinned in
+    # test_1361_deferred_resume_sweep.py); the focuser is this test's
+    # subject, so the mount is tracking again when the next ladder starts.
+    await rig.devices["telescope"].unpark()
+    await rig.devices["telescope"].set_tracking(True)
     arm._retry_at = 0.0                     # ten minutes pass
     await arm.tick()
     trusted = fp_mod.verdict(focuser_position=FORGOT_AT).focus_trusted

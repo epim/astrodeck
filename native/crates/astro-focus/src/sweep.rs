@@ -68,6 +68,10 @@ pub enum FailReason {
     HfrWorseThanStart,
     /// The required fit could not be produced (too few usable points).
     FitUnavailable,
+    /// A position the extension stage asked for was handed out
+    /// `max_unmeasured_tries` times without a measurement (host extension, off
+    /// by default).
+    NoMeasurement,
 }
 
 /// A buffered per-point measurement from the host.
@@ -143,6 +147,18 @@ pub struct FocusSweep {
     /// the lower bound cannot loop forever.
     hit_focuser_zero: bool,
 
+    /// The point count at which a sweep that is still without a side gives up
+    /// ([`FocusConfig::spread_extensions`]); decided once, the first time the
+    /// extension stage finds no side, so a repeated `next()` cannot spend it.
+    spread_limit: Option<usize>,
+    /// Consecutive times the extension position was handed out and came back
+    /// unmeasured ([`FocusConfig::max_unmeasured_tries`]).
+    unmeasured_tries: u32,
+    /// The extension position most recently handed out.
+    last_extension_target: i32,
+    /// The position and count a `NoMeasurement` failure was declared at.
+    stuck: Option<(i32, u32)>,
+
     final_point: Option<(f64, f64)>,
     final_fits: Option<FocusFits>,
     final_move: i32,
@@ -171,6 +187,10 @@ impl FocusSweep {
             last_initial_point: None,
             caps_used: 0,
             hit_focuser_zero: false,
+            spread_limit: None,
+            unmeasured_tries: 0,
+            last_extension_target: start_position,
+            stuck: None,
             final_point: None,
             final_fits: None,
             final_move: start_position,
@@ -190,6 +210,12 @@ impl FocusSweep {
     /// the machine is now running, so a host can say what the sweep became.
     pub fn geometry(&self) -> (i32, i32) {
         (self.cfg.step_size, self.cfg.offset_steps)
+    }
+
+    /// The position and try count a `NoMeasurement` failure was declared at:
+    /// what the host reports as "no measurement at N after K tries".
+    pub fn stuck(&self) -> Option<(i32, u32)> {
+        self.stuck
     }
 
     /// The focus points collected so far (position-sorted).
@@ -248,6 +274,12 @@ impl FocusSweep {
     /// Named `next` per the sweep protocol; it is not an [`Iterator`].
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Step {
+        if self.last_measurement.is_some() {
+            self.unmeasured_tries = 0;
+        } else if self.stage == Stage::Extending && self.pending == PendingKind::Point {
+            // The position handed out last time came back unmeasured.
+            self.unmeasured_tries += 1;
+        }
         if self.pending == PendingKind::Point && self.last_measurement.is_none() {
             self.cap_outer_point();
         }
@@ -390,11 +422,25 @@ impl FocusSweep {
                 return self.decide();
             }
         };
+
+        // A position handed out `max_unmeasured_tries` times without a
+        // measurement coming back ends the sweep, before anything below can
+        // hand it out again (host extension, off by default).
+        let tries = self.cfg.max_unmeasured_tries;
+        if tries > 0 && self.unmeasured_tries >= tries {
+            self.stuck = Some((self.last_extension_target, self.unmeasured_tries));
+            self.fail_reason = Some(FailReason::NoMeasurement);
+            self.stage = Stage::RestoreFail;
+            return self.decide();
+        }
+
         let left = trend.left.points.len() as i32;
         let right = trend.right.points.len() as i32;
 
-        // No spread on either side -> hard fail, no reattempt (dossier §3.1).
-        if left == 0 && right == 0 {
+        // No spread on either side -> hard fail, no reattempt (dossier §3.1),
+        // unless `spread_extensions` allows further points.
+        let no_spread = left == 0 && right == 0;
+        if no_spread && self.points.len() >= self.spread_limit() {
             self.fail_reason = Some(FailReason::NotEnoughSpread);
             self.stage = Stage::RestoreFail;
             return self.decide();
@@ -445,8 +491,38 @@ impl FocusSweep {
             return self.decide();
         };
 
+        // The allowance never takes the sweep past its configured span.
+        if no_spread && (target - self.start).abs() > self.cfg.offset_steps * self.cfg.step_size {
+            self.fail_reason = Some(FailReason::NotEnoughSpread);
+            self.stage = Stage::RestoreFail;
+            return self.decide();
+        }
+
         self.pending = PendingKind::Point;
+        self.last_extension_target = target;
         Step::MoveTo(target)
+    }
+
+    /// The point count at which a sweep that still has no side gives up. It is
+    /// fixed the first time the extension stage finds no side, from the points
+    /// then measured, and not counted per call: a host that asks again without
+    /// a measurement (`max_unmeasured_tries`) re-enters with the same count and
+    /// must not spend the allowance. The allowance applies only when at least
+    /// two points measured and at least one initial position did not, so a
+    /// flat curve that measured everywhere still fails at once.
+    fn spread_limit(&mut self) -> usize {
+        let n = self.points.len();
+        if let Some(limit) = self.spread_limit {
+            return limit;
+        }
+        let eligible = self.cfg.spread_extensions > 0 && n >= 2 && n < self.sweep_positions.len();
+        let limit = if eligible {
+            n + self.cfg.spread_extensions as usize
+        } else {
+            n
+        };
+        self.spread_limit = Some(limit);
+        limit
     }
 
     fn decide_validate(&mut self) -> Step {
@@ -522,6 +598,9 @@ impl FocusSweep {
             self.sweep_positions.clear();
             self.sweep_idx = 0;
             self.hit_focuser_zero = false;
+            self.spread_limit = None;
+            self.unmeasured_tries = 0;
+            self.stuck = None;
             self.final_point = None;
             self.final_fits = None;
             self.stage = Stage::Init;
@@ -1031,5 +1110,231 @@ mod tests {
         assert_eq!(capped_geometry(0, 4, 25), None);
         // The side count never rises past the configured one.
         assert_eq!(capped_geometry(300, 1, 25), Some((150, 1)));
+    }
+
+    // ---- a host that never measures an extension position (#1396) ----
+
+    fn tries_cfg(max_unmeasured_tries: u32) -> FocusConfig {
+        FocusConfig {
+            max_unmeasured_tries,
+            ..cfg()
+        }
+    }
+
+    fn move_of(step: Step) -> i32 {
+        match step {
+            Step::MoveTo(p) => p,
+            other => panic!("expected a MoveTo, got {other:?}"),
+        }
+    }
+
+    /// Measure the whole initial pass (every position at or above `start`) and
+    /// return the first extension position: the low side, `start - STEP`.
+    fn reach_the_extension(sweep: &mut FocusSweep, start: i32) -> i32 {
+        let curve = hyperbola(start);
+        for _ in 0..100 {
+            let pos = move_of(sweep.next());
+            if pos < start {
+                return pos;
+            }
+            let (hfr, sd, n) = curve(pos);
+            sweep.add_measurement(pos, hfr, sd, n);
+        }
+        panic!("the initial pass never ended");
+    }
+
+    #[test]
+    fn an_extension_position_that_never_measures_fails_after_k_tries() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let p = reach_the_extension(&mut sweep, start);
+        assert_eq!(p, start - STEP);
+
+        let mut emitted = vec![p];
+        let mut end = None;
+        for _ in 0..100 {
+            match sweep.next() {
+                Step::MoveTo(pos) => emitted.push(pos),
+                Step::Failed(reason) => {
+                    end = Some(reason);
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(
+            emitted,
+            [p, p, p, start],
+            "three hand-outs, then the restore"
+        );
+        assert_eq!(end, Some(FailReason::NoMeasurement));
+        assert_eq!(sweep.stuck(), Some((p, 3)));
+        assert_eq!(sweep.pending_kind(), PendingKind::None);
+    }
+
+    #[test]
+    fn k_minus_one_unmeasured_then_a_measurement_goes_on() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let p = reach_the_extension(&mut sweep, start);
+        assert_eq!(move_of(sweep.next()), p);
+        assert_eq!(move_of(sweep.next()), p);
+
+        let (hfr, sd, n) = hyperbola(start)(p);
+        sweep.add_measurement(p, hfr, sd, n);
+        match sweep.next() {
+            Step::MoveTo(next) => assert_ne!(next, p, "the machine went on"),
+            Step::Done(_) => {}
+            Step::Failed(reason) => panic!("failed {reason:?} after a measurement"),
+        }
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    #[test]
+    fn the_count_restarts_after_a_measurement() {
+        let start = 12_000;
+        let curve = hyperbola(start);
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let mut p = reach_the_extension(&mut sweep, start);
+        for _ in 0..2 {
+            // Two positions in a row, each handed out three times in all: two
+            // unmeasured returns and a measurement. Neither reaches K.
+            assert_eq!(move_of(sweep.next()), p);
+            assert_eq!(move_of(sweep.next()), p);
+            let (hfr, sd, n) = curve(p);
+            sweep.add_measurement(p, hfr, sd, n);
+            p = match sweep.next() {
+                Step::MoveTo(next) => next,
+                other => panic!("expected the next extension position, got {other:?}"),
+            };
+            assert!(p < start, "an extension position below the start: {p}");
+        }
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    #[test]
+    fn with_the_option_off_the_machine_repeats_as_today() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(cfg(), start);
+        let p = reach_the_extension(&mut sweep, start);
+        for _ in 0..50 {
+            assert_eq!(move_of(sweep.next()), p);
+        }
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    #[test]
+    fn a_peek_does_not_count() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let p = reach_the_extension(&mut sweep, start);
+        assert_eq!(move_of(sweep.next()), p, "the second hand-out");
+        for _ in 0..10 {
+            let _ = sweep.peek_next(p, 9.0, 0.1, 30);
+            let _ = sweep.peek_next(p, 0.0, 0.1, 0);
+        }
+        assert_eq!(
+            move_of(sweep.next()),
+            p,
+            "ten peeks later the third hand-out still comes, not the failure"
+        );
+    }
+
+    #[test]
+    fn the_initial_pass_skip_is_not_a_repeat() {
+        // Three unmeasured initial positions in a row are skipped, as NINA
+        // does; they are not one position handed out again.
+        let start = 12_000;
+        let curve = hyperbola(start);
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let mut end = None;
+        for _ in 0..100 {
+            match sweep.next() {
+                Step::MoveTo(pos) => {
+                    if pos == start + 4 * STEP || pos == start + 3 * STEP {
+                        let (hfr, sd, n) = curve(pos);
+                        sweep.add_measurement(pos, hfr, sd, n);
+                    }
+                }
+                Step::Failed(reason) => {
+                    end = Some(reason);
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(end, Some(FailReason::NotEnoughSpread));
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    // ---- a pass that lost its outer points tries further positions (#1370) ----
+
+    fn spread_cfg(spread_extensions: u32) -> FocusConfig {
+        FocusConfig {
+            step_size: 56,
+            offset_steps: 4,
+            curve_fitting: CurveFitting::Hyperbolic,
+            r_squared_threshold: 0.7,
+            spread_extensions,
+            ..FocusConfig::default()
+        }
+    }
+
+    /// The field of `capping_cfg`: a hyperbola with a 3.3 px waist at
+    /// `CAP_START`.
+    fn field_hfr(pos: i32) -> f64 {
+        let d = (pos - CAP_START) as f64;
+        (3.3f64 * 3.3 + (0.106 * d) * (0.106 * d)).sqrt()
+    }
+
+    /// Measure only the offsets +56 and 0 of that field.
+    fn measure_the_inner_two(sweep: &mut FocusSweep, pos: i32) {
+        if pos == CAP_START + 56 || pos == CAP_START {
+            sweep.add_measurement(pos, field_hfr(pos), 0.1, 30);
+        }
+    }
+
+    /// Drive the five initial emissions (+224 down to 0) and return the sweep
+    /// with its next step, the first extension position (offset -56).
+    fn pass_that_lost_its_outer_points(cfg: FocusConfig) -> (FocusSweep, Step) {
+        let mut sweep = FocusSweep::new(cfg, CAP_START);
+        for _ in 0..5 {
+            let pos = move_of(sweep.next());
+            measure_the_inner_two(&mut sweep, pos);
+        }
+        let first = sweep.next();
+        (sweep, first)
+    }
+
+    #[test]
+    fn repeating_next_without_a_measurement_does_not_spend_the_allowance() {
+        let (mut sweep, first) = pass_that_lost_its_outer_points(spread_cfg(2));
+        let p = move_of(first);
+        assert_eq!(p, CAP_START - 56);
+        for _ in 0..4 {
+            assert_eq!(move_of(sweep.next()), p, "the same position, not a failure");
+        }
+        sweep.add_measurement(p, field_hfr(p), 0.1, 30);
+        assert_eq!(
+            move_of(sweep.next()),
+            CAP_START - 112,
+            "the measurement moved the machine on to the second extension"
+        );
+    }
+
+    #[test]
+    fn a_reattempt_forgets_the_spread_limit() {
+        let cfg = FocusConfig {
+            total_number_of_attempts: 2,
+            ..spread_cfg(2)
+        };
+        let (mut sweep, first) = pass_that_lost_its_outer_points(cfg);
+        assert_eq!(move_of(first), CAP_START - 56);
+        assert_eq!(sweep.spread_limit, Some(4), "two points measured, plus two");
+
+        sweep.fail_or_reattempt(FailReason::RSquaredBelowThreshold);
+        assert_eq!(sweep.attempt(), 2);
+        assert!(sweep.spread_limit.is_none());
+        assert!(sweep.points().is_empty());
     }
 }

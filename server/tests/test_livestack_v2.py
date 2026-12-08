@@ -87,10 +87,20 @@ def test_the_mean_of_identical_subs_is_that_sub():
 # --------------------------------------------------------- outlier rejection
 
 def _with_trail(img: np.ndarray, row: int = 70) -> np.ndarray:
-    """A satellite: one saturated row straight across the frame."""
-    out = img.copy()
-    out[row, :] = 60000
-    return out
+    """A satellite: a trail three rows wide across the frame, saturating in the
+    middle row and half as bright either side, with sensor noise on every pixel.
+
+    The trail has no equal pixels, on purpose: a real one never does. A row of
+    identical 60000s made the star list depend on the order ties were walked in
+    (#1359): the tied peaks fill the brightest few the registration offers
+    (24 of them, with the new order) and no real star gets in. Seeded, so the
+    frame is the same on every run.
+    """
+    rng = np.random.default_rng(1234)
+    out = img.astype(np.float64)
+    for r, level in ((row - 1, 0.5), (row, 1.0), (row + 1, 0.5)):
+        out[r, :] = level * 60000 + rng.normal(0.0, 500.0, out.shape[1])
+    return np.clip(out, 0, 65535).astype(np.uint16)
 
 
 def test_a_satellite_trail_is_kept_out_of_the_stack():

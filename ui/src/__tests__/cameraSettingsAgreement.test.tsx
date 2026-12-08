@@ -191,9 +191,11 @@ function shownFilter(dom: HTMLElement): string {
 
 await test("every surface names the filter the WHEEL is actually on", async () => {
   reset();
+  // Align is not in this list: its only solve-frame control is the speed dial,
+  // whose face carries exposure and gain and never a filter, so a face saying
+  // R over a wheel on Oiii cannot occur there (#1319 removed the FILT picker).
   for (const [name, make] of [
     ["Capture", () => React.createElement(CaptureView)],
-    ["Align", () => React.createElement(PolarView)],
   ] as const) {
     const m = mount(make());
     const face = shownFilter(m.dom);
@@ -223,16 +225,14 @@ await test("a filter pinned on Align is never rendered as the wheel's position",
     // 3. THE BUG. Capture must not now disagree with Align about the wheel.
     const capture = mount(React.createElement(CaptureView));
     const captureFace = shownFilter(capture.dom);
-    const alignFace = shownFilter(align.dom);
     capture.close();
     align.close();
-    assert.ok(captureFace.includes("Oiii") && alignFace.includes("Oiii"),
-      `Align says "${alignFace}", Capture says "${captureFace}" — one wheel, ` +
-      "two answers.");
-    // 4. And the pin is still visible on Align, or the operator has no way to
-    //    know R will be asserted the moment the run starts.
-    assert.match(alignFace, /R/,
-      "the pin vanished — a silent wheel move is queued and nothing says so");
+    assert.ok(captureFace.includes("Oiii"),
+      `Capture says "${captureFace}" after a pin of R on Align — it must name ` +
+      "the wheel, which is on Oiii.");
+    // The pin is visible on Align only inside the opened FILT ring (the strip's
+    // picker, which carried a face for it, is gone from this screen), so the
+    // Align face has no filter to disagree with.
   });
 
 // ================================================== the server reaches a cold screen
@@ -255,7 +255,9 @@ await test("no imaging setting starts from a hardcoded default", async () => {
     const want = server[scope];
     const exp = shown(m.dom, "exposure_s");
     const gain = shown(m.dom, "gain");
-    const bin = shown(m.dom, "binning");
+    // The Align dial's closed face names exposure and gain only; binning is a
+    // ring behind it, so Align is graded on those two.
+    const bin = name === "Align" ? String(want.binning) : shown(m.dom, "binning");
     m.close();
     assert.match(exp, new RegExp(String(want.exposure_s)),
       `${name} ignored the server's exposure (${want.exposure_s}) and showed ` +
@@ -268,16 +270,84 @@ await test("no imaging setting starts from a hardcoded default", async () => {
 });
 
 await test("the Align screen's offset is REACHABLE, not just stored", async () => {
-  // It was reachable only through the radial dial on the reticle, which hides
-  // itself entirely on a stage under 124 px — i.e. on a phone, which is what
-  // polar alignment is done from.
+  // The dial over the reticle is the Align screen's ONLY set of solve-frame
+  // controls (#1319). Offset is its typed-entry category: open the disc, open
+  // the category, and the field holds the server's value.
   reset({ solve: { exposure_s: 53, gain: 17, offset: 13, binning: 4, filter: null } });
   const align = mount(React.createElement(PolarView));
-  const offs = align.dom.querySelector('[data-picker="OFFS"] [data-picker-summary]');
-  align.close();
-  assert.ok(offs, "the Align screen offers no reachable offset control");
-  assert.match((offs!.textContent ?? "").trim(), /13/);
+  try {
+    assert.equal(align.dom.querySelector('[data-picker="OFFS"]'), null,
+      "the strip's offset picker is back: a second set of solve-frame controls");
+    assert.equal(align.dom.querySelector(
+      '[role="group"][aria-label="solve frame settings"]'), null,
+    "the strip carries the solve-frame group again");
+    const disc: any = align.dom.querySelector("[data-dial-disc]");
+    assert.ok(disc, "the Align screen offers no speed dial");
+    act(() => { disc.click(); });
+    const chip: any = align.dom.querySelector('[data-dial-item="offset"]');
+    assert.ok(chip, "the dial has no offset category");
+    act(() => { chip.click(); });
+    const field: any = align.dom.querySelector(
+      '[data-dial-entry] input[aria-label$="value"]');
+    assert.ok(field, "the offset category opened no entry field");
+    assert.equal(field.value, "13");
+  } finally {
+    align.close();
+  }
 });
+
+await test("the Align dial offers only the bins the camera has", async () => {
+  reset();
+  useStore.setState({
+    status: { ...STATUS, camera: { max_bin: 2, max_gain: 500 } },
+  } as any);
+  const align = mount(React.createElement(PolarView));
+  try {
+    const disc: any = align.dom.querySelector("[data-dial-disc]");
+    assert.ok(disc, "no speed dial on the Align screen");
+    act(() => { disc.click(); });
+    act(() => {
+      (align.dom.querySelector('[data-dial-item="binning"]') as any).click();
+    });
+    const keys = Array.from(align.dom.querySelectorAll("[data-dial-item]"))
+      .map((b) => (b as any).getAttribute("data-dial-item"))
+      .filter((k) => k !== "__back");
+    assert.equal(JSON.stringify(keys), JSON.stringify(["1", "2"]),
+      `the dial offers ${JSON.stringify(keys)} on a camera that stops at 2x2`);
+  } finally {
+    align.close();
+  }
+});
+
+await test("a short Align stage locks the dial without naming the removed row",
+  async () => {
+    reset();
+    const realObserver = g.ResizeObserver;
+    // A stage 90 px tall cannot open the arc (DIAL_MIN_R); the observer reports
+    // it the moment the dial starts watching, as cameraDialDom does.
+    g.ResizeObserver = class {
+      cb: any;
+      constructor(cb: any) { this.cb = cb; }
+      observe() { this.cb([{ contentRect: { width: 420, height: 90 } }]); }
+      unobserve() {}
+      disconnect() {}
+    };
+    try {
+      const align = mount(React.createElement(PolarView));
+      try {
+        const face: any = align.dom.querySelector("[data-dial-locked]");
+        assert.ok(face, "a 90 px stage did not lock the dial");
+        const reason = face.querySelector("[aria-label]")
+          ?.getAttribute("aria-label") ?? "";
+        assert.ok(!/solve-frame row/.test(reason),
+          `the reason sends the operator to a row that is gone: ${reason}`);
+      } finally {
+        align.close();
+      }
+    } finally {
+      g.ResizeObserver = realObserver;
+    }
+  });
 
 // ================================================ the session does not own them
 

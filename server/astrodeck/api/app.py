@@ -152,7 +152,7 @@ from ..naming import sanitize_component
 from ..plans import PLAN_SCHEMA, PlanUnreadable, plan_library
 from .. import power_guard
 from ..guide.scale import guide_scale_for
-from ..profiles import Profile, profiles, redact_profile
+from ..profiles import Profile, ProfileUnreadable, profiles, redact_profile
 from ..provenance import effective_config
 # The flows package is imported by SUBMODULE. flows/__init__ re-exports only
 # doctor/models/nodes — it predates five of the nine modules — so
@@ -1581,6 +1581,17 @@ def _freeze_saved_version(plan_saved_ts: float | None) -> None:
 #: tests/test_h4_recoverable_says_why.py).
 RESTART_END_REASON = "restart"
 
+#: The words a run's ``end_cause`` carries when ``engine.abort`` is called by
+#: a route that is not the STOP button (#1357): what the operator did that
+#: ended it. Fixed vocabulary, ASCII, no figure and no site value, so the
+#: engine's own clip leaves them as they are. The STOP button passes none and
+#: gets the engine's default (``_CAUSE_OPERATOR``), so those words are not
+#: copied here (tests/test_1357_cause_on_the_remaining_surfaces.py).
+ABORT_CAUSE_DISCONNECT = "the rig was disconnected"
+ABORT_CAUSE_CONNECT_RIG = "a different rig was connected"
+ABORT_CAUSE_PROFILE_APPLY = "a profile was applied"
+ABORT_CAUSE_PROFILE_ACTIVATE = "a profile was activated"
+
 
 def _why_dormant(session: Session,
                  last: SessionReport | None) -> str | None:
@@ -1623,6 +1634,17 @@ def _why_dormant(session: Session,
     if session.crash_resumes >= 1:
         return RESTART_END_REASON
     return None
+
+
+def _dormant_cause(last: SessionReport | None) -> str | None:
+    """The words behind ``_why_dormant``'s ``end_reason``, from the same last
+    report (#1357): the report's ``end_cause``, only when the report recorded
+    an ending. The restart evidence and an unfinalized report carry no
+    ending of their own, so they carry no cause either."""
+    if last is None or not (isinstance(last.end_reason, str) and last.end_reason):
+        return None
+    cause = last.end_cause
+    return cause if isinstance(cause, str) and cause else None
 
 
 def _spawn(name: str, coro, *, replace: bool = False) -> dict:
@@ -1813,7 +1835,10 @@ def _place_hint(lat: float, lon: float) -> str:
 def _profile_exists(profile_id: str) -> bool:
     """True only if a stored profile with this id already exists. Any lookup
     failure — missing file, or the FIX-A path-traversal guard raising — counts
-    as "does not exist", so a malicious id can never be honored as an upsert."""
+    as "does not exist", so a malicious id can never be honored as an upsert.
+    That includes a file that is there and damaged: ``save_profile`` mints a
+    fresh id for it rather than overwrite what nobody has read. Activate no
+    longer asks this (#1376): it tells a damaged profile from a missing one."""
     try:
         profiles.get(profile_id)
         return True
@@ -4809,7 +4834,7 @@ def create_app(*, bind_host: str | None = None,
                 "the mount", disarm=True)
             await _wait_for_the_ladder()
         if body.force and engine.running:
-            await engine.abort()
+            await engine.abort(cause=ABORT_CAUSE_CONNECT_RIG)
         try:
             return await hub.connect_rigspec(spec)
         except DeviceError as e:
@@ -4838,7 +4863,7 @@ def create_app(*, bind_host: str | None = None,
             "mount", disarm=True)
         await _wait_for_the_ladder()
         if engine.running:
-            await engine.abort()
+            await engine.abort(cause=ABORT_CAUSE_DISCONNECT)
         await hub.disconnect_all()
         return {"ok": True}
 
@@ -6482,6 +6507,8 @@ def create_app(*, bind_host: str | None = None,
                 redact_profile(profiles.get(profile_id)), principal)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
 
     @app.post("/api/profiles", dependencies=[Depends(require(CAP_CONFIG_BACKEND))])
     @declare(CAP_CONFIG_BACKEND)
@@ -6511,6 +6538,8 @@ def create_app(*, bind_host: str | None = None,
             row = await asyncio.to_thread(profiles.rename, profile_id, body.name)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         invalidate = getattr(hub, "invalidate_profile_cache", None)
         if callable(invalidate):
             invalidate()
@@ -6546,6 +6575,8 @@ def create_app(*, bind_host: str | None = None,
                 providers=body.providers, optics=body.optics)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         invalidate = getattr(hub, "invalidate_profile_cache", None)
         if callable(invalidate):
             invalidate()
@@ -6586,6 +6617,8 @@ def create_app(*, bind_host: str | None = None,
                 profiles.set_providers, profile_id, body.providers)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         except ValueError as e:
             # Same 422 contract the global providers route has, so one client-side
             # error path covers both layers.
@@ -6624,6 +6657,8 @@ def create_app(*, bind_host: str | None = None,
             prof = profiles.get(profile_id)
         except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         # Apply is destructive (disconnects the current rig). Refuse if anything
         # is actively running unless forced; the engine is aborted app-side.
         # Auto-resume's recovery ladder is running too (#238): refused
@@ -6638,7 +6673,7 @@ def create_app(*, bind_host: str | None = None,
                 "re-centring the mount", disarm=True)
             await _wait_for_the_ladder()
         if force and engine.running:
-            await engine.abort()
+            await engine.abort(cause=ABORT_CAUSE_PROFILE_APPLY)
         # Route through _spawn_connect (NOT _spawn): apply_profile's first step is
         # a full teardown, and _spawn would park this driver in hub._busy["profile"]
         # — which the teardown's busy-cancel loop then cancels, so apply always
@@ -6659,7 +6694,9 @@ def create_app(*, bind_host: str | None = None,
         rig that can't come up doesn't strand the pointer (boot will still
         degrade-connect it - intended).
 
-        404 when the id is unknown; 409 when a sequence / capture loop / polar
+        404 when the id is unknown; 422 with code ``unreadable`` and the list
+        row's own sentence when the file is there and is damaged (#1376), before
+        a ``force`` touches the run; 409 when a sequence / capture loop / polar
         alignment is running and ``force`` is not set (the connect is destructive
         - it disconnects the current rig). Auto-resume's recovery ladder counts
         as running (#238); forced, it is stopped with its session disarmed and
@@ -6700,8 +6737,12 @@ def create_app(*, bind_host: str | None = None,
                           f"{CAP_CONFIG_BACKEND}: it stops the run and "
                           f"disarms auto-resume",
                 "code": "forbidden"})
-        if not _profile_exists(profile_id):
+        try:
+            profiles.get(profile_id)
+        except (KeyError, FileNotFoundError):
             raise HTTPException(404, "profile not found")
+        except ProfileUnreadable as e:
+            raise HTTPException(422, detail={"detail": e.reason, "code": e.code})
         busy = _teardown_busy_detail()
         if busy is not None and not force:
             raise HTTPException(409, detail={"detail": busy, "code": "running"})
@@ -6711,7 +6752,7 @@ def create_app(*, bind_host: str | None = None,
                 "re-centring the mount", disarm=True)
             await _wait_for_the_ladder()
         if force and engine.running:
-            await engine.abort()
+            await engine.abort(cause=ABORT_CAUSE_PROFILE_ACTIVATE)
         return _spawn_connect(hub.connect_profile_id(profile_id))
 
     # -------------------------------------------------------------------- plans
@@ -11803,6 +11844,11 @@ def create_app(*, bind_host: str | None = None,
         from this and nothing else; before #487 it said "The server
         restarted" after every ending, a STOP too.
 
+        ``end_cause`` (#1357) is the words behind it, from the same report
+        (``_dormant_cause``): null for the restart evidence and for a report
+        that recorded no ending. The key is always present, so the cards say
+        what ended the run and not only which kind of ending it was.
+
         The report is read OFF THE LOOP: ``SessionReporter.read`` retries a
         refused read with sleeps (#370, #477). A read that raises (the ACL
         layer's refusal) is no report here, and the card still appears: a
@@ -11821,7 +11867,8 @@ def create_app(*, bind_host: str | None = None,
         return {"recoverable": True, "session_id": s.id, "name": s.name,
                 "frames_done": sum(s.done_map().values()),
                 "frames_total": s.plan.total_frames(), "ts": s.updated_ts,
-                "end_reason": _why_dormant(s, last)}
+                "end_reason": _why_dormant(s, last),
+                "end_cause": _dormant_cause(last)}
 
     @app.post("/api/sequence/recover", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT, reaches={"SequenceEngine.start"})

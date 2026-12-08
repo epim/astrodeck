@@ -18,7 +18,9 @@ A job is already green only when ALL of these hold:
   - the API lists a completed ci.yml run for event pull_request whose head_sha is
     HEAD^2 (when several exist, the newest by run number decides);
   - in that run's latest attempt the same job concluded success. A matrix job
-    needs every leg to be success. A job the run skipped is not green.
+    needs every leg to be success. A job the run skipped is not green. A job that
+    calls a workflow is listed as `<job> / <called job>`; every such job needs to
+    be success.
 
 The rule is fail open: a missing token, an API error or a malformed answer,
 a job that is not in the answer, a run still in progress: the job runs. A job
@@ -121,12 +123,19 @@ def pull_request_run(answer: object, pr_head: str) -> tuple[dict | None, str]:
     return newest, ""
 
 
+def _is_leg(name: str, job: str) -> bool:
+    """`name`, a job as the run lists it, is one of `job`'s legs: the job itself, a matrix
+    leg `job (...)`, or a job of the workflow it calls, which GitHub lists as
+    `job / <called job>` (and `job / <called job> (...)` for a matrix inside it)."""
+    return name == job or name.startswith(job + " (") or name.startswith(job + " / ")
+
+
 def job_refusal(job: str, run: dict, answer: object) -> str | None:
     """Why this job's result in the run is not a pass, or None when every leg passed."""
     jobs = answer["jobs"]
     if len(jobs) != answer["total_count"]:
         return "the run's job list is incomplete"
-    legs = [j for j in jobs if j["name"] == job or j["name"].startswith(job + " (")]
+    legs = [j for j in jobs if _is_leg(j["name"], job)]
     if not legs:
         return "the pull request run has no job %s" % job
     for leg in legs:

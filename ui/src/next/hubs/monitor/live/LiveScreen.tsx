@@ -365,6 +365,7 @@ export function LiveScreen(): JSX.Element {
       providers,
       seqState: stoppedByUser ? undefined : state,
       endReason: stoppedByUser ? undefined : seq.end_reason,
+      endCause: stoppedByUser ? undefined : seq.end_cause,
       wsConnected,
       telemetryStale,
       // #894: the sun watch's own state, so "Night looks OK" cannot print
@@ -373,7 +374,7 @@ export function LiveScreen(): JSX.Element {
       mountConnected: !!status?.connected?.telescope?.connected,
     }),
     [safety, weather, status, backendLinks, bootConnectFailed, providers, state, seq.end_reason,
-      wsConnected, telemetryStale, runActive, stoppedByUser],
+      seq.end_cause, wsConnected, telemetryStale, runActive, stoppedByUser],
   );
   // Mirrors the server's own gate (weather.py tick: `enabled and not
   // site.is_default`) - an enabled monitor on a default (0,0) site fetches

@@ -18,12 +18,15 @@ and not that the harness cannot see the rule fire.
 
 No test waits on a real long sleep: the silent rule's constants are patched down
 (the sim's overhead EMA is about 10 s, so the production formula would need a
-30 s pause), and the watchdog is asked directly with a pause moved into the past.
+30 s pause), a pause or a stall is 60 virtual seconds made by advancing the
+clock the engine reads, and the watchdog is asked directly with a pause moved
+into the past.
 """
 from __future__ import annotations
 
 import asyncio
 import time
+import types
 
 import pytest
 
@@ -35,6 +38,37 @@ from astrodeck.hub import Hub
 from astrodeck.sequence import ExposureStep, SequenceEngine, SequencePlan, Target
 
 pytestmark = pytest.mark.asyncio
+
+_REAL_TIME = time.time
+
+#: Virtual seconds. A pause or a stall is made by advancing the engine's clock by
+#: this much, not by waiting, so it outlasts the silent bound (floor 30 s below)
+#: whatever the machine does with the real milliseconds around it (#1422).
+PAUSE_S = 60.0
+STALL_S = 60.0
+
+
+class _SkewedClock(types.ModuleType):
+    """What `engine_mod.time` is in these tests: the real clock plus a skew the
+    test advances. Everything else (`monotonic`, `strftime`, ...) is the real
+    `time` module's, so the engine's own sleeps and deadlines still run on real
+    time and only the engine's reading of the wall clock moves."""
+
+    def __init__(self):
+        super().__init__("time")
+        self.skew = 0.0
+
+    def time(self) -> float:
+        return _REAL_TIME() + self.skew
+
+    def advance(self, seconds: float) -> None:
+        self.skew += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+_CLOCK = _SkewedClock()
 
 
 @pytest.fixture
@@ -110,31 +144,62 @@ def _silent_bound(eng) -> float:
                engine_mod._CAMERA_SILENT_FACTOR * expected)
 
 
+@pytest.fixture
+def frame_clock(monkeypatch):
+    """Requested by name, not autouse: the two watchdog tests at the end of the
+    file ask `time.time()` of the real clock and must not see the skew."""
+    _CLOCK.skew = 0.0
+    monkeypatch.setattr(engine_mod, "time", _CLOCK)
+    return _CLOCK
+
+
 def _shrink_the_silent_rule(monkeypatch) -> None:
-    """The production floor is 180 s and the bound is 3 x (exposure + overhead).
-    The sim's overhead EMA is about 10 s, so the formula alone would need a 30 s
-    pause. Floor 0.5 s and factor 0.01 make a 1.5 s pause the same kind of
-    pause (longer than the bound) in a test that runs in seconds."""
-    monkeypatch.setattr(engine_mod, "_CAMERA_SILENT_FLOOR_S", 0.5)
+    """Floor 30 s and factor 0.01. A 60 s pause or stall, made by advancing
+    `_CLOCK`, is longer than the bound; no real step of the plan comes near it
+    (a quiet machine: 6 to 18 ms per boundary). The bound was 0.5 s of REAL time
+    and a 0.5 s hiccup on a loaded runner tripped it a second time (#1422)."""
+    monkeypatch.setattr(engine_mod, "_CAMERA_SILENT_FLOOR_S", 30.0)
     monkeypatch.setattr(engine_mod, "_CAMERA_SILENT_FACTOR", 0.01)
 
 
+def _notice_the_park(eng, monkeypatch) -> asyncio.Event:
+    """Set when the run reaches `_checkpoint` with a pause standing, which is
+    where it blocks. `pause()` publishes `paused` at once, so the published
+    state says nothing about where the run is: a run still inside an exposure
+    banks its frame AFTER a clock advance made right after `pause()`, and that
+    frame's stamp hides the whole pause from the gate (the test would pass with
+    the stamp in `resume()` deleted: measured)."""
+    parked = asyncio.Event()
+    real = eng._checkpoint
+
+    async def checkpoint():
+        if not eng._paused.is_set():
+            parked.set()
+        return await real()
+
+    monkeypatch.setattr(eng, "_checkpoint", checkpoint)
+    return parked
+
+
 async def test_a_pause_longer_than_the_silent_bound_reconnects_nothing(
-        sim_hub, resume_on, monkeypatch):
+        sim_hub, resume_on, monkeypatch, frame_clock):
     """The stage 1 red test, promoted. An operator pause with the camera
     untouched, longer than the silent bound: the gate at the next boundary must
-    leave a camera that never stopped answering alone."""
+    leave a camera that never stopped answering alone. The pause is 60 virtual
+    seconds, made once the run is blocked in `_checkpoint`."""
     _shrink_the_silent_rule(monkeypatch)
     reconnects = _Reconnects(sim_hub, monkeypatch)
     cam = sim_hub.devices["camera"]
     eng = SequenceEngine(sim_hub)
+    parked = _notice_the_park(eng, monkeypatch)
     eng.start(_light_plan(8))
     assert await _wait(lambda: eng._frames_done >= 2)
 
     eng.pause()
-    t0 = time.time()
-    await asyncio.sleep(1.5)
-    paused_for = time.time() - t0       # asyncio.sleep can return early
+    await asyncio.wait_for(parked.wait(), 10)
+    t0 = frame_clock.time()
+    frame_clock.advance(PAUSE_S)
+    paused_for = frame_clock.time() - t0
     assert cam.connected is True
     eng.resume()
     assert paused_for > _silent_bound(eng), (
@@ -147,11 +212,11 @@ async def test_a_pause_longer_than_the_silent_bound_reconnects_nothing(
 
 
 async def test_control_a_stall_before_the_gate_does_trip_the_same_rule(
-        sim_hub, resume_on, monkeypatch):
+        sim_hub, resume_on, monkeypatch, frame_clock):
     """Positive control for the pause case: the same shrunk constants, with a
-    1 s stall injected at the boundary just before the gate and NO pause, do
-    reconnect the (healthy) camera. The rule fires on a real stall; the pause
-    case is green because the pause path re-stamps the clock."""
+    60 s stall (virtual) injected at the boundary just before the gate and NO
+    pause, do reconnect the (healthy) camera. The rule fires on a real stall; the
+    pause case is green because the pause path re-stamps the clock."""
     _shrink_the_silent_rule(monkeypatch)
     reconnects = _Reconnects(sim_hub, monkeypatch)
     eng = SequenceEngine(sim_hub)
@@ -161,9 +226,9 @@ async def test_control_a_stall_before_the_gate_does_trip_the_same_rule(
     async def stall_once():
         if eng._frames_done >= 2 and not stalled["done"]:
             stalled["done"] = True
-            t0 = time.time()
-            await asyncio.sleep(1.0)
-            stalled["s"] = time.time() - t0     # asyncio.sleep can return early
+            t0 = frame_clock.time()
+            frame_clock.advance(STALL_S)
+            stalled["s"] = frame_clock.time() - t0
         return await real_tick()
 
     monkeypatch.setattr(eng, "_frame_alerts_tick", stall_once)
@@ -173,7 +238,9 @@ async def test_control_a_stall_before_the_gate_does_trip_the_same_rule(
     assert stalled["done"], "the stall was never injected"
     assert stalled["s"] > _silent_bound(eng), (
         "premise: the stall, as measured, outlasted the silent bound")
-    assert reconnects.roles == ["camera"]
+    assert reconnects.roles == ["camera"], (
+        f"reconnects={reconnects.roles} stalled_s={stalled['s']:.1f} "
+        f"bound_s={_silent_bound(eng):.1f}")
 
 
 def _engine_running_with_a_frame_an_hour_ago(hub) -> SequenceEngine:

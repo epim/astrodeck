@@ -50,6 +50,7 @@ import astrodeck.focus.native as native_mod
 import astrodeck.sequence.engine as engine_mod
 from _flow_night import FlowRig, flow_rig  # noqa: F401
 from _group_harness import group_store  # noqa: F401
+from astrodeck.devices import fingerprint as fp_mod
 from astrodeck.focus.autofocus import AutofocusResult, assert_tracking
 from astrodeck.sequence import SequenceEngine
 from astrodeck.sequence.resume_arm import RECOVERY_AF_BINNING, ResumeArm
@@ -239,22 +240,23 @@ async def test_the_resume_sweep_gets_the_engines_probe_and_exposure_guard(
 
 async def test_a_resume_sweep_is_not_run_on_a_stopped_mount(
         rig, monkeypatch, bus_lines):
-    """The mount is not tracking when the ladder reaches the focus step (it
-    stands at park, or tracking was switched off): the sweep is refused by its
-    probe before any frame, the focuser is left where it was, and the ladder
-    goes on to its next step, which is where the mount is slewed and set
-    tracking, with the sweep said not to have found focus. It is not a refusal
-    of the whole resume: a parked mount would then never be focused.
+    """The mount reports not tracking for the whole ladder (it stands at park,
+    or tracking was switched off): the sweep is not taken at the focus step,
+    because its probe would refuse it before any frame. The ladder says the
+    autofocus waits, goes on to the step that slews and sets tracking, and the
+    s7 rig then holds at its plate solve, so the mount (still reporting not
+    tracking) is never swept and the focuser is left where it was. It is not a
+    refusal of the whole resume, and the old "did not find focus" warning is
+    gone from this path.
 
-    RED on the unchanged arm, observed:
+    Since #1361 the sweep waits for the re-centre instead of being refused at
+    step 1. The probe's refusal itself (converted to a sweep that found no
+    focus, not raised) is pinned by test_1361_deferred_resume_sweep.py::
+    test_a_sweep_that_loses_tracking_is_a_sweep_that_found_no_focus.
 
-        AssertionError: a sweep ran on a mount that is not tracking: sweeps
-        began at [0]
-
-    And the ladder refused the whole resume, held for ten minutes on "autofocus
-    after restart failed: the mount is not tracking", when the arm answered the
-    probe's TrackingLost by raising (the guard without its conversion to a
-    sweep that found no focus): the parked mount would never be focused.
+    RED on the unchanged arm: the sweep was tried at the focus step and
+    refused, with the warning "the autofocus after the restart did not find
+    focus (the mount is not tracking ...)".
     """
     async def stopped():
         return False
@@ -271,9 +273,15 @@ async def test_a_resume_sweep_is_not_run_on_a_stopped_mount(
         f"a sweep ran on a mount that is not tracking: sweeps began at {began}")
     assert await rig.devices["focuser"].get_position() == FORGOT_AT
     _refused_at_the_solve(bus_lines, arm)
-    said = [m for lv, m, _s in bus_lines
-            if lv == "warning" and "did not find focus" in m]
-    assert len(said) == 1 and "the mount is not tracking" in said[0], said
+    waits = [m for lv, m, _s in bus_lines
+             if lv == "info" and "so the autofocus waits" in m]
+    assert len(waits) == 1 and "the mount is not tracking" in waits[0], waits
+    refused = [m for lv, m, _s in bus_lines
+               if lv == "warning" and "did not find focus" in m]
+    assert refused == [], (
+        f"the deferred sweep was still tried at the focus step: {refused}")
+    assert not fp_mod.verdict(focuser_position=FORGOT_AT).focus_trusted, (
+        "the focus was vouched for without a sweep")
 
 
 # ---------------------------- 5. a good solve clears the no-light verdict (#1307)

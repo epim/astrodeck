@@ -20,6 +20,7 @@
       "hop_measured": false,
       "preflip_idle_s": 365.2,
       "angle_tolerance_deg": 6.071,
+      "max_turn_deg": 0.0,
       "focus": "once",
       "autofocus_every": 0,
       "refocus_delta_c": 0.0

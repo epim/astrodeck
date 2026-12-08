@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+from collections.abc import Hashable
 
 import numpy as np
 
@@ -54,7 +55,8 @@ from .autofocus import (MAX_DROPS_PER_POSITION, MIN_STARS_PER_POINT,
                         record_measured_span, resolve_sweep, retry_geometry,
                         settle_stored_slope, sweep_levers, thin_points_phrase)
 from .pipeline import Prefetch, SweepPredictor
-from .span import MAX_OUTER_CAPS, STEP_MIN
+from .span import (MAX_OUTER_CAPS, MAX_SPREAD_EXTENSIONS, STEP_MIN,
+                   RememberedSpan, SpanMemory, SweepGeometry, learn_span)
 from .window import measure_window, window_frame
 
 # Guarded handle to the Rust wheel. ``NATIVE_AVAILABLE`` (the single source of
@@ -338,9 +340,12 @@ def _new_sweep(config: dict, start_pos: int, *, capping: bool):
     it can shrink itself when its outer point does not measure (#1306).
 
     ``capping`` asks for it (``span.MAX_OUTER_CAPS`` caps, none smaller than
-    ``span.STEP_MIN``). An engine that predates it either rejects the two keys
-    or ignores them, and has no ``geometry()`` to read the shrunk sweep back
-    with, so the answer is "can cap" only when ``geometry`` is there. Without
+    ``span.STEP_MIN``) and for ``span.MAX_SPREAD_EXTENSIONS`` further positions
+    before a sweep that lost its outer points fails for want of a second side
+    (#1370), so only a span the host sized gets either. An engine that
+    predates it either rejects the three keys or ignores them, and has no
+    ``geometry()`` to read the shrunk sweep back with, so the answer is "can
+    cap" only when ``geometry`` is there. Without
     it the sweep runs exactly as it did before, the retry in
     ``run_native_autofocus`` still covers a span that cannot measure, and the
     log says so once."""
@@ -348,7 +353,8 @@ def _new_sweep(config: dict, start_pos: int, *, capping: bool):
         try:
             sweep = _native.FocusSweep(
                 {**config, "max_outer_caps": MAX_OUTER_CAPS,
-                 "min_step": STEP_MIN}, start_pos)
+                 "min_step": STEP_MIN,
+                 "spread_extensions": MAX_SPREAD_EXTENSIONS}, start_pos)
         except (TypeError, ValueError):
             sweep = None
         if sweep is not None and hasattr(sweep, "geometry"):
@@ -371,7 +377,9 @@ async def run_native_autofocus(camera: Camera, focuser: Focuser, *,
                                tracking_check=None,
                                approach_overshoot_steps: int | None = None,
                                min_probe_stars: int | None = None,
-                               frame_context: FrameContext | None = None
+                               frame_context: FrameContext | None = None,
+                               span_memory: SpanMemory | None = None,
+                               span_key: Hashable | None = None
                                ) -> AutofocusResult:
     """Run a V-curve autofocus sweep, and once more, smaller, when it fails for
     want of measurable outer points (#1077, #1298).
@@ -390,12 +398,19 @@ async def run_native_autofocus(camera: Camera, focuser: Focuser, *,
     EVERY caller gets this through this one name: ``run_autofocus`` (the
     sequence engine, the hub, the manual route) and the resume ladder's own
     sweep.
+
+    ``span_memory`` and ``span_key`` (#1371): a span this module sized, and
+    the engine then cut because its outer points would not measure, is
+    remembered under ``span_key`` and sizes the next sweep under the same key
+    (``_run_native_sweep`` says how). A retry that measured is remembered the
+    same way. Both None, the default, remember and read nothing.
     """
     sweep_kw = dict(exposure_s=exposure_s, gain=gain, binning=binning,
                     expose_guard=expose_guard, hfr_method=hfr_method,
                     tracking_check=tracking_check,
                     approach_overshoot_steps=approach_overshoot_steps,
-                    frame_context=frame_context)
+                    frame_context=frame_context, span_memory=span_memory,
+                    span_key=span_key)
     result = await _run_native_sweep(
         camera, focuser, step=step, steps_each_side=steps_each_side,
         min_probe_stars=min_probe_stars, **sweep_kw)
@@ -413,9 +428,16 @@ async def run_native_autofocus(camera: Camera, focuser: Focuser, *,
                  else configured_overshoot())
     await approach_position(focuser, plan.centre, overshoot=overshoot)
     # No probe line the second time: the first sweep's probe already cleared it.
-    return await _run_native_sweep(
+    retried = await _run_native_sweep(
         camera, focuser, step=plan.step, steps_each_side=plan.steps_each_side,
         min_probe_stars=None, **sweep_kw)
+    if (step is None and retried.success and span_memory is not None
+            and span_key is not None):
+        # The retry is smaller than the sweep that failed, and it measured.
+        # It is a typed step, so it neither read nor wrote the memory itself.
+        span_memory.set(span_key,
+                        RememberedSpan(plan.step, plan.steps_each_side))
+    return retried
 
 
 async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
@@ -426,7 +448,9 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                             tracking_check=None,
                             approach_overshoot_steps: int | None = None,
                             min_probe_stars: int | None = None,
-                            frame_context: FrameContext | None = None
+                            frame_context: FrameContext | None = None,
+                            span_memory: SpanMemory | None = None,
+                            span_key: Hashable | None = None
                             ) -> AutofocusResult:
     """One V-curve autofocus sweep driven by the native Rust engine; see
     ``run_native_autofocus`` for the retry around it.
@@ -435,6 +459,12 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
     defocus slope (see ``focus.span``), falling back to the shipped 350 until a
     sweep has measured one. An explicit value is used verbatim: the Advanced
     panel exists so an operator can overrule us.
+
+    ``span_memory`` and ``span_key`` (#1371) make a sweep this module sizes
+    remember what worked: with both given, a span the memory holds under the
+    key that is narrower than the sized one is run instead, and a sweep that
+    succeeds leaves ``focus.span.learn_span``'s answer in the memory. A typed
+    ``step`` neither reads nor writes it.
 
     ``expose_guard`` mirrors the legacy path: an async context-manager factory
     taking one label, used to serialize the single camera against the live loop /
@@ -548,6 +578,28 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
     sized_by_us = step is None
     geometry = resolve_sweep(focuser, step, steps_each_side)
     step = geometry.step
+    #: The half-span the stored calibration sized, before any held span
+    #: replaces it: `learn_span` judges the ended span against it.
+    sized_half = step * steps_each_side
+    #: Whether the span this sweep runs is one the memory HELD: what a failure
+    #: has to forget (`_forget_held_span`).
+    held = False
+    # The memory is in play only for a span WE size, under a key.
+    if sized_by_us and span_memory is not None and span_key is not None:
+        remembered = span_memory.get(span_key)
+        if remembered is not None and remembered.half < geometry.step * steps_each_side:
+            held = True
+            step, steps_each_side = (remembered.step,
+                                     remembered.steps_each_side)
+            geometry = SweepGeometry(
+                step, steps_each_side,
+                f"{geometry.basis} - held at {step} steps "
+                f"(+/-{step * steps_each_side}), the span that measured for "
+                f"this target earlier in this run", geometry.measured)
+    #: The span the sweep began on, and the nearest outer distance the engine
+    #: cut it at: what `_learn_span` reads once the sweep has succeeded.
+    started = (step, steps_each_side)
+    blocked_half: float | None = None
     # Missing config keys (backlash strategy, max attempts, outlier policy) take
     # the engine's NINA defaults — we only pin the geometry we were asked for.
     config = {
@@ -563,6 +615,10 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         # than assuming it (see CURVE_FITTING / R_SQUARED_THRESHOLD).
         "curve_fitting": CURVE_FITTING,
         "r_squared_threshold": R_SQUARED_THRESHOLD,
+        # The host's own bound on one position handed out again and again is
+        # MAX_DROPS_PER_POSITION below; the machine keeps the same bound as a
+        # backstop (#1396), so the host's richer salvage path fires first.
+        "max_unmeasured_tries": MAX_DROPS_PER_POSITION,
     }
 
     # (position, hfr, sigma) — sigma is the standard error of that point's median
@@ -626,6 +682,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         operator, once or twice per sweep and only before the first point has
         measured; `FocusView` reads it afresh from every event."""
         nonlocal step, steps_each_side, points_planned, cut_frames
+        nonlocal blocked_half
         if not can_cap:
             return
         now_step, now_sides = (int(v) for v in sweep.geometry())
@@ -640,15 +697,46 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         step, steps_each_side = now_step, now_sides
         points_planned = 2 * now_sides + 1
         cut_frames = attempted
+        cut_at = abs(drop_pos - start_pos)
+        blocked_half = (cut_at if blocked_half is None
+                        else min(blocked_half, cut_at))
 
-    def _activity(activity: str | None, *, index: int | None = None) -> None:
+    def _forget_held_span() -> None:
+        """A sweep that ran at a held span and did not end in a success forgets
+        it. A span that no longer brackets the focus fails every later refocus
+        of this key for the rest of the run, where sizing from the calibration
+        again costs the outer points once; too narrow is the worse error
+        (#1371). A declined probe (``gated``) is no sweep and a cancel is no
+        failure: neither comes here."""
+        if held:
+            span_memory.set(span_key, None)
+
+    def _learn_span() -> None:
+        """After a sweep that succeeded: leave in the span memory what it
+        teaches about this key (`focus.span.learn_span`). Called once, after
+        the span is stored; ``step`` and ``steps_each_side`` are the span the
+        engine ended on, because `_follow_cap` rebinds them."""
+        if not (sized_by_us and span_memory is not None and span_key is not None):
+            return
+        lowest = min(p for p, _h, _s in points)
+        highest = max(p for p, _h, _s in points)
+        outer_stars = min(n for (p, _h, _s), n in zip(points, counts)
+                          if p in (lowest, highest))
+        span_memory.set(span_key, learn_span(
+            span_memory.get(span_key), sized_half=sized_half, started=started,
+            ended=(step, steps_each_side), outer_stars=outer_stars,
+            blocked_half=blocked_half, comfortable_stars=THIN_POINT_STARS))
+
+    def _activity(activity: str | None, *, index: int | None = None,
+                  position: int | None = None) -> None:
         """Narrate what the sweep is doing THIS second (mirrors the polar
         driver's `activity`, 2026-08-07). Each point is exposure_s of shutter
         plus 2-4 s of measurement, and a chart that grows every ~8 s reads as
         hung in between — the same dead air the Align screen had."""
         bus.publish("focus", state="running", points=_pts(), best=None,
                     activity=activity, exposure_s=exposure_s,
-                    point_index=index, points_planned=points_planned)
+                    point_index=index, points_planned=points_planned,
+                    position=position)
 
     #: The engine needs at least four measurable points to fit a curve, so a
     #: field with fewer stars than that AT BEST FOCUS certainly cannot produce
@@ -729,6 +817,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         merged ones, and a longer exposure is the one change guaranteed to
         make the next sweep worse (the overexposure branch below says so in
         its own advice)."""
+        _forget_held_span()
         sparse = n0 < SPARSE_FIELD_WARN and probe_sat < OVEREXPOSED_FRAC
         # THE SMALLER SWEEP THIS FAILURE'S OWN POINTS ASK FOR (#1077, #1298),
         # for a span we sized, on a field that was not sparse at the start:
@@ -827,6 +916,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         advice = _advice(ok=True)
         await assert_tracking(tracking_check, "before storing the result")
         await record_measured_span(focuser, _result_pts(), best, binning)
+        _learn_span()
         await _approach(best)
         bus.publish("focus", state="done", points=_pts(),
                     best={"position": best, "hfr": best_hfr}, advice=advice)
@@ -1057,6 +1147,10 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
 
             if action == "move_to":
                 pos = int(s["position"])
+                # The validation frame is measured and charted like a point
+                # but is not one of the sweep's own count: it is published as
+                # its own activity, so the panel never reads "point 10 of ~9".
+                validating = s.get("kind") == "validation"
                 # CLAIM THE SPECULATIVE FRAME FIRST, whatever happens next. This
                 # both hands us the frame when the guess was right and — because
                 # it awaits either way — gives the devices back before any of the
@@ -1130,7 +1224,9 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                     return _failed(reason, _result_pts(), advice)
                 if frame is None:
                     await _approach(pos)
-                    _activity("exposing", index=attempted - cut_frames)
+                    _activity("validating" if validating else "exposing",
+                              index=None if validating else attempted - cut_frames,
+                              position=pos if validating else None)
                     frame = await _expose()
                 attempted += 1
                 # ARM THE NEXT POINT BEFORE MEASURING THIS ONE. That overlap is
@@ -1150,7 +1246,9 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 if nxt is not None and leash_lo <= nxt <= leash_hi:
                     prefetch = Prefetch(
                         nxt, asyncio.create_task(_move_and_expose(nxt)))
-                _activity("measuring", index=attempted - cut_frames - 1)
+                _activity("validating" if validating else "measuring",
+                          index=None if validating else attempted - cut_frames - 1,
+                          position=pos if validating else None)
                 # ONE MEASUREMENT PER POINT, AND ONLY THE CENTRE OF IT.
                 #
                 # The Rust `detect_and_measure` used to run here too, on the
@@ -1309,6 +1407,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                                                   "before storing the result")
                             await record_measured_span(
                                 focuser, _result_pts(), best, binning)
+                            _learn_span()
                             await _approach(best)
                             bus.publish("focus", state="done", points=_pts(),
                                         best={"position": best,
@@ -1395,7 +1494,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                         f"{n} sized)", "focus")
                 bus.publish("focus", state="running", points=_pts(), best=None,
                             activity=None,
-                            point_index=attempted - cut_frames - 1,
+                            point_index=None if validating else attempted - cut_frames - 1,
                             points_planned=points_planned)
 
             elif action == "done":
@@ -1430,6 +1529,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 # confirming frame, so nothing has asked since.
                 await assert_tracking(tracking_check, "before storing the result")
                 await record_measured_span(focuser, _result_pts(), best, binning)
+                _learn_span()
                 # Settle the focuser on the position we CHOSE — the fitted vertex,
                 # or the best measured sample when the confirming frame refused it.
                 await _approach(best)
@@ -1493,6 +1593,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                     await assert_tracking(tracking_check,
                                           "before storing the result")
                     await record_measured_span(focuser, _result_pts(), best, binning)
+                    _learn_span()
                     await _approach(best)
                     bus.publish("focus", state="done", points=_pts(),
                                 best={"position": best, "hfr": best_hfr},
@@ -1540,6 +1641,7 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 bus.publish("focus", state="failed", points=_pts(), best=None,
                             message=reason, advice=advice)
                 bus.log("warning", f"native autofocus failed: {reason}"
+                        + (f" ({s['detail']})" if s.get("detail") else "")
                         + (f" — {advice}" if advice else ""), "focus")
                 # The data behind the one-word reason, so the NEXT failure is
                 # diagnosable from the log alone. Second line on purpose: the
@@ -1562,6 +1664,10 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 raise DeviceError(f"native autofocus: unexpected step {action!r}")
 
     except BaseException as e:
+        # A cancel is the operator's stop and says nothing about the span; any
+        # other exception ends a sweep that measured nothing to keep.
+        if not isinstance(e, asyncio.CancelledError):
+            _forget_held_span()
         # Any transient DeviceError, a cancel from /api/focuser/halt, or an engine
         # ValueError must still return the focuser to where the sweep began before
         # propagating. Shield the restore so even a cancel completes the move.

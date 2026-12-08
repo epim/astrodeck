@@ -192,6 +192,33 @@ export function poolGroupForBlock(sequence: SequenceState | null | undefined,
   return group.id === groupId ? group : null;
 }
 
+/** The set-aside of the group of kind `kind` whose id is `groupId`, read from
+ *  `state.group_set_aside` and so whichever group the scheduler is on (#1355),
+ *  as a group carrying those rows and nothing else; null when there is none.
+ *
+ *  `groupForBlock` and `poolGroupForBlock` answer only for the ACTIVE group
+ *  and keep that contract; a caller that must also show a group the scheduler
+ *  is not on asks this one when they answer null. Same rules: live run only,
+ *  by id and kind, never by name, null for an empty id. The rows carry no
+ *  reason (the list holds none, spec 6.9), and `panel` is null, so
+ *  `panelStateOf` answers a set-aside state for a listed member and nothing
+ *  else: no shooting or current state is invented for a group the run is not
+ *  on. */
+export function asideOnlyGroup(sequence: SequenceState | null | undefined,
+                               groupId: string | null | undefined,
+                               kind: "mosaic" | "pool"): SequenceGroupState | null {
+  if (typeof groupId !== "string" || groupId === "") return null;
+  if (!runIsLive(sequence)) return null;
+  const entry = sequence?.group_set_aside?.find((e) => e.id === groupId && e.kind === kind);
+  if (!entry) return null;
+  return {
+    id: entry.id, name: "", kind, mode: "sequential", panel: null,
+    visit_elapsed_s: 0, panels_done: 0, panels_total: 0,
+    set_aside: entry.set_aside.map((a) => ({ reason: "", ...a })),
+    skipped: [], meridian_wait: false,
+  };
+}
+
 /** The live run states in which the group's panel is the current one and no
  *  exposure of it is being made: `runIsLive`'s three states besides
  *  "running". */

@@ -8,23 +8,28 @@ import {
 } from "./ui/CameraPickers";
 import { useCanControlMount } from "../lib/caps";
 
-/* The three things the Align screen made you scroll for, pinned where a thumb
+/* The two things the Align screen made you scroll for, pinned where a thumb
    and one glance can reach them (operator feedback 2026-08-07, refined twice):
 
-     1. WHAT IS HAPPENING RIGHT NOW — the activity chip (the reticle wears
+     1. WHAT IS HAPPENING RIGHT NOW: the activity chip (the reticle wears
         PolarSolveRing for the same fact where the eye is).
-     2. HOW FAR OFF THE MOUNT IS — the number, az/alt split included at every
+     2. HOW FAR OFF THE MOUNT IS: the number, az/alt split included at every
         width (20:09: on a tall phone the Total-error panel can still sit
         below the reticle, and this sticky bar is then the only readout).
-     3. THE SOLVE FRAME'S IMAGING SETTINGS as PICKERS — the Capture screen's
-        PickerButton idiom (20:09: cycling badges made a 0.3→120 s change
-        eleven taps; a picker is two). One each for exposure / gain / binning
-        / filter, plus a custom exposure box, because an OSC camera behind a
-        narrowband filter legitimately solves at minutes per frame.
 
-   An OPERATOR sees the bar whenever the Align screen is open — the dials are
-   for the NEXT frame, and the next frame includes the first one. A viewer's
-   idle screen stays clean; their live bar carries status and number only. */
+   A third part, the SOLVE FRAME'S IMAGING SETTINGS as PICKERS (the Capture
+   screen's PickerButton idiom: one each for exposure / gain / binning /
+   filter / offset, plus a custom exposure box), renders only when the caller
+   passes `solveControls`. The classic Align screen does not: it carries the
+   same settings on the speed dial over the reticle, and a second set cost a
+   phone its first screenful (#1319, asked twice: #179). The `#/next` Polar
+   sheet has no dial, so for it this row is the only solve-frame control.
+
+   With `solveControls`, an OPERATOR sees the bar whenever the sheet is open:
+   the settings are for the NEXT frame, and the next frame includes the first
+   one. Without it the bar shows only during a run and after a verdict. A
+   viewer's idle screen stays clean; their live bar carries status and number
+   only. */
 
 type QuickBarPolar = {
   state: string;
@@ -36,17 +41,12 @@ type QuickBarPolar = {
   activity?: "exposing" | "solving" | null;
 };
 
-/* The solve frame's settings are no longer a field on the polar event and no
-   longer mirrored here (#176). They are the `solve` SCOPE, seeded by the WS
-   hello and replaced by the `frames` event, because:
-
-     - a mirrored DEFAULTS const is a second source of truth, and after a
-       reload it was the only one on screen — the server's live pin, which
-       would drive the wheel on the next run, was invisible;
-     - `PolarAlignSession.start()` resets its state to `_idle()`, which carries
-       no solve_settings, and the client applies polar events wholesale — so
-       the instant an alignment began every face here reverted to those
-       defaults while the engine went on solving at the operator's values. */
+/* The solve frame's settings are the `solve` SCOPE (#176), seeded by the WS
+   hello and replaced by the `frames` event, never a field on the polar event
+   or a mirrored default: `PolarAlignSession.start()` resets its state to
+   `_idle()`, which carries no solve_settings, and the client applies polar
+   events wholesale, so a mirrored face reverted to defaults the instant an
+   alignment began while the engine went on solving at the operator's values. */
 
 /* Presets, formatting and the controls themselves are SHARED (CameraPickers):
    the camera behind a solve frame is the camera behind a focus frame, and a
@@ -55,43 +55,12 @@ type QuickBarPolar = {
    it and a client that offered more would be promising what the server
    refuses. */
 
-/* WHY THIS ROW SURVIVED #179 (2026-08-08).
-   Asked for directly: "the exp, gain, bin, and filt still exist above the tppa
-   bullseye, and are now obviated by the speed dial. Remove those there." Three
-   of the four are indeed on the dial over the reticle. The row stays anyway,
-   and here is the whole of the argument, so it is not re-litigated blind:
-
-     1. IT IS A READOUT, NOT ONLY A CONTROL. The dial's closed face carries the
-        exposure and the gain and nothing else, so deleting this row would put
-        binning, filter and offset two taps deep on the screen whose whole job
-        is "is the solve frame working?". cameraSettingsAgreement.test.tsx
-        grades exactly that — every surface must SHOW the server's exposure,
-        gain and binning — and it reads this row's faces.
-     2. OFFSET IS HERE BY NAME because of a defect from the day before: the
-        dial was the only way to reach it, and `CameraDial` deletes itself
-        below a 124px stage, i.e. on the phone polar alignment is done from.
-        There is a test called "the Align screen's offset is REACHABLE, not
-        just stored".
-        CLOSED 2026-08-09 (#202): the dial no longer deletes itself. Below
-        DIAL_MIN_R it renders an honest-disabled face — dimmed, lock glyph,
-        `aria-disabled`, still showing the summary — whose reason names THIS
-        row ("on the solve-frame row above the reticle"). So the argument this
-        point made is spent; offset staying here is now a reach preference, not
-        a reachability requirement. (1), (3) and (4) below still stand on their
-        own, which is why the row stays.
-     3. THE CUSTOM EXPOSURE BOX has no equivalent on the dial. An OSC camera
-        behind a narrowband filter legitimately solves at minutes per frame,
-        and the dial's EXP ring is presets only.
-     4. FilterPicker's `pendingNote` — "It moves when the alignment takes its
-        next solve frame" — is the 2026-08-08 repair for a face that said "R"
-        over a wheel parked on Oiii. The dial's FILT ring cannot say it.
-
-   (1) and (4) are the ones that would need work elsewhere to lift: a dial
-   whose face carried all five values, and a ring that could narrate a pending
-   pin. Both live in CameraDial/RingPicker, not here. */
 const EXPOSURE_MAX_S = 300;
 
-export function PolarQuickBar({ polar }: { polar: QuickBarPolar }) {
+export function PolarQuickBar({ polar, solveControls = false }: {
+  polar: QuickBarPolar;
+  solveControls?: boolean;
+}) {
   const showToast = useStore((s) => s.showToast);
   const status = useStatus();
   const canMount = useCanControlMount();
@@ -106,7 +75,7 @@ export function PolarQuickBar({ polar }: { polar: QuickBarPolar }) {
   const live = polar.state === "running" || polar.state === "paused"
     || polar.state === "pausing";
   const hasVerdict = polar.state === "done" || polar.state === "error";
-  if (!live && !hasVerdict && !canMount) return null;
+  if (!live && !hasVerdict && !(solveControls && canMount)) return null;
 
   const measuring = polar.phase === "measuring";
   const total = polar.total_error;
@@ -179,7 +148,7 @@ export function PolarQuickBar({ polar }: { polar: QuickBarPolar }) {
           )}
         </div>
 
-        {canMount && (
+        {solveControls && canMount && (
           <div className="mt-1.5 pt-1.5 border-t border-line"
             role="group" aria-label="solve frame settings">
             {/* FOUR EQUAL COLUMNS, not a wrapping flex row: on a 412px phone

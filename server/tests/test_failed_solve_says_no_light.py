@@ -1049,6 +1049,9 @@ SCANNED = ("hub.py", "polar/native.py")
 
 CLASSIFIER = "failed_solve_error"
 
+#: What a path that can set the verdict calls when it solves (#1363).
+CLEARER = "clear_no_light"
+
 #: Solve call sites that never raise on a failed solve, with why. Each is
 #: checked to still raise nothing under a failed-solve test, so an entry here
 #: cannot hide a path that grows one. (A precondition raise, such as
@@ -1103,6 +1106,18 @@ def _is_classifier_call(node: ast.AST) -> bool:
     f = node.func
     return ((isinstance(f, ast.Attribute) and f.attr == CLASSIFIER)
             or (isinstance(f, ast.Name) and f.id == CLASSIFIER))
+
+
+def _is_clear_call(node: ast.AST) -> bool:
+    """``_light.clear_no_light(...)`` or a bare ``clear_no_light(...)``,
+    awaited or not."""
+    if isinstance(node, ast.Await):
+        node = node.value
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    return ((isinstance(f, ast.Attribute) and f.attr == CLEARER)
+            or (isinstance(f, ast.Name) and f.id == CLEARER))
 
 
 def _walk_own(nodes):
@@ -1177,6 +1192,7 @@ def _scan_tree(tree: ast.AST, rel: str) -> dict[str, dict]:
         out[f"{rel}:{qual}"] = {
             "solves": solves,
             "classified": sorted(asked),
+            "clears": sorted(n.lineno for n in own if _is_clear_call(n)),
             "bare": sorted(r.lineno for r in raises
                            if r.exc is None or not _is_classifier_call(r.exc)),
         }
@@ -1269,6 +1285,33 @@ def test_the_scan_still_sees_the_known_solve_paths():
     unclassified = sorted(k for k in KNOWN_CLASSIFIED
                           if not found[k]["classified"])
     assert not unclassified, f"known paths stopped classifying: {unclassified}"
+
+
+def test_every_path_that_can_set_the_verdict_clears_it():
+    """#1363. A path that asks the classifier on a failed solve can set the
+    no-light verdict; the same path must forget it when it solves, or a sweep
+    is skipped under a sky that has just solved. The behaviour of each path is
+    ``test_p4_1363_a_good_solve_clears_no_light.py``; this is the gate that
+    stops a new path being added without the call. It passes when a
+    ``clear_no_light`` call appears anywhere in the classifying function's own
+    body: a call on the failure branch, or for another object, would pass. It
+    looks only at the files in ``SCANNED``.
+
+    RED before the fix, observed verbatim (one line of six):
+
+        E   AssertionError: these solve paths can set the no-light verdict and never clear it:
+        E     polar/native.py:_capture_and_solve (solve on lines [902], classifier on lines [916]): no call to clear_no_light in the function
+    """
+    found = _scan()
+    bad = {k: v for k, v in sorted(found.items())
+           if v["classified"] and not v["clears"]}
+    assert not bad, (
+        "these solve paths can set the no-light verdict and never clear it:\n"
+        + "\n".join(f"  {k} (solve on lines {v['solves']}, classifier on "
+                    f"lines {v['classified']}): no call to {CLEARER} in the "
+                    f"function" for k, v in bad.items())
+        + "\n\nCall `_light.clear_no_light(hub)` once the solve is known "
+          "good, before any later raise that is not a solve failure.")
 
 
 # ====================================== THE LINE CARRIES THE FRAME'S READOUT

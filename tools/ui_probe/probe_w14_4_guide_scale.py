@@ -160,6 +160,92 @@ def next_flow(page, base: str, phone: bool) -> None:
     node.locator(".nx-flow-node-head").first.click(timeout=20000)
 
 
+WHEN_FIELD = '[data-testid="flow-field-when"]'
+#: The least air between two neighbouring labels, measured on the page.
+DIAL_GAP_MIN_PX = 8
+#: The strip's snap is 160 ms (`--nx-snap`); wait for it before measuring.
+DIAL_SETTLE_MS = 400
+#: (name, keys, the label the keys must leave selected). The longest predicate is
+#: the worst case: the selected font is larger.
+DIAL_STEPS = [
+    ("first", ["Home"], "HFR above (x focus)"),
+    ("longest", ["ArrowRight"] * 10, "Sensor temp off setpoint"),
+    ("guide-rms", ["Home"] + ["ArrowRight"] * 3, "Guide RMS above"),
+]
+RESTORED_WHEN = "Guide RMS above"
+DIAL_MEASURE_JS = """(sel) => {
+  const row = document.querySelector(sel);
+  const box = (el) => { const r = el.getBoundingClientRect(); return {left: r.left, right: r.right}; };
+  const stops = Array.from(row.querySelectorAll('.nx-dial-stop'));
+  return {
+    track: box(row.querySelector('.nx-dial-track')),
+    labels: stops.map((s) => ({
+      text: s.querySelector('.nx-dial-stop-label').textContent,
+      selected: s.dataset.selected === 'true',
+      ...box(s.querySelector('.nx-dial-stop-label'))})),
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth};
+}"""
+
+
+def dial_stops_clear(page, tag: str, scratch: Path, base: str) -> None:
+    """The 'When' dial of the open CONDITION node, after each of three keyboard
+    selections: no two neighbouring labels' boxes intersect, the selected label
+    lies inside the track, the track fits the viewport and the page does not
+    scroll sideways (#1400). Every key press commits and the flow autosaves, so
+    the last selection puts "Guide RMS above" back and the probe waits for the
+    server to say so: the next width starts from it."""
+    row = page.locator(WHEN_FIELD).first
+    row.wait_for(state="visible", timeout=20000)
+    row.scroll_into_view_if_needed()
+    slider = row.locator('[role="slider"]').first
+    vp = page.viewport_size
+    for name, keys, want in DIAL_STEPS:
+        for key in keys:
+            slider.focus()
+            page.keyboard.press(key)
+        page.wait_for_timeout(DIAL_SETTLE_MS)
+        m = page.evaluate(DIAL_MEASURE_JS, WHEN_FIELD)
+        labels = m["labels"]
+        picked = [lb for lb in labels if lb["selected"]]
+        label = f"[{tag}] When dial after {name}"
+        check(len(picked) == 1 and picked[0]["text"] == want,
+              f"{label}: the selected predicate is {want!r} "
+              f"(got {[lb['text'] for lb in picked]})")
+        offenders = []
+        gaps = []
+        for a, b in zip(labels, labels[1:]):
+            gap = b["left"] - a["right"]
+            gaps.append(gap)
+            if gap < DIAL_GAP_MIN_PX:
+                offenders.append(f'"{a["text"]}" overlaps "{b["text"]}" by {-gap:.0f} px')
+        print(f"      {label}: {len(labels)} labels, smallest gap {min(gaps):.1f} px", flush=True)
+        check(len(labels) == 15 and not offenders,
+              f"{label}: neighbouring labels clear each other by {DIAL_GAP_MIN_PX} px "
+              f"({offenders[:3]})")
+        if picked:
+            sel, track = picked[0], m["track"]
+            check(sel["left"] >= track["left"] - 0.5 and sel["right"] <= track["right"] + 0.5,
+                  f"{label}: the selected label is inside the track "
+                  f"({sel['left']:.0f}..{sel['right']:.0f} in {track['left']:.0f}..{track['right']:.0f})")
+        check(m["track"]["left"] >= 0 and m["track"]["right"] <= vp["width"] + 0.5,
+              f"{label}: the track fits the viewport width")
+        check(m["scrollWidth"] <= m["innerWidth"],
+              f"{label}: the page does not scroll sideways "
+              f"({m['scrollWidth']} <= {m['innerWidth']})")
+        page.screenshot(path=str(scratch / f"next-when-dial-{name}-{tag}.png"))
+    stored = None
+    for _ in range(40):
+        rec = http("GET", f"{base}/api/flows/{FLOW_ID}")
+        stored = next(n for n in rec["graph"]["nodes"] if n["id"] == RULE_NODE)["params"]["when"]
+        if stored == RESTORED_WHEN:
+            break
+        page.wait_for_timeout(250)
+    check(stored == RESTORED_WHEN,
+          f"[{tag}] the server's flow holds {RESTORED_WHEN!r} again after the dial steps "
+          f"(holds {stored!r})")
+
+
 def run_width(pw, base: str, scratch: Path, width: int, height: int, phone: bool) -> None:
     ctx_args = dict(viewport={"width": width, "height": height})
     if phone:
@@ -193,7 +279,7 @@ def run_width(pw, base: str, scratch: Path, width: int, height: int, phone: bool
     page.locator('[aria-label="Settings section"]').get_by_text("Safety", exact=True).click(timeout=20000)
     sized(page, NOTICE_REJECT, f"[{tag}] classic Standards: the reject notice")
     rtext = page.locator(NOTICE_REJECT).first.inner_text().strip()
-    check("runaway over 50 px" in rtext and "recorded as within the ceiling" in rtext,
+    check("runaway over 50 px" in rtext and "recorded as not judged in arcsec" in rtext,
           f"[{tag}] classic reject notice words: {rtext!r}")
     page.screenshot(path=str(scratch / f"classic-standards-{tag}.png"))
 
@@ -203,6 +289,7 @@ def run_width(pw, base: str, scratch: Path, width: int, height: int, phone: bool
     page.screenshot(path=str(scratch / f"next-optics-{tag}.png"))
     next_flow(page, base, phone)
     sized(page, NOTICE_RULE, f"[{tag}] #/next flow editor: the rule's notice")
+    dial_stops_clear(page, tag, scratch, base)
     page.screenshot(path=str(scratch / f"next-flow-{tag}.png"))
     page.goto(f"{base}/#/settings/general/standards")
     sized(page, NOTICE_REJECT, f"[{tag}] #/next Standards: the reject notice")

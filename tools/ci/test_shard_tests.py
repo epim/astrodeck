@@ -344,6 +344,15 @@ DURATIONS = """\
 """
 
 
+def shard_output(files, summary=True):
+    """What one shard's pytest run leaves: a duration line per file, then the summary line.
+
+    `files` are indexes into the 12 files of RecordTests.record_run's tests dir.
+    """
+    text = "".join("1.0s call     tests/test_f%02d.py::t\n" % i for i in files)
+    return text + ("\n3 passed in 1.00s\n" if summary else "")
+
+
 class RecordTests(unittest.TestCase):
     def test_the_durations_of_a_file_are_summed_over_calls_setups_and_teardowns(self):
         got = shard_tests.parse_durations(DURATIONS)
@@ -371,7 +380,8 @@ class RecordTests(unittest.TestCase):
             log = Path(tmp) / "pytest-output.txt"
             log.write_text(DURATIONS, encoding="utf-8")
             out = Path(tmp) / "weights.json"
-            code = shard_tests.main(["--record", str(log), "--label", "a test run",
+            code = shard_tests.main(["--record", str(log), "--of", "1", "--max-floor-share", "1",
+                                     "--label", "a test run",
                                      "--tests-dir", str(tests), "--weights", str(out)])
             self.assertEqual(code, 0)
             raw = out.read_bytes()
@@ -380,6 +390,101 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(json.loads(raw)["recorded_from"], "a test run")
             self.assertEqual(shard_tests.load_weights(out),
                              {"tests/test_slow.py": 43.6, "tests/test_unlisted.py": shard_tests.FLOOR_S})
+
+    def record_run(self, tmp, outputs, *extra):
+        """Run the real script on `outputs` (a list of (name, text)) over a tests dir of 12 files.
+
+        Returns the finished process and the path the table would be written to.
+        """
+        tests = Path(tmp) / "server" / "tests"
+        tests.mkdir(parents=True)
+        for i in range(12):
+            (tests / ("test_f%02d.py" % i)).write_text("", encoding="utf-8")
+        logs = []
+        for name, text in outputs:
+            log = Path(tmp) / name
+            log.write_text(text, encoding="utf-8")
+            logs.append(str(log))
+        out = Path(tmp) / "weights.json"
+        done = subprocess.run([sys.executable, "-B", str(HERE / "shard_tests.py"), "--record", *logs,
+                               "--label", "x", "--tests-dir", str(tests), "--weights", str(out), *extra],
+                              capture_output=True, text=True)
+        return done, out
+
+    def test_recording_from_two_of_three_outputs_refuses_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, out = self.record_run(tmp, [("a.txt", shard_output(range(0, 4))),
+                                              ("b.txt", shard_output(range(4, 8)))], "--of", "3")
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("got 2 output files", done.stderr)
+            self.assertIn("--of 3", done.stderr)
+            self.assertFalse(out.exists())
+
+    def test_more_outputs_than_shards_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, out = self.record_run(tmp, [("a.txt", shard_output(range(0, 3))),
+                                              ("b.txt", shard_output(range(3, 6))),
+                                              ("c.txt", shard_output(range(6, 9))),
+                                              ("d.txt", shard_output(range(9, 12)))], "--of", "3")
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("got 4 output files", done.stderr)
+            self.assertFalse(out.exists())
+
+    def test_an_output_with_no_summary_line_is_refused_and_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, out = self.record_run(tmp, [("a.txt", shard_output(range(0, 4))),
+                                              ("cut_off.txt", shard_output(range(4, 8), summary=False)),
+                                              ("c.txt", shard_output(range(8, 12)))], "--of", "3")
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("cut_off.txt", done.stderr)
+            self.assertIn("no pytest summary line", done.stderr)
+            self.assertIn("2 of 3 outputs are complete", done.stderr)
+            self.assertFalse(out.exists())
+
+    def test_a_complete_record_writes_the_outputs_it_was_built_from_and_reports_the_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, out = self.record_run(tmp, [("a.txt", shard_output(range(0, 4))),
+                                              ("b.txt", shard_output(range(4, 8))),
+                                              ("c.txt", shard_output(range(8, 11)))], "--of", "3")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            raw = out.read_bytes()
+            self.assertEqual(json.loads(raw)["outputs"], 3)
+            self.assertEqual(len(shard_tests.load_weights(out)), 12)
+            self.assertIn("1 got the", done.stderr)
+            self.assertTrue(raw.endswith(b"\n"))
+            self.assertNotIn(b"\r", raw)
+
+    def test_too_many_files_in_no_output_is_refused_unless_told_otherwise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outputs = [("a.txt", shard_output(range(0, 2))), ("b.txt", shard_output(range(2, 3))),
+                       ("c.txt", shard_output(range(3, 4)))]
+            done, out = self.record_run(tmp, outputs, "--of", "3")
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("are in none of the 3 outputs", done.stderr)
+            self.assertIn("limit is 15%", done.stderr)
+            self.assertFalse(out.exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            done, out = self.record_run(tmp, outputs, "--of", "3", "--max-floor-share", "1")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(out.exists())
+
+    def test_record_without_of_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, out = self.record_run(tmp, [("a.txt", shard_output(range(0, 12)))])
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("--record needs --of", done.stderr)
+            self.assertFalse(out.exists())
+
+    def test_the_summary_line_is_recognised_in_the_shapes_pytest_prints(self):
+        for line in ("6318 passed, 223 skipped, 73 warnings in 496.14s (0:08:16)",
+                     "6315 passed, 150 skipped, 6 warnings in 622.03s (0:10:22)",
+                     "7179 passed, 255 skipped, 16 warnings, 2 subtests passed in 622.88s (0:10:22)",
+                     "=== 1 failed, 2 passed in 3.00s ===",
+                     "1 error in 0.5s"):
+            self.assertIsNotNone(shard_tests.SUMMARY.search(line), line)
+        for line in ("29.83s call     tests/test_slow.py::test_one",
+                     "no tests ran in 0.01s"):
+            self.assertIsNone(shard_tests.SUMMARY.search(line), line)
 
 
 class WorkflowRatchetTests(unittest.TestCase):

@@ -285,6 +285,16 @@ STATUS_DEVICE_READ_TIMEOUT_S = 2.0
 #: poll reads the role again, which is what shows a hung device.
 RECONNECT_STATUS_HOLD_S = 30.0
 
+#: The longest ONE ``reconnect_role`` may take (#1412): its disconnect and its
+#: connect together. A device open that never returns (an SDK open on a USB
+#: device that is re-enumerating, an Alpaca server that accepts and stalls)
+#: would otherwise hold the run at the reconnect gate with the mount tracking
+#: and no abort. A timeout is a failed attempt: the gate counts it like any
+#: other and ends the run through its own abort. The same 30 s as the status
+#: hold above and the engine's ``MOUNT_RECONNECT_TIMEOUT_S``: far past a
+#: healthy open, short against a night.
+RECONNECT_ATTEMPT_TIMEOUT_S = 30.0
+
 #: Bound on each filter-wheel command the plate solve's borrow and return send
 #: (#815): the move itself and the reads that follow a move that failed. Also
 #: the read that names the filter a solve frame goes through (#935). The
@@ -378,6 +388,14 @@ CENTERING_STUCK_MIN_ERR_FACTOR = 5.0
 #: the loop gave up. 0.5° sits above plate-solve rotation noise so a genuine
 #: slow approach is not mistaken for divergence.
 ROTATE_MIN_GAIN_DEG = 0.5
+
+#: The oldest calibration record `_rotation_already_set` will vouch for the
+#: camera's angle (#1389): the watch's own bound for "no solve has arrived"
+#: (`rotator_watch.STALE_OBSERVATION_S`, 15 minutes; the 2026-11-11 turn went
+#: from 5 to 80 degrees inside that). Older than this the rotator's own
+#: reading is a memory, and the rotate loop measures. A refusal hands the hop
+#: to the rotate branch, whose cost `_rotation_already_set` describes.
+ROTATE_SHORTCUT_MAX_AGE_S = _rotator_watch.STALE_OBSERVATION_S
 
 #: A rotate move whose solved sky change is under this fraction of the move
 #: commanded is logged as "the rotator moved but the camera did not" (#526,
@@ -2010,16 +2028,26 @@ class Hub:
                 # the next effective_optics() is served from memory (no disk read).
                 self._profile_cache = profile
                 self._profile_cache_id = set_active
+            self._rescale_guider_for()
         return {
             "summary": summary,
             "results": [vars(rr) for rr in result.results],
             "backend_links": self.backend_links(),
         }
 
+    def _rescale_guider_for(self) -> None:
+        # The guider was built before the active pointer moved, from the profile
+        # being left (#1375); hand it the guide optics of the one now active.
+        refresh = getattr(self.guider, "refresh_guide_scale", None)
+        if callable(refresh):
+            refresh(resolve_optics(self._active_profile()))
+
     async def connect_profile_id(self, pid: str) -> dict:
         """Connect the persisted profile ``pid`` (its ``to_rigspec()``) and set it
         active on success. Raises ``KeyError`` if the id is unknown (the API maps
-        it to 404). The disk read is offloaded so it never blocks the event loop."""
+        it to 404), and ``ProfileUnreadable`` if the file is there and damaged
+        (the route answers 422, code ``unreadable``). The disk read is offloaded
+        so it never blocks the event loop."""
         prof = await asyncio.to_thread(profiles.get, pid)
         return await self.connect_rigspec(prof.to_rigspec(), set_active=pid,
                                           profile=prof)
@@ -2506,9 +2534,22 @@ class Hub:
         guider holds the device object, so a replacement object would bypass
         the profile and strand the guider (#967; it used to raise ``KeyError:
         'host'`` here, caught below, and return False without trying).
+
+        One attempt is bounded by ``RECONNECT_ATTEMPT_TIMEOUT_S`` (#1412): a
+        device that does not answer its reopen in time is a failed attempt, so
+        the caller's own count of attempts ends the wait.
         """
         async with self._holding_status_reads_off(role):
-            return await self._replay_role_connection(role)
+            try:
+                return await asyncio.wait_for(
+                    self._replay_role_connection(role),
+                    RECONNECT_ATTEMPT_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                bus.log("warning",
+                        f"reconnect {role} timed out after "
+                        f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
+                        f"answer its reopen; counted as a failed attempt", "hub")
+                return False
 
     async def _replay_role_connection(self, role: str) -> bool:
         """The two replay shapes of ``reconnect_role``."""
@@ -5451,12 +5492,14 @@ class Hub:
             measured = stars if found is None else found.lit_stars
             # Live View (NOV-1): feed the armed accumulator this sub and, if a
             # running mean exists, swap the pixels the IMAGE pipeline renders from
-            # the sub to the stacked mean. detect_stars / measure_stars /
-            # cloud_score stay on the sub below. No-op when unarmed.
+            # the sub to the stacked mean. The stacker registers on `measured`,
+            # the list the readouts use: the lit side's stars on an obstructed
+            # frame (#1350). detect_stars / measure_stars / cloud_score stay on
+            # the sub below. No-op when unarmed.
             ls_info = None
             if self.live_stacker is not None:
                 outcome = await asyncio.to_thread(
-                    self.live_stacker.add, sub, frame.exposure_s, stars=stars)
+                    self.live_stacker.add, sub, frame.exposure_s, stars=measured)
                 mean = self.live_stacker.mean()
                 if mean is not None:
                     data = mean                          # image pipeline shows the stack
@@ -8164,6 +8207,11 @@ class Hub:
             await _retire_solve_frame(main_path, "guide_offset_main")
         await _sky_angle.note_solved_rotation(
             self, main, source="guide-scope offset", context=main_angle)
+        if main.success:
+            # The IMAGING optic solved, so it saw sky, whatever the guide
+            # frame does next: the guide scope's own glass says nothing of it.
+            from .solve import light as _light
+            _light.clear_no_light(self)
         guide_path, _guide_frame, _guide_through = await _expose(
             guide_cam, guide_exposure_s, "guide_offset_guide", guide_fov, 1,
             borrow=False)
@@ -8591,13 +8639,14 @@ class Hub:
                 await _retire_solve_frame(tmp, "rotsync")
         finally:
             bus.publish("mount", action="solve_activity", activity=None)
+        from .solve import light as _light
         if not result.success:
             # Judged for light like every solve that exposes its own frame
             # (#251, see ``solve_and_sync``).
-            from .solve import light as _light
             raise await _light.failed_solve_error(
                 frame, result, prefix="rotator sync: plate solve failed",
                 hub=self, narrowband_filter=through)
+        _light.clear_no_light(self)
         rec = await _sky_angle.note_solved_rotation(
             self, result, source="rotator sync", context=angle)
         if rec is None:
@@ -8693,11 +8742,12 @@ class Hub:
                     fov_deg_hint=opt["fov_h_deg"] or None)
             finally:
                 await _retire_solve_frame(tmp, "rotsign")
+            from .solve import light as _light
             if not result.success:
-                from .solve import light as _light
                 raise await _light.failed_solve_error(
                     frame, result, prefix="rotator sign: plate solve failed",
                     hub=self, narrowband_filter=through)
+            _light.clear_no_light(self)
             rec = await _sky_angle.note_solved_rotation(
                 self, result, source="rotator sign calibration",
                 context=angle)
@@ -8833,12 +8883,13 @@ class Hub:
                     fov_deg_hint=opt["fov_h_deg"] or None)
             finally:
                 await _retire_solve_frame(tmp, "rotselftest")
+            from .solve import light as _light
             if not result.success:
-                from .solve import light as _light
                 raise await _light.failed_solve_error(
                     frame, result,
                     prefix="rotator self-test: plate solve failed",
                     hub=self, narrowband_filter=through)
+            _light.clear_no_light(self)
             rec = await _sky_angle.note_solved_rotation(
                 self, result, source="rotator self-test", context=angle)
             if rec is None:
@@ -9205,12 +9256,13 @@ class Hub:
                     fov_deg_hint=opt["fov_h_deg"] or None)
             finally:
                 await _retire_solve_frame(tmp, "rotate")
+            from .solve import light as _light
             if not result.success:
                 # Judged for light (#251, see ``solve_and_sync``).
-                from .solve import light as _light
                 raise await _light.failed_solve_error(
                     frame, result, prefix="rotate: plate solve failed",
                     hub=self, narrowband_filter=through)
+            _light.clear_no_light(self)
             # The loop's next move is computed through the rotator's offset, so
             # an attempt whose solve could not calibrate it must stop here: a
             # move commanded through a stale offset is a rotation to the wrong
@@ -9353,7 +9405,7 @@ class Hub:
         every hop calibrates the rotator (``sky_angle.note_solved_rotation``),
         and nothing turns it between panels.
 
-        ALL THREE MUST HOLD, and each is the reason the reading is evidence:
+        ALL FIVE MUST HOLD, and each is the reason the reading is evidence:
 
         * CALIBRATED: the newest sky-angle record says so, and it is THIS
           rotator's calibration. The record does not name the device, so the
@@ -9375,6 +9427,21 @@ class Hub:
           (calibrated on the other side) is exactly 180 off the camera's true
           PA, and mod 180 that is no difference at all. The same reason the
           calibration is never folded by pier side (``sky_angle``).
+        * FRESH (#1389): that calibration solve was exposed no more than
+          ``ROTATE_SHORTCUT_MAX_AGE_S`` ago, and the record says when. "Not
+          moved" compares the rotator's own reading with itself, which a camera
+          that slips in its holder does not change, so an old record vouches
+          for nothing the rotate loop has measured.
+        * NOT UNDER A WATCH WARNING OR STOP (#1389): the camera-turn watch
+          (``rotator_watch``) holds neither, because a camera it says has
+          turned is exactly the case this reading cannot see.
+
+        A refusal on either of the last two hands the hop to the rotate branch
+        of ``goto_and_center``. That branch measures the angle with a solve and
+        then does what it does for any hop without a remembered angle: the
+        rotator preflight (``ensure_rotator_ready``) when this connect has not
+        run it, and a rotator move when the measured angle is off. That is the
+        cost of not trusting an old angle; trusting it is the hazard of #1333.
 
         Reads only: nothing moves and nothing is exposed. Never raises
         (cancellation aside): a rotator that cannot be read here is left to the
@@ -9382,6 +9449,30 @@ class Hub:
         try:
             rec = self.last_sky_angle
             if not isinstance(rec, dict) or rec.get("calibrated") is not True:
+                return None
+            exposed = rec.get("exposed_at")
+            if (isinstance(exposed, bool)
+                    or not isinstance(exposed, (int, float))
+                    or not math.isfinite(exposed)):
+                bus.log("info", "rotator: the shortcut is not taken (the "
+                        "remembered angle has no usable time); the rotate "
+                        "loop measures the angle", "rotator")
+                return None
+            age = time.time() - exposed
+            if not 0.0 <= age <= ROTATE_SHORTCUT_MAX_AGE_S:      # NaN fails; a future record fails
+                why = (f"the last solve is {age:.0f} s old, limit "
+                       f"{ROTATE_SHORTCUT_MAX_AGE_S:.0f} s"
+                       if age > ROTATE_SHORTCUT_MAX_AGE_S
+                       else "the last solve is not dated before now")
+                bus.log("info", f"rotator: the shortcut is not taken ({why}); "
+                        "the rotate loop measures the angle", "rotator")
+                return None
+            verdict = self.rotator_watch.verdict(self._observing_night())
+            if verdict.kind in ("warn", "stop"):
+                held = "a stop" if verdict.kind == "stop" else "a warning"
+                bus.log("info", "rotator: the shortcut is not taken (the "
+                        f"camera-turn watch holds {held}); the rotate loop "
+                        "measures the angle", "rotator")
                 return None
             offset = float(rot.sync_offset_deg)
             rec_offset = float(rec.get("offset_deg"))

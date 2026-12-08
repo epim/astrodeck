@@ -24119,7 +24119,8 @@ def test_2_6_says_run_mode_as_s7_built_it():
     passed = (
         "const state = panelStateOf(label, group, run);" in _ts_function(
             model, "runPanelsOf")
-        and "runPanelsOf(groupForBlock(s.sequence, runGroupId), rows, cols, "
+        and "runPanelsOf(groupForBlock(s.sequence, runGroupId) ?? "
+            'asideOnlyGroup(s.sequence, runGroupId, "mosaic"), rows, cols, '
             "runGrid, s.sequence)" in _flat(_ui(
                 "components/flows/framing/TargetFramingSheet.tsx"))
         and 'if (run?.kind === "shooting" || run?.kind === "current") '

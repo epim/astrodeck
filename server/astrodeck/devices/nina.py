@@ -315,10 +315,71 @@ class NinaCamera(_NinaDevice, Camera):
     #: NINA's camera info rarely exposes cooler power across versions, so default
     #: the Monitor to the on/off degrade rather than a guessed bar.
     can_report_cooler_power: bool = False
+    #: True from a transport failure on a connected camera until NINA answers
+    #: again (``info``, ``probe_link``) or the camera is disconnected: it is IN
+    #: DOUBT, not absent (``base.link_in_doubt``, #1385). A class attribute, so
+    #: a camera built without ``__init__`` still has it.
+    link_lost: bool = False
+
+    async def info(self, force: bool = False) -> dict:
+        """The camera's info, MEASURING ``connected`` off what comes back
+        (#1385). Only a transport failure (no reply at all) or NINA's own
+        ``Connected: false`` says the camera is not there; an answered error
+        (``NinaReplyError``) is proof of presence. A good reply that says
+        ``Connected: true`` restores a camera that LOST its link, and never one
+        that was disconnected on purpose."""
+        try:
+            info = await super().info(force)
+        except httpx.TransportError:
+            self._note_link_lost()
+            raise
+        said = pick(info, "Connected", default=None)
+        if said is None:
+            return info                      # a reply that does not say: unchanged
+        if bool(said):
+            if self.link_lost:               # the camera that lost its link is back
+                self.connected = True
+                self.link_lost = False
+        else:                                # NINA says its camera is not connected
+            self.connected = False
+            self.link_lost = False
+        return info
+
+    def _note_link_lost(self) -> None:
+        """NINA stopped answering a camera that was connected: ``connected``
+        goes false so the reconnect gate sees it, and ``link_lost`` says the
+        camera is in doubt. One log line per drop, in fixed words. A camera
+        that was not connected records nothing: a failed read of it is no
+        news."""
+        if not self.connected:
+            return
+        self.connected = False
+        self.link_lost = True
+        self._info = None       # a reply cached before the failure is no answer after it
+        bus.log("warning", f"{self.name} is no longer answering: NINA did not reply",
+                "camera")
+
+    async def probe_link(self) -> bool:
+        """Ask NINA whether the camera is back, for a camera whose link was
+        lost (the hub runs this on its status cadence, ``Hub._kick_link_probes``).
+        True, and ``connected`` restored, only on ``Connected: true``. Never
+        raises."""
+        if not self.link_lost:
+            return self.connected
+        try:
+            await self.info(force=True)
+        except Exception:  # noqa: BLE001 - still unreachable; the next status tick asks again
+            return False
+        return self.connected
+
+    async def disconnect(self) -> None:
+        await super().disconnect()
+        self.link_lost = False
 
     async def connect(self) -> None:
         info = await self.info(force=True)
         self.connected = bool(pick(info, "Connected", default=False))
+        self.link_lost = False
         self.name = pick(info, "Name", "DisplayName", default=self.name)
         self.sensor_width = int(pick(info, "XSize", "CameraXSize", default=0) or 0)
         self.sensor_height = int(pick(info, "YSize", "CameraYSize", default=0) or 0)
@@ -375,10 +436,17 @@ class NinaCamera(_NinaDevice, Camera):
         except asyncio.CancelledError:
             await self.abort_exposure()
             raise
+        except httpx.TransportError:
+            self._note_link_lost()
+            raise
 
-        png = await self.client.get_bytes(
-            "/prepared-image", stream="true", quality="90", resize="true",
-            size=self._preview_size(), autoPrepare="true", timeout=60.0)
+        try:
+            png = await self.client.get_bytes(
+                "/prepared-image", stream="true", quality="90", resize="true",
+                size=self._preview_size(), autoPrepare="true", timeout=60.0)
+        except httpx.TransportError:
+            self._note_link_lost()
+            raise
 
         stats: dict = {}
         try:
@@ -421,7 +489,8 @@ class NinaCamera(_NinaDevice, Camera):
         try:
             await self.client.get("/equipment/camera/abort-exposure")
         except DeviceError:
-            pass
+            bus.log("warning", "the camera abort was not delivered (refused)",
+                    "camera")
 
     #: NINA owns a warm-down ramp of its own (``/equipment/camera/warm`` takes a
     #: DURATION and walks the setpoint itself), so the hub must not also step the

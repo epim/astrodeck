@@ -63,7 +63,25 @@ its second point cost 23 s more than a clean hyperbola can explain -- but the
 shape and the total are right, and the total is the calibration target.
 
 -------------------------------------------------------------------------------
-THE STATUS QUO, 2026-09-08, git 93692d3
+THE RANGE THE SIZE TERM WAS FITTED ON (#1372)
+-------------------------------------------------------------------------------
+
+The ``focus_size`` bill has a term that grows with the star's size, and it was
+fitted at 4.0 and 4.6 px on the whole frame (8.8 s and 9.5 s, 2026-09-08). The
+only logged point far outside that is the 2026-10-19 night, whose dropped
+outer points of about 24 px took 10 to 11 s; the uncapped model billed such a
+point 28 s. Between 4.6 px and 24 px the model is therefore a CAP and not a
+fit: ``Cost.size_px_cap`` (4.6) bills a larger star as if it were 4.6 px, which
+gives 10.6 s at 24 px, and the size the stub RETURNS is still the model's own,
+because the sweep needs the true V. A fit across sizes needs per-point
+durations from a night in which the outer points were measured, not dropped.
+
+The replay table above and the status quo table below were written with the
+uncapped term and are not regenerated (the loop they ran no longer exists);
+the table after lanes 2 and 3 is regenerated with the cap.
+
+-------------------------------------------------------------------------------
+THE STATUS QUO, 2026-09-08, git 93692d3 (HISTORICAL: uncapped size term)
 -------------------------------------------------------------------------------
 
     metric                 rich_at_focus  rich_turnround       sparse_83         rich_83
@@ -129,14 +147,15 @@ FOUR THINGS THE LOOP DOES THAT THE PLAN DID NOT PREDICT, all visible above:
 
 -------------------------------------------------------------------------------
 AFTER LANES 2 AND 3, 2026-09-08 (predict with the engine, probe overlap,
-one-side approach). Lane 1's table is in the spec's changelog,
+one-side approach), REGENERATED 2026-12-07 with the size term capped at
+4.6 px (#1372). Lane 1's table is in the spec's changelog,
 docs/superpowers/specs/2026-09-08-autofocus-efficiency.md.
 -------------------------------------------------------------------------------
 
     metric                 rich_at_focus  rich_turnround       sparse_83         rich_83
     --------------------  --------------  --------------  --------------  --------------
     success                         True            True            True            True
-    wall_s                         153.4           144.5           251.1           148.4
+    wall_s                         146.1           139.4           156.5           141.7
     exposures                         11              11              11              11
     wasted_frames                      0               0               0               0
     rust_passes                        1               1               1               1
@@ -146,8 +165,8 @@ docs/superpowers/specs/2026-09-08-autofocus-efficiency.md.
     moves                             13              14              13              13
     total_steps                     6400            8900            2128            2128
     reversals                          3               5               3               3
-    camera_idle_s                   63.3            54.4           153.1            58.1
-    cpu_s                           87.2            76.6           224.7            86.2
+    camera_idle_s                   56.0            49.2            58.5            51.4
+    cpu_s                           70.8            60.2           130.1            71.1
     final_commanded                11200           11900           11176           11200
     final_physical                 11200           11900           11176           11200
     physical_error_steps               0               0               0               0
@@ -162,9 +181,16 @@ docs/superpowers/specs/2026-09-08-autofocus-efficiency.md.
     rich_83:        11532:27.89 11449:21.04 11366:14.27 11283:7.75 11200:3.50
                     11117:7.75 11034:14.27 10951:21.04 10868:27.89 11200:3.50
 
-Against the status quo above: 690 s to 153 s on the rich centred sweep, 700 s
-to 145 s on the one that turns round, 503 s to 251 s on the sparse replay. The
-four observations above, one at a time:
+Against the status quo above: 690 s to 146 s on the rich centred sweep, 700 s
+to 139 s on the one that turns round, 503 s to 157 s on the sparse replay. The
+cap moved every row that bills a size pass: against the table this one
+replaces (uncapped), wall_s fell by 7.3, 5.1, 94.6 and 6.7 s and cpu_s by 16.4,
+16.4, 94.6 and 15.1 s, most on ``sparse_83``, whose whole-frame passes at 24 to
+28 px carried the over-billing; camera_idle_s fell by the same amounts as
+wall_s, the camera's own time being unchanged. Exposures, moves, total_steps,
+reversals and every final_* row are unchanged: none of them depends on the
+bill.
+The four observations above, one at a time:
 
 1. GONE. Every point now reads its own position -- 12600 measures 29.89 where
    the model says 29.89, 11508 reads 27.89 -- because every outward move
@@ -189,7 +215,7 @@ four observations above, one at a time:
 The probe's own measurement is no longer serial: the engine is asked for its
 first move before the probe is measured, so that move and its exposure run
 underneath the probe's 26-to-58 s Rust pass. That is worth about 10 s on a rich
-field and is why ``rich_at_focus`` (153.4 s) beats its post-lane-1 number
+field and is why ``rich_at_focus`` (146.1 s) beats its post-lane-1 number
 (157.1 s) despite the two extra overshoot legs it now pays for.
 
 Run it: ``python tests/_focus_clock.py`` from ``server/``.
@@ -380,6 +406,13 @@ class Cost:
     size_fixed_s: float = 0.5
     size_base_s: float = 6.0
     size_per_px_s: float = 0.9
+    #: The size term was fitted at 4.0 and 4.6 px (whole frame, 2026-09-08) and
+    #: checked against one logged point of about 24 px (the 2026-10-19 dropped
+    #: outer points, 10 to 11 s). Between 4.6 px and 24 px it is a cap, not a
+    #: fit: the pass is billed as if the star were ``size_px_cap`` px. A fit
+    #: across sizes needs per-point durations from a night with measured outer
+    #: points (#1372).
+    size_px_cap: float = 4.6
     #: Mechanical backlash, in focuser steps. Measured in the tens on the EAF.
     backlash_steps: int = 40
     #: The rig's sensor. ``full_pixels`` is the denominator every measurement
@@ -623,8 +656,10 @@ def measurement_stubs(sc: Scenario, bill: Bill):
         # yields one or two -- below MIN_STARS_PER_POINT, which is the fallback
         # the harness has to be able to produce.
         n = int(round(min(25.0, sc.stars(pos)) * frac))
+        billed_px = min(hfr, sc.cost.size_px_cap)
         bill.charge(sc.cost.size_fixed_s
-                    + (sc.cost.size_base_s + sc.cost.size_per_px_s * hfr) * frac)
+                    + (sc.cost.size_base_s + sc.cost.size_per_px_s * billed_px)
+                    * frac)
         size.append(Pass(int(arr.exposure_index), frac, pos))
         measured.add(int(arr.exposure_index))
         return hfr, n

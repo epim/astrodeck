@@ -181,6 +181,11 @@ export interface Recoverable {
    *  mirrors `RecoveryCards.tsx`'s local `Recoverable` (W7 follow-on,
    *  WP-52, D-13, owner-approved 2026-09-30). */
   end_reason: string | null;
+  /** The words behind `end_reason`, from the same report (#1357): what the
+   *  cards say beside it when it is not the default operator cause or a
+   *  restart. Null when the report holds none, and on a server older than
+   *  #1357. */
+  end_cause: string | null;
 }
 
 /** `GET /api/sequence/recoverable`, re-asked on the running EDGE and nowhere
@@ -200,7 +205,7 @@ export function useRecoverable(running: boolean): {
     api.get<{
       recoverable: boolean; session_id?: string; name?: string;
       frames_done?: number; frames_total?: number; ts?: number;
-      end_reason?: string | null;
+      end_reason?: string | null; end_cause?: string | null;
     }>("/api/sequence/recoverable").then(
       (r) => {
         if (!alive) return;
@@ -212,6 +217,7 @@ export function useRecoverable(running: boolean): {
             frames_total: r.frames_total ?? 0,
             ts: r.ts ?? null,
             end_reason: r.end_reason ?? null,
+            end_cause: r.end_cause ?? null,
           }
           : null);
       },

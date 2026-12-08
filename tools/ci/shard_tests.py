@@ -17,12 +17,14 @@ function below, so the printed list and the skipped files cannot disagree. With
 the variable unset (a plain `pytest`) nothing is skipped; a malformed value stops
 the session.
 
-    python tools/ci/shard_tests.py --record <pytest-output.txt>... --label <text>
+    python tools/ci/shard_tests.py --record <pytest-output.txt>... --of N --label <text>
 
 rewrites tools/ci/shard-weights.json from the `--durations` lists the job keeps
 on main as the `server-durations-<shard>` artifacts (all the shards of one run
 together). Do it when the shards have drifted apart: the three jobs' wall times
-in a run show it, and the weights are the only thing that moves.
+in a run show it, and the weights are the only thing that moves. It refuses
+unless it is given the output of all N shards, each with its pytest summary line,
+and unless fewer than 15% of the test files on disk are in none of them.
 
 The scheme. A file is never split across shards (module-scoped fixtures), and
 the shards are balanced by measured time:
@@ -49,7 +51,7 @@ import re
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 DEFAULT_TESTS_DIR = Path(__file__).resolve().parents[2] / "server" / "tests"
 DEFAULT_WEIGHTS = Path(__file__).resolve().with_name("shard-weights.json")
@@ -57,6 +59,15 @@ DEFAULT_WEIGHTS = Path(__file__).resolve().with_name("shard-weights.json")
 # Seconds given to a file whose tests are all under pytest's 0.005 s duration
 # cut-off: collecting and importing it is not free.
 FLOOR_S = 0.1
+
+# --record refuses when more than this share of the test files on disk are in none
+# of the outputs. Measured 2026-12-01 on CI run 46481041066: 4.5% for the three
+# outputs of a complete record, 35% to 37% for any two of them.
+MAX_FLOOR_SHARE = 0.15
+
+# The last line pytest prints, "6318 passed, 223 skipped in 496.14s (0:08:16)",
+# with or without the "=" rule around it. A shard that was cut off has none.
+SUMMARY = re.compile(r"^(?:=+ )?\d+ [A-Za-z][A-Za-z0-9 ,]* in \d+(?:\.\d+)?s\b", re.M)
 
 PATTERNS = ("test_*.py", "*_test.py")
 
@@ -185,16 +196,45 @@ def weights_from(files: Iterable[str], durations: dict[str, float]) -> dict[str,
     return {f: max(FLOOR_S, round(durations.get(f, 0.0), 1)) for f in files}
 
 
-def write_weights(path: Path, label: str, weights: dict[str, float]) -> None:
-    body = {"recorded_from": label, "weights": dict(sorted(weights.items()))}
+def write_weights(path: Path, label: str, weights: dict[str, float], outputs: int) -> None:
+    body = {"recorded_from": label, "outputs": outputs, "weights": dict(sorted(weights.items()))}
     text = json.dumps(body, indent=0, ensure_ascii=True) + "\n"
     path.write_bytes(text.encode("ascii"))
 
 
-def record(logs: list[Path], label: str, tests_dir: Path, weights_path: Path) -> None:
-    durations = merge_durations(parse_durations(p.read_text(encoding="utf-8", errors="replace"))
-                                for p in logs)
-    write_weights(weights_path, label, weights_from(test_files(tests_dir), durations))
+class RecordRefused(Exception):
+    """--record was given less than a whole run; the message says what is missing."""
+
+
+class RecordResult(NamedTuple):
+    outputs: int
+    floor_files: int
+    total_files: int
+
+
+def check_outputs(texts: list[str], names: list[str], n: int) -> None:
+    """Refuse unless exactly `n` outputs were given and every one holds a pytest summary line."""
+    if len(texts) != n:
+        raise RecordRefused("--of %d: got %d output files; give the output of every shard" % (n, len(texts)))
+    bare = [name for text, name in zip(texts, names) if not SUMMARY.search(text)]
+    if bare:
+        raise RecordRefused("%s has no pytest summary line (a cut-off or cancelled shard?); %d of %d outputs are complete"
+                            % (", ".join(bare), n - len(bare), n))
+
+
+def record(logs: list[Path], label: str, tests_dir: Path, weights_path: Path,
+           n: int, max_floor_share: float) -> RecordResult:
+    texts = [p.read_text(encoding="utf-8", errors="replace") for p in logs]
+    check_outputs(texts, [p.name for p in logs], n)
+    durations = merge_durations(parse_durations(text) for text in texts)
+    files = test_files(tests_dir)
+    unseen = [f for f in files if f not in durations]
+    if files and len(unseen) / len(files) > max_floor_share:
+        raise RecordRefused("%d of %d test files (%.1f%%) are in none of the %d outputs and would get the %.1f s floor; "
+                            "the limit is %.0f%%; pass --max-floor-share to accept"
+                            % (len(unseen), len(files), 100.0 * len(unseen) / len(files), n, FLOOR_S, 100.0 * max_floor_share))
+    write_weights(weights_path, label, weights_from(files, durations), n)
+    return RecordResult(n, len(unseen), len(files))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -204,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--record", type=Path, nargs="+", metavar="PYTEST_OUTPUT",
                         help="rewrite the weight table from these --durations lists")
     parser.add_argument("--label", help="what --record was taken from (a CI run), kept in the table")
+    parser.add_argument("--max-floor-share", type=float, default=MAX_FLOOR_SHARE,
+                        help="--record: the share of test files allowed in no output; 1 accepts any share")
     parser.add_argument("--tests-dir", type=Path, default=DEFAULT_TESTS_DIR)
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
     args = parser.parse_args(argv)
@@ -211,7 +253,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.record:
         if not args.label:
             parser.error("--record needs --label")
-        record(args.record, args.label, args.tests_dir, args.weights)
+        if args.total is None:
+            parser.error("--record needs --of N, the number of shards the run had")
+        try:
+            result = record(args.record, args.label, args.tests_dir, args.weights,
+                            args.total, args.max_floor_share)
+        except RecordRefused as e:
+            print("shard_tests: refused: %s" % e, file=sys.stderr)
+            return 2
+        print("recorded %d test files from %d outputs; %d got the %.1f s floor (%.1f%%)"
+              % (result.total_files, result.outputs, result.floor_files, FLOOR_S,
+                 100.0 * result.floor_files / max(result.total_files, 1)), file=sys.stderr)
         return 0
     if args.shard is None or args.total is None:
         parser.error("give --shard K --of N, or --record")

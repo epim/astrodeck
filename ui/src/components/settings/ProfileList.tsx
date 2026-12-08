@@ -31,8 +31,9 @@
 // active flag and rely on backend_links (the tri-state grid) for the live outcome.
 
 import { useEffect, useRef, useState, type JSX } from "react";
-import type { Profile, ProfileRow } from "../../types";
+import type { Profile, ProfileRow, UnreadableProfileRow } from "../../types";
 import {
+  listProfileLibrary,
   listProfiles,
   getProfile,
   type RedactedProfile,
@@ -61,7 +62,7 @@ import { accessPhrase, useCan, useCanConfigBackend } from "../../lib/caps";
 import { profileOverrideSummary } from "../../lib/effective";
 import {
   PROFILES_CAP, RECONNECT_CAP, forceActivateConfirm, forceNeedsBackend, forceNeedsLan,
-  isLaneConflict, isRunningConflict, sentenceFrom,
+  UNREADABLE_NOTE, isLaneConflict, isRunningConflict, sentenceFrom, unreadableLine,
 } from "../../next/hubs/rig/profiles/profilesModel";
 import { onRelay } from "../../next/lib/relay";
 
@@ -216,6 +217,7 @@ export default function ProfileList(): JSX.Element {
     ? null
     : `Activating a profile needs ${accessPhrase(RECONNECT_CAP)}.`;
   const [rows, setRows] = useState<ProfileRow[] | null>(null);
+  const [unreadable, setUnreadable] = useState<UnreadableProfileRow[]>([]);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   // The row whose rig connect is in flight. Separate from `busyId` because it
@@ -230,7 +232,9 @@ export default function ProfileList(): JSX.Element {
 
   const refresh = async () => {
     try {
-      setRows(await listProfiles());
+      const lib = await listProfileLibrary();
+      setRows(lib.rows);
+      setUnreadable(lib.unreadable);
       setLoadErr(null);
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
@@ -627,7 +631,7 @@ export default function ProfileList(): JSX.Element {
           <EmptyState icon="alert" title="Couldn't load profiles" hint={loadErr} />
         )}
         {!loadErr && rows == null && <p className="text-dim text-xs">Loading profiles…</p>}
-        {!loadErr && rows != null && rows.length === 0 && (
+        {!loadErr && rows != null && rows.length === 0 && unreadable.length === 0 && (
           <EmptyState
             icon="rig"
             title="No profiles yet"
@@ -655,6 +659,16 @@ export default function ProfileList(): JSX.Element {
                 activateLock={activateLock}
                 editLock={editLock}
               />
+            ))}
+          </div>
+        )}
+        {!loadErr && unreadable.length > 0 && (
+          <div className={`flex flex-col gap-2 ${rows != null && rows.length > 0 ? "mt-3" : ""}`}>
+            <p className="text-[11px] text-dim leading-snug" data-testid="profiles-unreadable-note">
+              {UNREADABLE_NOTE}
+            </p>
+            {unreadable.map((row) => (
+              <UnreadableProfileLine key={row.id} row={row} />
             ))}
           </div>
         )}
@@ -693,6 +707,20 @@ export default function ProfileList(): JSX.Element {
         </div>
       </Panel>
     </div>
+  );
+}
+
+/** A profile file the server could not read: one read-only line, the reason
+ *  said here and nowhere else, wrapping so a long one stays on a phone. */
+function UnreadableProfileLine({ row }: { row: UnreadableProfileRow }): JSX.Element {
+  return (
+    <p
+      className="text-xs text-dim leading-snug"
+      style={{ overflowWrap: "anywhere" }}
+      data-testid="profile-unreadable"
+    >
+      {unreadableLine(row.name ?? row.id, row.unreadable)}
+    </p>
   );
 }
 

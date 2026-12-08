@@ -44,7 +44,7 @@ theirs. What the sample settles:
     centre is held to 7.5 arcseconds of RA and half an arcsecond of Dec: far
     inside a panel, and the price of the shape. Unverified: a positive DEC's
     sign (we write ``+``), and whether a DOWNLOAD (as against the forum's
-    Copy) writes the same characters. ``_sky_text`` also reads plain
+    Copy) writes the same characters. ``_ra_cell`` and ``_dec_cell`` also read plain
     sexagesimal and decimal (decimal RA is ``DEFAULT_DECIMAL_RA_UNIT``, or
     degrees when the header says so or a value is past 24).
   * the unit of width and height: CONFIRMED as arcminutes, from the header

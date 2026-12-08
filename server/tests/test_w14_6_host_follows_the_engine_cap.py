@@ -135,6 +135,8 @@ class _Heard:
         self.logs: list[str] = []
         self.planned: list[int] = []
         self.progress: list[tuple[int, int]] = []
+        #: (activity, point_index, points_planned, position, accepted points)
+        self.events: list[tuple] = []
         real_log, real_publish = bus.log, bus.publish
 
         def log(level, message, *a, **kw):
@@ -144,6 +146,10 @@ class _Heard:
         def publish(kind, **data):
             if kind == "focus" and "points_planned" in data:
                 self.planned.append(data["points_planned"])
+                self.events.append((
+                    data.get("activity"), data.get("point_index"),
+                    data["points_planned"], data.get("position"),
+                    len(data.get("points") or [])))
                 if data.get("point_index") is not None:
                     self.progress.append((data["point_index"],
                                           data["points_planned"]))
@@ -226,9 +232,9 @@ async def test_the_host_follows_each_cut_and_says_what_was_dropped(monkeypatch):
     assert heard.planned[0] == 9 and heard.planned[-1] == 5, heard.planned
     assert heard.planned == sorted(heard.planned, reverse=True), (
         "the planned count only ever falls")
-    assert heard.progress and all(i <= planned for i, planned in heard.progress), (
-        "'point N of ~M' never reads past the sweep it was just given "
-        f"(the validation frame is the one extra): {heard.progress}")
+    assert heard.progress and all(i < planned for i, planned in heard.progress), (
+        "'point N of ~M' never reads past the sweep it was just given: "
+        f"{heard.progress}")
     assert seen["exposed"] == [0, 224, 112, 50, 25, 0, -25, -50], (
         "the probe, then no frame at any position the engine abandoned or "
         "never asked for")

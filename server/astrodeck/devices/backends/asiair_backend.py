@@ -135,6 +135,8 @@ DEFAULT_PORT = 4700
 #: Socket timeout for one RPC. The box answers ``scope_get_info`` in ms; 10s is
 #: libasi's own default and leaves room for a busy Wi-Fi link.
 DEFAULT_TIMEOUT_S = 10.0
+#: How long a retired abort client's close may take before it is abandoned.
+RETIRED_CLOSE_TIMEOUT_S = 5.0
 
 #: The sync read-back's per-read bound on this backend (#862): ABOVE libasi's
 #: own socket timeout, so libasi ends a slow read itself and the bound fires
@@ -360,7 +362,13 @@ class _Link:
         #: it was not opened or could not connect: aborts then use ``client``.
         self.abort_client = abort_client
         self._abort_lock = asyncio.Lock()
+        #: Closes of a retired abort client still running (``_retire_abort_client``).
+        self._retiring: set[asyncio.Future] = set()
         self.connected = False
+        #: A libasi call on the main lane failed at the transport (an OSError)
+        #: and nothing has answered on it since. The camera's ``connected``
+        #: reads it (#1385). The stop lane neither sets nor clears it.
+        self.transport_down = False
         self.last_ok: float | None = None
         self.last_error: str | None = None
 
@@ -382,6 +390,7 @@ class _Link:
             # neither ``__cause__`` nor ``__context__`` (#955).
             raise failure from None
         self.connected = True
+        self.transport_down = False
         self.last_ok = time.time()
         await self._connect_abort_client()
 
@@ -409,6 +418,8 @@ class _Link:
                 await asyncio.to_thread(client.disconnect)
             except Exception:  # noqa: BLE001 — teardown is best-effort
                 pass
+        if self._retiring:
+            await asyncio.gather(*self._retiring, return_exceptions=True)
 
     # -- RPC ---------------------------------------------------------------
 
@@ -448,21 +459,58 @@ class _Link:
         its own sockets and request ids). Only another stop command can make it
         wait. With no abort client it is an ordinary ``call``.
 
+        A stop whose lane FAILED AT THE LINK (an ``OSError``, so the stop may
+        not have left) is sent again on the main client and the lane is retired
+        (``_retire_abort_client``): that stop, and every later one, waits for
+        the main lock like an ordinary ``call``, as it did before the lane
+        existed. An answered refusal or a busy box is the box's word and is
+        raised, not repeated (#1194).
+
         Worst-case delay between the caller's ``abort_call`` and the command
         leaving for the box: before this lane, up to one libasi socket timeout
         (``DEFAULT_TIMEOUT_S``, 10 s) per stalled read of the cancelled call,
-        longer while that call kept making progress; now the thread-pool
-        dispatch only, unless an earlier stop command is itself still stalled
-        (then up to ``DEFAULT_TIMEOUT_S`` for that one)."""
+        longer while that call kept making progress; while the lane lives, the
+        thread-pool dispatch only, unless an earlier stop command is itself
+        still stalled (then up to ``DEFAULT_TIMEOUT_S`` for that one); once the
+        lane has failed, the old delay again."""
         if self.abort_client is None:
             return await self.call(pick(self.client), *args, what=what)
-        return await self._run_locked(self._abort_lock,
-                                      pick(self.abort_client), args, {}, what)
+        try:
+            # stop_lane=True (#1385): the stop lane neither sets nor clears the main link's transport_down
+            return await self._run_locked(self._abort_lock, pick(self.abort_client),
+                                          args, {}, what, stop_lane=True)
+        except AsiairCallError as exc:
+            if exc.cause_kind != "link":
+                raise                      # an answered refusal is the box's word: do not repeat it
+            _log.warning("asiair: the stop lane failed (%s), sending %s on the main client "
+                         "and not using the stop lane again", exc.cause_class, what)
+            self._retire_abort_client()
+        return await self.call(pick(self.client), *args, what=what)
+
+    def _retire_abort_client(self) -> None:
+        """Stop using the abort client and close it in the background, so its
+        sockets and heartbeat do not outlive the lane (#1194). The close runs
+        beside the stop that is being sent, never before it, and is bounded."""
+        dead, self.abort_client = self.abort_client, None
+        closing = asyncio.ensure_future(self._close_retired(dead))
+        self._retiring.add(closing)
+        closing.add_done_callback(self._retiring.discard)
+
+    @staticmethod
+    async def _close_retired(client: Any) -> None:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(client.disconnect),
+                                   RETIRED_CLOSE_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - the lane is already dead, so closing it is best-effort
+            pass
 
     async def _run_locked(self, lock: asyncio.Lock, fn, args, kwargs,
-                          what: str):
+                          what: str, stop_lane: bool = False):
         """``call``'s body, for either lane: run ``fn`` in a thread under
-        ``lock``; a cancel keeps ``lock`` until the thread returns."""
+        ``lock``; a cancel keeps ``lock`` until the thread returns. The stop
+        lane (``stop_lane``) does not speak for the main link: a dead stop lane
+        is not a dead box, so it neither marks ``transport_down`` nor clears
+        it (#1385)."""
         await lock.acquire()
         orphaned = False
         failure: AsiairCallError | None = None
@@ -476,7 +524,7 @@ class _Link:
                     lambda done: self._release_after_orphan(done, lock))
                 raise
             except Exception as exc:  # noqa: BLE001 — one honest DeviceError out
-                failure = self._failure(exc, what)
+                failure = self._failure(exc, what, mark=not stop_lane)
         finally:
             if not orphaned:
                 lock.release()
@@ -485,6 +533,8 @@ class _Link:
             # neither ``__cause__`` nor ``__context__`` (#955).
             raise failure from None
         self.last_ok = time.time()
+        if not stop_lane:
+            self.transport_down = False
         return value
 
     async def download(self, fn, *args, what: str):
@@ -508,12 +558,18 @@ class _Link:
             # Outside the handler and ``from None``, as in ``call`` (#955).
             raise failure from None
         self.last_ok = time.time()
+        self.transport_down = False
         return value
 
-    def _failure(self, exc: Exception, what: str) -> AsiairCallError:
-        """The one ``DeviceError`` a failed libasi call becomes."""
+    def _failure(self, exc: Exception, what: str,
+                 mark: bool = True) -> AsiairCallError:
+        """The one ``DeviceError`` a failed libasi call becomes. A transport
+        failure (``mark``, which the stop lane turns off) marks the link
+        ``transport_down``; a busy box and an answered refusal never do."""
         if _is_busy(exc):
             return AsiairCallError(self._busy_message(exc, what), exc)
+        if mark and _cause_kind(exc) == "link":
+            self.transport_down = True
         shown = _shown_failure(exc)
         self.last_error = f"{what}: {shown}"[:200]
         return AsiairCallError(
@@ -1357,6 +1413,38 @@ class AsiairCamera(_AsiairDevice, Camera):
         # Bridge semantics: never close the ASIAIR's camera or stop its cooler.
         self.connected = False
 
+    # ``connected`` is MEASURED (#1385): the camera is connected only while the
+    # shared link has not failed at the transport since it last answered. The
+    # setter keeps the plain assignments of ``Device.__init__``, ``connect`` and
+    # ``disconnect`` working; a camera disconnected on purpose stays so whatever
+    # the link does.
+    _connected = False
+
+    @property
+    def connected(self) -> bool:
+        return self._connected and not self._link.transport_down
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self._connected = bool(value)
+
+    @property
+    def link_lost(self) -> bool:
+        """True while a connected camera's link is down: it is IN DOUBT, not
+        absent (``base.link_in_doubt``)."""
+        return self._connected and self._link.transport_down
+
+    async def probe_link(self) -> bool:
+        """Ask the box for the camera's info, for a camera whose link was lost
+        (the hub runs this on its status cadence, ``Hub._kick_link_probes``).
+        A good answer clears ``transport_down`` itself. Never raises."""
+        try:
+            await self._link.call(self._link.client.camera.info,
+                                  what="read camera info")
+        except Exception:  # noqa: BLE001 - still unreachable; the next status tick asks again
+            return False
+        return self.connected
+
     def describe(self) -> dict[str, Any]:
         d = super().describe()
         d["save_dir"] = self._save_dir
@@ -1623,8 +1711,10 @@ class AsiairCamera(_AsiairDevice, Camera):
         try:
             await self._link.abort_call(lambda c: c.camera.stop_exposure, False,
                                         what="abort exposure")
-        except DeviceError:
-            pass
+        except DeviceError as exc:
+            kind = {"link": "link error", "busy": "busy"}.get(
+                getattr(exc, "cause_kind", None), "refused")
+            _log.warning("asiair: the camera abort was not delivered (%s)", kind)
 
     async def _wait_capture_done(self, seconds: float) -> None:
         """Sleep out the exposure with the RPC lock RELEASED, then poll the

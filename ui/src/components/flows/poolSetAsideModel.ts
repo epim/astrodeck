@@ -12,14 +12,18 @@
 //     block names candidates (`set_aside`, server `progress._set_aside_tonight`)
 //     and the pool's group (`group_id`). A retry clears the stored session's
 //     records, and the progress is re-read so the rows leave.
-//   * LIVE (#1336): a run of this flow is live (`flowRunLive`) and the group
-//     it publishes is this pool's by id (`poolGroupForBlock`: the block's
-//     `group_id`, never a name). The rows are `state.group.set_aside`, whose
-//     entries carry the candidate's name and `for_now`. A retry only QUEUES:
-//     the run takes the candidates up at its next selection and judges them
-//     again, so the rows stay, marked "retry queued", until the group the run
-//     publishes stops listing them. The progress route says nothing of a
-//     running session's set-aside, so it is not re-read.
+//   * LIVE (#1336, #1355): a run of this flow is live (`flowRunLive`) and the
+//     pool is found by its `group_id`, never a name. The rows are the
+//     published group's `set_aside` while the scheduler is on this pool
+//     (`poolGroupForBlock`), and otherwise this pool's entry of
+//     `state.group_set_aside`, which lists every group that holds a set-aside
+//     whichever group the scheduler is on (`asideOnlyGroup`; no reason, so
+//     the row words carry none). Either way an entry carries the candidate's
+//     name and `for_now`. A retry only QUEUES: the run takes the candidates
+//     up at its next selection and judges them again, so the rows stay,
+//     marked "retry queued", until the run stops listing them. The progress
+//     route says nothing of a running session's set-aside, so it is not
+//     re-read.
 //
 // A live run of this flow and a dormant session of it are never both offered:
 // while the run is live the control reads the run, and a progress answer left
@@ -33,7 +37,7 @@
 import { useEffect } from "react";
 import { useStore } from "../../store";
 import { accessPhrase, useCapability } from "../../lib/caps";
-import { flowRunLive, knownSessions, poolGroupForBlock } from "./flowRunState";
+import { asideOnlyGroup, flowRunLive, knownSessions, poolGroupForBlock } from "./flowRunState";
 import { RETRY_IN_FLIGHT, useRetrySetAside } from "./retrySetAside";
 
 /** PanelsSection's SET_ASIDE_TONIGHT and SET_ASIDE_FOR_NOW, copied. */
@@ -97,7 +101,9 @@ export function usePoolSetAside(nodeId: string): PoolSetAsideModel {
   const pool = block?.kind === "pool" ? block : null;
   const groupId = pool?.group_id ?? null;
   const runLive = flowRunLive(knownSessions({ record, sessionIds }), sequence);
-  const liveGroup = runLive ? poolGroupForBlock(sequence, groupId) : null;
+  // The published group while the scheduler is on this pool, else the pool's
+  // entry of `group_set_aside`, which lists every group (#1355).
+  const liveGroup = runLive ? (poolGroupForBlock(sequence, groupId) ?? asideOnlyGroup(sequence, groupId, "pool")) : null;
   const session = progress?.session ?? null;
 
   let rows: PoolRow[] = [];

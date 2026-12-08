@@ -168,7 +168,7 @@ def readouts(compiled: dict, plan: "SequencePlan | None",
          pass_s, panel_s, total_s,
          passes, visit_min_s, visit_passes, visits_per_panel, visits_total,
          hop_s, hop_measured, [efficiency],
-         preflip_idle_s, angle_tolerance_deg,
+         preflip_idle_s, angle_tolerance_deg, max_turn_deg,
          focus, autofocus_every, refocus_delta_c}
 
     See ``_block`` for each. A POOL is not a TARGET block and has none; a
@@ -259,6 +259,21 @@ def _every_panel_skipped(entry: dict) -> bool:
     return cells > 0 and len(skipped) >= cells
 
 
+def _max_turn_deg(members: list["Target"],
+                  group: "TargetGroup | None") -> float | None:
+    """The spread of the live panels' commanded angles about the block's
+    layout angle, each difference taken the short way round (#789); None for
+    a single target and for a block that does not rotate."""
+    if group is None or not group.rotate or group.pa_deg is None:
+        return None
+    ref = group.pa_deg
+    offs = []
+    for t in members:
+        own = t.rotation_deg if t.rotation_deg is not None else ref
+        offs.append(((own - ref + 180.0) % 360.0) - 180.0)
+    return max(offs) - min(offs)
+
+
 def _block(members: list["Target"], group: "TargetGroup | None", *,
            hop_s: float, hop_measured: bool, lead_s: float,
            meridian_flip: bool, autofocus_every: int,
@@ -300,6 +315,12 @@ def _block(members: list["Target"], group: "TargetGroup | None", *,
       commanded their own angle, #175, ``to_plan.corrected_tolerance_deg``,
       A.2 with none taken, off each panel's own angle); null for a single
       target.
+    * ``max_turn_deg``: the largest angle the rotator can be asked to turn
+      between two panels, the spread of the live panels' own commanded
+      angles (a corrected mosaic commands each its own) about the block's
+      layout angle; 0 when the panels share one angle; null for a single
+      target and for a block that does not rotate. Geometry only: it prices
+      no hop.
     * ``focus``: ``FOCUS_TEMPERATURE`` when a temperature delta is armed,
       else ``FOCUS_FRAMES`` when ``autofocus_every`` is set, else
       ``FOCUS_ONCE`` (spec 5.6 step 6: a hop owes no sweep then), with the
@@ -330,6 +351,7 @@ def _block(members: list["Target"], group: "TargetGroup | None", *,
         # knows, and a single block reads the same whatever it knows.
         "hop_s": None, "hop_measured": None,
         "preflip_idle_s": None, "angle_tolerance_deg": None,
+        "max_turn_deg": None,
     }
     if group is not None:
         rotating = group.mode == "rotate" and cycle and rounds
@@ -348,6 +370,7 @@ def _block(members: list["Target"], group: "TargetGroup | None", *,
                 [s for t in members for s in t.steps], lead_s=lead_s,
                 hop_s=hop_s), 1) if meridian_flip else None),
             "angle_tolerance_deg": _r(group.angle_tolerance_deg, 3),
+            "max_turn_deg": _r(_max_turn_deg(members, group), 1),
         })
         if hop_measured:
             spent = total_s + visits * hop_s

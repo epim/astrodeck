@@ -251,7 +251,7 @@ test("readFocusFailure: the engine's tokens are explained in the SAME terms they
 test("readFocusFailure: every engine reason is covered, and each names an action", () => {
   // Mirrors native/crates/astrodeck-native/src/lib.rs fail_reason_label.
   for (const code of ["not_enough_spread", "r_squared_below_threshold", "out_of_bounds",
-                      "hfr_worse_than_start", "fit_unavailable"]) {
+                      "hfr_worse_than_start", "fit_unavailable", "no_measurement"]) {
     const r = readFocusFailure(code);
     assert(r.code === code, `${code} recognised`);
     assert(r.explain != null && r.explain.length > 20, `${code} explained`);

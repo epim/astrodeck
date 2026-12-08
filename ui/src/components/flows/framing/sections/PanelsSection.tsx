@@ -81,7 +81,8 @@
 // (`coverageNote`), where the same sentence under every row would be noise.
 //
 // A DORMANT SESSION'S SET-ASIDE PANELS ARE ROWS TOO (#727, backlog wave 16).
-// The rows above read set-aside state off the live `state.group`, so once a
+// The rows above read set-aside state off the live `state.group` (or, for a
+// group the scheduler is not on, its entry in `state.group_set_aside`), so once a
 // run ended owing a set-aside panel nothing said so and no button could be
 // drawn, although the server's dormant retry (POST with `session_id`) works.
 // The progress route now lists tonight's standing set-aside panels of a

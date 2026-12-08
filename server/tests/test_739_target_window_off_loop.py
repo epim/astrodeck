@@ -32,6 +32,7 @@ import time
 import pytest
 
 import astrodeck.hub as hub_module
+import astrodeck.sequence.engine as engine_mod
 from astrodeck.flows.tonight import target_own_window
 from astrodeck.hub import Hub
 from astrodeck.sequence import SequenceEngine
@@ -98,6 +99,8 @@ async def test_await_target_window_leaves_the_loop_running(
         assert seen["loop_kept_running"]  (False: the compute ran ON the
         loop and waited its whole timeout with the loop frozen)."""
     seen: dict = {}
+    # The suite's skip would return before the compute starts (#1392).
+    monkeypatch.setattr(engine_mod, "_SKIP_TARGET_HOLDS_FOR_TEST", False)
     monkeypatch.setattr("astrodeck.catalog.visibility.compute_night",
                         _compute_that_needs_the_loop(seen))
     engine = SequenceEngine(sim_hub)
@@ -155,13 +158,19 @@ async def test_the_window_the_engine_acts_on_is_the_one_the_function_gives(
     target = _target(ra_hours=5.5, dec_deg=85.0)
     target.schedule.min_altitude_deg = 20.0
 
-    # Closed-window verdicts return at once; either way the gate asked once.
+    # The suite's skip stays ON, so `_await_target_window` computes nothing
+    # here (#1392): with it off, the real window of this target is in the
+    # future from local noon to dusk and the wait would sit in real time. Its
+    # forwarding is checked in test_p4_1392_no_window_compute_under_the_skip.py
+    # (`test_the_wait_forwards_the_target_the_site_and_the_floor`). The one
+    # call below is `_hold_for_light`'s, whose closed-window verdict returns
+    # at once.
     await engine._await_target_window(target)
     result = await engine._hold_for_light(
         target, None, {"centered": True, "error_arcmin": 0.1})
     assert result == {"centered": True, "error_arcmin": 0.1}
 
-    assert len(calls) == 2
+    assert len(calls) == 1
     for args, kwargs, out, tid in calls:
         assert args == (5.5, 85.0)
         assert kwargs["site"] == _SITE
@@ -188,6 +197,8 @@ async def test_a_compute_that_raises_is_still_best_effort(
     engine = SequenceEngine(sim_hub)
 
     if gate == "await_window":
+        # The suite's skip would return before the compute starts (#1392).
+        monkeypatch.setattr(engine_mod, "_SKIP_TARGET_HOLDS_FOR_TEST", False)
         assert await engine._await_target_window(_target()) is None
     else:
         centred = {"centered": True, "error_arcmin": 0.1}

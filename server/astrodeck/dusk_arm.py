@@ -18,7 +18,7 @@ from . import config
 from .aio import reap
 from .events import bus
 from .persist import write_json_atomic
-from .profiles import profiles
+from .profiles import ProfileUnreadable, profiles
 from .sequence.engine import COOLER_AT_TARGET_C, COOLER_STABLE_S
 from .sequence.schedule import observing_night
 
@@ -216,6 +216,9 @@ class DuskArm:
             return
         try:
             prof = await asyncio.to_thread(profiles.get, cfg.dusk.profile_id)
+        except ProfileUnreadable as e:
+            self._set("waiting", f"The dusk profile cannot be read: {e.reason}")
+            return
         except (KeyError, ValueError):
             self._set("waiting", "The dusk profile is missing. Choose a saved equipment profile.")
             return

@@ -109,7 +109,7 @@ A TARGET THAT HAS SET IS NOT WAITED FOR (#1308). On 2026-11-10 the start-floor
 refusal said "retrying in 10 min" fourteen times over 2 h 14 min for a mosaic
 whose panels had set below their floors and could not rise again that night.
 When every target the resume could still run is below its floor, falling, and
-not back at it before tonight ends (``_has_set_for_tonight``), ``_recover``
+not back at it before tonight ends (``has_set_for_tonight``), ``_recover``
 refuses before it touches a device, ``tick`` says so once and makes no further
 attempt for that session that night (``_ended_tonight``), and the window's
 close is the info line above. One target that can still run, a panel above its
@@ -117,9 +117,15 @@ floor or one rising towards it, keeps the ladder going as before, and a
 refusal over several targets says how many were below their floors.
 
 A RUN THAT STOPPED UNSAFE IS NOT RESUMED INTO THE SAME SKY (#1308). The first
-attempt after a run this arm saw end ``unsafe`` (the engine's ``end_reason``,
-the cause of the cloud hold limit among others) waits ``RETRY_INTERVAL_S``:
-no solve, no slew, no start before then (``_wait_out_unsafe_stop``).
+attempt after a stop the armed session records as ``unsafe`` (its
+``last_stop``, written by the engine's finalize with the kind of stop and the
+clock time, #1354) waits ``RETRY_INTERVAL_S``: no solve, no slew, no start
+before then (``_unsafe_stop_until``, ``_wait_out_unsafe_stop``). The engine's
+own word for a run this arm watched end ``unsafe`` is the floor under that
+record: the wait is never shorter than it was before #1354, so a stop whose
+record never reached the file is still waited out. Only a link stop does not
+wait (``NO_WAIT_STOP_KINDS``): the cause there is a device that dropped out
+and was reopened, not a sky.
 """
 from __future__ import annotations
 
@@ -150,7 +156,7 @@ from .models import (SequencePlan, Target, TargetGroup, duplicate_name_warning,
 from .panel_order import OrderSnapshot, order_panels, order_pool
 from .policy import resolve_policy
 from .roof import open_for_the_night
-from .session import Session, SessionUnreadable, session_store
+from .session import STOP_LINK, Session, SessionUnreadable, session_store
 
 _log = logging.getLogger(__name__)
 
@@ -487,7 +493,8 @@ RECOVERY_AF_BINNING = 2
 
 #: The words ``recovery`` reports for the ladder's current step, in ladder
 #: order (#220). "starting" covers the moment between the tick raising
-#: ``recovering`` and the ladder's first step.
+#: ``recovering`` and the ladder's first step. "autofocus" is also reached
+#: after "recentre", when the sweep waited for the mount to track (#1361).
 #:
 #: WORDS, NEVER NUMBERS. ``GET /api/sequence/resume-arm`` is CAP_VIEW_STATUS,
 #: which a viewer holds, and a step that carried the target's altitude or the
@@ -631,7 +638,7 @@ NOTHING_TONIGHT_UNMETERED = (
 #: (``_run_scheduled``), and so the re-centre leaves out (#283).
 _DROPPED_STATES = ("window_closed", "never_rises")
 
-#: How far ahead ``ResumeArm._has_set_for_tonight`` looks to tell a target
+#: How far ahead ``has_set_for_tonight`` looks to tell a target
 #: that is setting from one that is rising (#1308): ten minutes, the step the
 #: scheduler's own gate-crossing search takes.
 _SET_LOOKAHEAD_S = 600.0
@@ -641,6 +648,10 @@ _SET_LOOKAHEAD_S = 600.0
 #: ``retry_at``.
 UNSAFE_STOP_WAIT_WORDS = ("the run stopped as unsafe, so auto-resume waits "
                           "before it unparks the mount")
+
+#: The stop kinds after which the first attempt does not wait (#1354): the
+#: cause is a link that dropped and was reopened, not a sky.
+NO_WAIT_STOP_KINDS = frozenset({STOP_LINK})
 
 
 def set_for_tonight_words(candidates: list[Target]) -> str:
@@ -1123,6 +1134,93 @@ def flats_would_not_meter(session: Session, night: str) -> bool:
                for r in session.set_aside_on(night))
 
 
+def end_of_tonight(target: Target, site, twilight_deg: float,
+                   now: float) -> float | None:
+    """The instant tonight ends for ``target``: the dawn that closes the dark
+    window or the target's own stop, whichever is first; None when the night
+    cannot be placed (an unset site, a polar day)."""
+    night = schedule.observing_night(site, twilight_deg, now)
+    if night is None:
+        return None
+    end = night[1]
+    own_stop = schedule.resolve_window(target.schedule, site, twilight_deg,
+                                       now)[1]
+    return end if own_stop is None else min(end, own_stop)
+
+
+def has_set_for_tonight(target: Target, site, twilight_deg: float,
+                        now: float) -> bool:
+    """Has ``target`` set below its start floor for tonight (#1308)?
+
+    All three: it is below the floor its plan asks for, it is falling, and it
+    does not climb back to that floor before tonight ends. Rising and setting
+    are told apart by the altitude ten minutes on, and "cannot come back" by
+    the scheduler's own gate-crossing search (``_time_to_gate``) over the rest
+    of the night (``end_of_tonight``). A target that is rising keeps today's
+    ten minute retry even if the floor is not reached before dawn: it has not
+    set, and the words would be wrong.
+
+    NOBODY CAN SAY IS NOT SET, as in the floor check of ``_recover`` (#121): no
+    floor, an unset site, an altitude that cannot be computed or a night that
+    cannot be placed all answer False, so the refusal that follows is today's.
+    """
+    floor = float(getattr(getattr(target, "schedule", None),
+                          "min_altitude_deg", 0.0) or 0.0)
+    if floor <= 0:
+        return False
+    from ..site_gate import site_lat_lon
+    from .engine import _frame_altitude
+    latlon = site_lat_lon(site)
+    if latlon is None:
+        return False
+    alt = _frame_altitude(target, site, now)
+    if alt is None or alt >= floor:
+        return False
+    ahead = _frame_altitude(target, site, now + _SET_LOOKAHEAD_S)
+    if ahead is None or ahead >= alt:
+        return False
+    end = end_of_tonight(target, site, twilight_deg, now)
+    if end is None:
+        return False
+    return schedule._time_to_gate(target, *latlon, floor, now, end) is None
+
+
+def every_candidate_has_set(candidates: list[Target], site,
+                            twilight_deg: float, now: float) -> bool:
+    """True when there is a candidate and every one has set for tonight
+    (``has_set_for_tonight``): the question ``ResumeArm._recover`` ends the
+    night on, asked here by ``spent_tonight`` as well so the two cannot
+    drift (#1352)."""
+    return bool(candidates) and all(
+        has_set_for_tonight(c, site, twilight_deg, now) for c in candidates)
+
+
+def _a_centring_set_aside_holds_a_panel(session: Session, site,
+                                        twilight_deg: float, night: str,
+                                        now: float) -> bool:
+    """Is a light target that still owes frames left out of the candidates
+    only because its centring set-aside has not yet expired, and would it be
+    a candidate again, in an open dark window, when it does (#534)?"""
+    remaining = session.remaining()
+    kept = {id(r) for r in standing_set_asides(
+        session, night, now + SET_ASIDE_EXPIRY_S)}
+    for rec in standing_set_asides(session, night, now):
+        if id(rec) in kept or rec.get("step_id") is not None:
+            continue
+        panel = next((t for t in session.plan.targets
+                      if t.id == rec.get("target_id")
+                      and not t.calibration and _owes(t, remaining)), None)
+        if panel is None:
+            continue
+        freed = float(rec["ts"]) + SET_ASIDE_EXPIRY_S
+        if window_open(session, site, twilight_deg, freed) and any(
+                c.id == panel.id for c in recentre_candidates(
+                    session, night, site=site, twilight_deg=twilight_deg,
+                    now=freed)):
+            return True
+    return False
+
+
 def spent_tonight(session: Session, site, twilight_deg: float,
                   now: float) -> bool:
     """True when the ladder would refuse ``session`` as ``NOTHING_TONIGHT`` at
@@ -1141,7 +1239,17 @@ def spent_tonight(session: Session, site, twilight_deg: float,
     its cooler stays where it is. The records that would expire are read from
     ``standing_set_asides`` itself, asked at a clock past every expiry; the
     session is spent only if, at the first of them, it would still be refused
-    or the sky would be closed."""
+    or the sky would be closed.
+
+    THE THIRD WAY A SESSION IS SPENT IS THE ARM'S OWN REFUSAL (#1352, #1308):
+    every candidate has set below its floor and cannot come back before
+    tonight ends. It is asked through the same ``every_candidate_has_set``
+    ``ResumeArm._recover`` ends the night on, so the two cannot drift, EXCEPT
+    in one shape: a light target that still owes frames and is left out only
+    by a centring set-aside that has not expired
+    (``_a_centring_set_aside_holds_a_panel``). The arm ends the night there
+    (#1434); ``spent_tonight`` keeps the answer it always gave, False, so the
+    cooler is held for a panel that is due back."""
     night = night_key(now)
 
     def nothing_at(at: float) -> bool:
@@ -1150,7 +1258,12 @@ def spent_tonight(session: Session, site, twilight_deg: float,
             night)
 
     if not nothing_at(now):
-        return False
+        if _a_centring_set_aside_holds_a_panel(session, site, twilight_deg, night, now):
+            return False
+        return every_candidate_has_set(
+            recentre_candidates(session, night, site=site,
+                                twilight_deg=twilight_deg, now=now),
+            site, twilight_deg, now)
     kept = {id(r) for r in standing_set_asides(
         session, night, now + SET_ASIDE_EXPIRY_S)}
     expiring = [float(r["ts"]) for r in standing_set_asides(session, night, now)
@@ -1423,12 +1536,32 @@ class ResumeArm:
         #: the night is in it because a new night is a new sky. Cleared when
         #: nothing is armed and when the window closes.
         self._ended_tonight: tuple[str, str, float] | None = None
-        #: Has a tick seen a run live since the last one it took the end of
-        #: (#1308)? The arm learns the cause of a stop from the engine's
-        #: published ``end_reason``, and only the end of a run it saw is one
-        #: it can read: an engine that has been idle since before the arm
-        #: began holds the end of some earlier run.
+        #: Has a tick seen a run live since the last idle tick (#1308)? It
+        #: marks the first idle tick after a run this arm saw (`tick`).
         self._run_seen = False
+        #: The last tick that saw the engine idle (#1354); None until the
+        #: first one. Process memory only. The constructor does not read the
+        #: clock.
+        self._last_idle_at: float | None = None
+        #: The last run this arm saw, as ``(the last idle tick before it,
+        #: the first idle tick after it)`` (#1354); the first is None when
+        #: the arm had not yet seen the engine idle. Process memory only:
+        #: after a restart it is None and a stored stop is read afresh. It
+        #: tells which stop is that run's own (``_watched_stop_until``).
+        self._watched: tuple[float | None, float] | None = None
+        #: Did the engine say the run in ``_watched`` ended ``unsafe`` (#1308)?
+        #: Read from its published ``end_reason`` on the first idle tick after
+        #: the run. THE FLOOR under the stored record (``_watched_stop_until``):
+        #: a stop whose record never reached the armed session's file (the save
+        #: failed, the run was a flow started by hand, or its session lost its
+        #: switch while it ran) is still waited out. Process memory only.
+        self._watched_unsafe: bool = False
+        #: The deadline of the wait after a stop, fixed the first time the
+        #: stop is seen: ``((session id, stop time), until)`` (#1354).
+        #: Process memory only.
+        self._unsafe_wait: tuple[tuple[str, float | None], float] | None = None
+        #: The stop whose wait the info line has been said for (#1354).
+        self._unsafe_wait_said: tuple[str, float] | None = None
 
     @property
     def recovering(self) -> bool:
@@ -1909,7 +2042,15 @@ class ResumeArm:
             self._clear_hold()              # a live run is not a hold
             self._run_seen = True
             return                          # anything running = no interest
-        stopped_unsafe = self._take_unsafe_stop()
+        if self._run_seen:
+            # THE FIRST TICK AFTER A RUN THIS ARM SAW (#1354). Its wind-down ended inside the last
+            # tick; the stretch it ran in is kept, so a stop stamped inside it is known to be its own,
+            # and the engine's own word for that run is kept beside it, as the floor of the wait.
+            self._run_seen = False
+            self._watched = (self._last_idle_at, now)
+            state = getattr(self.engine, "state", None) or {}
+            self._watched_unsafe = state.get("end_reason") == "unsafe"
+        self._last_idle_at = now
         armed = session_store.armed()
         if armed is None:
             self._retry_at = 0.0            # disarmed from the UI: stop instantly
@@ -2043,8 +2184,9 @@ class ResumeArm:
                             f"every frame it asked for.", "sequence")
             return
         self._gave_up_for = None            # window open (again): fresh night
-        if stopped_unsafe:
-            self._wait_out_unsafe_stop(armed, now)
+        until = self._unsafe_stop_until(armed, now)
+        if until is not None:
+            self._wait_out_unsafe_stop(armed, until, now)
         # AUTOMATIC RESUME OFF MEANS ONE NIGHT (#195). `SequencePlan.resume_
         # across_nights` is False for exactly the flows whose DUSK WINDOW has
         # Automatic resume Off (an explicit choice: `repeat`'s own default,
@@ -2451,32 +2593,93 @@ class ResumeArm:
         self._software_fault_said = None        # the same for a fault (#866)
         bus.log("info", f"auto-resume: '{fresh.name}' resumed", "sequence")
 
-    def _take_unsafe_stop(self) -> bool:
-        """True once, on the first tick after a run it saw ended ``unsafe``
-        (#1308). The engine publishes the cause of every terminal state as
-        ``end_reason`` (``_set_state``), and ``unsafe`` is the cause of a
-        ``SafetyAbort``: the cloud hold limit's, a roof, a safety monitor, a
-        dead link. It is read from there and never from a log line.
+    def _unsafe_stop_until(self, armed: Session, now: float) -> float | None:
+        """When the wait after the last unsafe stop ends, or None when there
+        is no wait (#1308, #1354). TWO SOURCES, AND THE LATER DEADLINE WINS:
+        the armed session's stored stop record (``_stored_stop_until``) and
+        the engine's own word for a run this arm watched
+        (``_watched_stop_until``)."""
+        until = max(self._stored_stop_until(armed, now),
+                    self._watched_stop_until(armed))
+        return until if now < until else None
 
-        ONLY THE END OF A RUN THIS ARM SAW (``_run_seen``): ``end_reason``
-        stays on the engine's state until the next run, so an idle engine
-        that last ended ``unsafe`` before this process began would otherwise
-        delay every tick. A run that began and ended between two ticks is
-        not seen, and is not waited out: today's behaviour. The tick that
-        sees the stop is up to a minute after it, so the wait since the
-        stop is never shorter than the interval."""
-        seen, self._run_seen = self._run_seen, False
-        if not seen:
-            return False
-        state = getattr(self.engine, "state", None) or {}
-        return state.get("end_reason") == "unsafe"
+    def _stored_stop_until(self, armed: Session, now: float) -> float:
+        """One interval after the stamp of the armed session's stored unsafe
+        stop, or 0.0 when the record asks for no wait (#1354).
 
-    def _wait_out_unsafe_stop(self, armed: Session, now: float) -> None:
-        """Hold the first resume attempt after an ``unsafe`` stop back by
-        ``RETRY_INTERVAL_S`` (#1308), so the mount is neither unparked nor
-        slewed, and no solve is taken, into the sky that has just stopped the
-        run. On 2026-11-10 the arm unparked, slewed and solved 44 s after the
-        engine parked for a 45 minute cloud hold, twice.
+        The cause is read from the session's stored stop record
+        (``Session.last_stop``, written by the engine's finalize), so a run
+        that began and ended between two ticks and a stop from before this
+        process began are waited out as well. Only a link stop is not
+        (``NO_WAIT_STOP_KINDS``)."""
+        stop = armed.last_stop
+        if not isinstance(stop, dict) or stop.get("reason") != "unsafe":
+            return 0.0
+        if self._is_link_stop(stop):
+            return 0.0
+        at = self._stop_stamp(stop)
+        # THE DEADLINE IS FIXED THE FIRST TIME THIS STOP IS SEEN, never recomputed: a stamp
+        # in the future (a clock stepped back, another clock) is held for one interval from
+        # now and no longer. Recomputing the base on every tick would give `now` for as long
+        # as `at` is ahead of the clock, so the wait would slide and end only an interval
+        # after the clock passed `at`.
+        # AN UNSAFE STOP WITH NO STAMP IT CAN USE (a hand-edited file) is waited from the tick
+        # that first sees it: the record says a sky stopped the run, and not when.
+        key = (armed.id, at)
+        if self._unsafe_wait is None or self._unsafe_wait[0] != key:
+            self._unsafe_wait = (key, (now if at is None else min(at, now)) + RETRY_INTERVAL_S)
+        return self._unsafe_wait[1]
+
+    @staticmethod
+    def _stop_stamp(stop: dict) -> float | None:
+        """The stop record's clock time, or None when it holds none this can
+        use: missing, not a number, or not finite (a hand-edited file)."""
+        try:
+            at = float(stop["ts"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return at if math.isfinite(at) else None
+
+    @staticmethod
+    def _is_link_stop(stop: dict) -> bool:
+        """Whether the record's kind is one that does not wait. A kind that
+        is not a word (a hand-edited list) is not: ``in`` on a frozenset
+        raises for an unhashable value, and a tick that raises never resumes."""
+        kind = stop.get("kind")
+        return isinstance(kind, str) and kind in NO_WAIT_STOP_KINDS
+
+    def _watched_stop_until(self, armed: Session) -> float:
+        """One interval after the first idle tick that followed a run this
+        arm watched end ``unsafe``, or 0.0 (#1308, #1354). THE FLOOR: the
+        engine publishes the cause of every terminal state as ``end_reason``
+        and the tick keeps whether the watched run's was ``unsafe``, so the
+        wait does not depend on the stop record having reached the armed
+        session's file. The wind-down is not part of the wait: it counts from
+        the first idle tick, never from the stamp taken before the park.
+
+        ONE STOP DOES NOT WAIT: the watched run's own stop when the record
+        says it was a link's (``NO_WAIT_STOP_KINDS``). Its own means stamped
+        inside the stretch the arm watched; a run that was live at this arm's
+        first tick has no idle tick before it, and the stretch then has no
+        lower edge."""
+        watched = self._watched
+        if watched is None or not self._watched_unsafe:
+            return 0.0
+        stop = armed.last_stop
+        if (isinstance(stop, dict) and stop.get("reason") == "unsafe"
+                and self._is_link_stop(stop)):
+            at = self._stop_stamp(stop)
+            if at is not None and at <= watched[1] and (watched[0] is None or watched[0] < at):
+                return 0.0
+        return watched[1] + RETRY_INTERVAL_S
+
+    def _wait_out_unsafe_stop(self, armed: Session, until: float,
+                              now: float) -> None:
+        """Hold the first resume attempt after an ``unsafe`` stop back until
+        ``until`` (#1308), so the mount is neither unparked nor slewed, and no
+        solve is taken, into the sky that has just stopped the run. On
+        2026-11-10 the arm unparked, slewed and solved 44 s after the engine
+        parked for a 45 minute cloud hold, twice.
 
         THE INTERVAL, NOT A CLEAR-SKY VERDICT. The arm's one sky reader
         before it moves is ``resume_veto``: the weather service when one is
@@ -2484,63 +2687,24 @@ class ResumeArm:
         45 minutes under frames that said cloud is the evidence that a sky
         which reads clear to a forecast need not be. The ladder's own solve
         is the first thing to look at the real sky, and it is what must not
-        run at once. After the interval the ladder runs as it always did."""
-        self._retry_at = max(self._retry_at, now + RETRY_INTERVAL_S)
+        run at once. After the interval the ladder runs as it always did.
+
+        A level, not an edge: it is called every tick until ``until``, and the
+        line is said once per stop (``_unsafe_wait_said``)."""
+        self._retry_at = max(self._retry_at, until)
         self._set_hold(armed, UNSAFE_STOP_WAIT_WORDS, self._retry_at)
-        bus.log("info", f"auto-resume: the run stopped as unsafe, so it "
-                        f"waits {int(RETRY_INTERVAL_S / 60)} min before it "
-                        f"unparks the mount for '{armed.name}'", "sequence")
+        said = (armed.id, until)
+        if self._unsafe_wait_said != said:
+            self._unsafe_wait_said = said
+            bus.log("info", f"auto-resume: the run stopped as unsafe, so it "
+                            f"waits {max(1, math.ceil((until - now) / 60))} min before it "
+                            f"unparks the mount for '{armed.name}'", "sequence")
 
     @staticmethod
     def _ended_key(armed: Session, now: float) -> tuple[str, str, float]:
         """What ``_ended_tonight`` is keyed on: the session, the night the
         clock is in, and the session's revision."""
         return (armed.id, night_key(now), armed.updated_ts)
-
-    def _has_set_for_tonight(self, target: Target, now: float,
-                             twilight_deg: float) -> bool:
-        """Has ``target`` set below its start floor for tonight (#1308)?
-
-        All three: it is below the floor its plan asks for, it is falling,
-        and it does not climb back to that floor before tonight ends. Rising
-        and setting are told apart by the altitude ten minutes on, and
-        "cannot come back" by the scheduler's own gate-crossing search
-        (``_time_to_gate``) over the rest of the night, the dawn that closes
-        the dark window or the target's own stop, whichever is first. A target
-        that is rising keeps today's ten minute retry even if the floor is
-        not reached before dawn: it has not set, and the words would be
-        wrong.
-
-        NOBODY CAN SAY IS NOT SET, as in the floor check below (#121): no
-        floor, an unset site, an altitude that cannot be computed or a night
-        that cannot be placed all answer False, so the refusal that follows is
-        today's."""
-        floor = float(getattr(getattr(target, "schedule", None),
-                              "min_altitude_deg", 0.0) or 0.0)
-        if floor <= 0:
-            return False
-        from ..site_gate import site_lat_lon
-        from .engine import _frame_altitude
-        site = self.hub.site
-        latlon = site_lat_lon(site)
-        if latlon is None:
-            return False
-        alt = _frame_altitude(target, site, now)
-        if alt is None or alt >= floor:
-            return False
-        ahead = _frame_altitude(target, site, now + _SET_LOOKAHEAD_S)
-        if ahead is None or ahead >= alt:
-            return False
-        night = schedule.observing_night(site, twilight_deg, now)
-        if night is None:
-            return False
-        end = night[1]
-        own_stop = schedule.resolve_window(target.schedule, site,
-                                           twilight_deg, now)[1]
-        if own_stop is not None:
-            end = min(end, own_stop)
-        return schedule._time_to_gate(target, *latlon, floor, now,
-                                      end) is None
 
     def _still_startable(self, armed: Session) -> tuple[Session | None, str]:
         """The armed session as it is NOW, if this tick may still start it,
@@ -2689,6 +2853,14 @@ class ResumeArm:
         It names each step in ``_ladder_step`` as it reaches it, for
         ``recovery``: words from ``LADDER_STEPS``, never a number.
 
+        A SWEEP FOR A MOUNT THAT IS NOT TRACKING WAITS FOR STEP 3 (#1361). The
+        sweep's probe refuses a stopped mount, and a mount at park is one, so
+        step 1 only notes that a sweep is owed (``sweep_owed``, a local: the
+        fingerprint that stays untrusted until a sweep vouches is the record,
+        and the next tick derives the debt from it again) and step 3 takes it
+        once the goto has set tracking on the first target. A ladder that
+        holds before then takes no sweep and vouches for nothing.
+
         COOLING IS NOT HERE, deliberately. ``SequenceEngine._run`` already awaits
         ``_cool_and_wait(plan.cool_to, plan.cool_timeout_s)`` under the
         ``require_cooling``/``cooling_action`` policy, sharing the
@@ -2732,8 +2904,8 @@ class ResumeArm:
         # attempts. One that can still run, a panel above its floor or a
         # target rising towards it, keeps the ladder going as before.
         twilight = cfg.safety.twilight_deg if cfg else -12.0
-        if candidates and all(self._has_set_for_tonight(c, now, twilight)
-                              for c in candidates):
+        if every_candidate_has_set(candidates, getattr(self.hub, "site", None),
+                                   twilight, now):
             self._ladder_set_tonight = True
             return set_for_tonight_words(candidates)
 
@@ -2791,6 +2963,7 @@ class ResumeArm:
         #    a measurement. Driving it back to the remembered value would be a
         #    guess about a device that just said it does not know where it is.
         pos = None
+        sweep_owed = False
         self._ladder_step = "focus"
         try:
             foc = self.hub.require("focuser")
@@ -2829,43 +3002,31 @@ class ResumeArm:
                         "current position, so check focus before trusting "
                         "tonight's frames", "sequence")
             else:
+                # ASKED FIRST (#1361): it awaits, and ``_must_stop`` must have
+                # no await between the question and the sweep.
+                tracking = await self._mount_tracking()
                 if self._must_stop():
                     return None
-                bus.log("info", "focuser lost its position across the restart — "
-                                "running autofocus before resuming", "sequence")
-                self._ladder_step = "autofocus"
-                try:
-                    result = await self._autofocus()
-                except Exception as e:  # noqa: BLE001
-                    self._recovery_sweep = None
-                    return f"autofocus after restart failed: {e}"
-                # THE RUN STANDS ON THIS SWEEP IF IT FOUND FOCUS (#402), so
-                # the run's first acquisition does not sweep the same focuser
-                # again two minutes later. Kept in memory for ``tick``.
-                await self._note_recovery_sweep(foc, result)
-                # An autofocus is the MEASUREMENT the fingerprint could not
-                # make, so record where it left the drawtube. Without this the
-                # next step's refusal (cloud, no solve) sends the whole ladder
-                # back through autofocus on every ten-minute retry, because
-                # nothing else can re-establish trust once a gap has opened.
-                #
-                # ONLY A SWEEP THAT FOUND FOCUS IS A MEASUREMENT (#457). A
-                # failed native sweep returns ``success`` False after putting
-                # the drawtube back where it started, which after a restart is
-                # the position the focuser forgot, and vouching for it
-                # recorded that position as measured: a refusal after it (a
-                # failed solve) then left the next tick trusting the focuser
-                # and not sweeping again, and a plan with no initial
-                # autofocus imaged the night on it. The same test
-                # `_note_recovery_sweep` applies, so a result that is not a
-                # result (a test's stub, which returns None) vouches for
-                # nothing either. The ladder still goes on after a failed
-                # sweep, with that function's warning, as it did.
-                if getattr(result, "success", None) is True:
-                    try:
-                        _fp.vouch(focuser_position=await foc.get_position())
-                    except Exception:  # noqa: BLE001 — bookkeeping, never a refusal
-                        pass
+                if tracking is False:
+                    # A MOUNT THAT IS NOT TRACKING CANNOT BE SWEPT (#1361): the
+                    # sweep's probe refuses it before the first frame. Step 3
+                    # sets tracking on the first target, so the sweep waits
+                    # for it there. Only a mount that said it is not tracking
+                    # defers: one that cannot say is swept now, as before.
+                    sweep_owed = True
+                    bus.log("info", "focuser lost its position across the "
+                                    "restart and the mount is not tracking, so "
+                                    "the autofocus waits until the mount has "
+                                    "been re-centred on its first target",
+                            "sequence")
+                else:
+                    bus.log("info", "focuser lost its position across the "
+                                    "restart — running autofocus before "
+                                    "resuming", "sequence")
+                    self._ladder_step = "autofocus"
+                    reason = await self._sweep_the_focuser(foc)
+                    if reason is not None:
+                        return reason
 
         # 2. POINTING — re-measure where the mount STANDS, unless it stands at
         #    park. Never gated on the fingerprint.
@@ -3443,9 +3604,31 @@ class ResumeArm:
             if isinstance(centring, dict) and centring.get("sync_unverified"):
                 return await self._recentre_hold(
                     REFUSED_SYNC_UNVERIFIED_RECENTRE_WORDS, repark)
+            # THE SWEEP THAT WAITED FOR THE MOUNT TO TRACK (#1361), taken
+            # here and not earlier: every step-3 hold has returned above, so
+            # a ladder that holds at the target never reaches it and never
+            # vouches for the focus. It moves no axis. It runs unguided at
+            # the target, and the run's own setup slews and re-centres the
+            # first target again when it starts, so nothing here re-aims.
+            if sweep_owed:
+                if isinstance(centring, dict) and centring.get("aborted"):
+                    bus.log("info", "auto-resume: the re-centre was abandoned, "
+                                    "so the autofocus that waited for the "
+                                    "mount to track is not taken", "sequence")
+                else:
+                    if self._must_stop():
+                        return None
+                    self._ladder_step = "autofocus"
+                    reason = await self._sweep_the_focuser(foc)
+                    if reason is not None:
+                        return await self._recentre_hold(reason, repark)
             # The mount is tracking this target now: ``tick`` hands it to the
             # engine's idle clock with the start (#202).
             self._recentred = tgt
+        elif sweep_owed:
+            bus.log("info", "auto-resume: there is no target to re-centre on, "
+                            "so the mount is not tracking and the autofocus "
+                            "that waited for it is not taken", "sequence")
         return None
 
     async def _mount_is_parked(self) -> bool:
@@ -3461,6 +3644,23 @@ class ResumeArm:
             raise
         except Exception:  # noqa: BLE001 - unreadable is not parked
             return False
+
+    async def _mount_tracking(self) -> bool | None:
+        """Does the mount report tracking right now? None when it cannot say
+        (an engine with no such read, a read that raised): an unreadable state
+        is not "not tracking", so the ladder sweeps at step 1 as it always did
+        (#1361). Read through the engine's ``_tracking_now``, the read the
+        sweep's own probe makes, so the ladder defers a sweep exactly when
+        that probe would have refused it."""
+        ask = getattr(self.engine, "_tracking_now", None)
+        if not callable(ask):
+            return None
+        try:
+            return await ask()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - unreadable is not "not tracking"
+            return None
 
     async def _park_for_resume(self) -> bool:
         """Park the mount through the engine's fenced park (the hub motion
@@ -3544,17 +3744,37 @@ class ResumeArm:
         ``gating_status``'s ``eta_s`` for a target waiting on altitude - so the
         hold and the Tonight page cannot quote different numbers for the same
         wait. Best-effort throughout: no site, no crossing inside a sidereal
-        day, or any arithmetic failure simply means no note.
+        day or before tonight ends, or any arithmetic failure simply means no
+        note, except that a night that can be placed and has no crossing says
+        so.
+
+        THE SEARCH ENDS WHERE TONIGHT ENDS (#1353), the dawn or the target's
+        own stop (``end_of_tonight``): for a target that is setting the first
+        crossing in a whole day is the next evening's rise, which is not a
+        wait this night allows. Nothing found by then reads "does not reach
+        its floor again tonight".
 
         Site-derived, so it goes only into the hold's ``site_detail``, never
         into its words (#233)."""
         try:
-            lat, lon = schedule._lat_lon(self.hub.site)
-            eta = schedule._time_to_gate(target, lat, lon, floor,
-                                         self._clock(), None)
+            from ..site_gate import site_lat_lon
+            site = self.hub.site
+            latlon = site_lat_lon(site)
+            if latlon is None:
+                return ""
+            now = self._clock()
+            cfg = config_store.cfg()
+            twilight = cfg.safety.twilight_deg if cfg else -12.0
+            end = end_of_tonight(target, site, twilight, now)
+            eta = schedule._time_to_gate(target, *latlon, floor, now, end)
         except Exception:  # noqa: BLE001 - a missing ETA is not a failure
             return ""
-        if eta is None or eta <= 0:
+        if eta is None:
+            # With no placeable night (end None) the search ran a sidereal
+            # day and found nothing: no note, as before.
+            return (f" (it does not reach {floor:.0f} deg again tonight)"
+                    if end is not None else "")
+        if eta <= 0:
             return ""
         mins = eta / 60.0
         return (f" (it reaches {floor:.0f} deg in about "
@@ -3639,12 +3859,13 @@ class ResumeArm:
         end a ladder that must carry on after a sweep that found no focus.
 
         A MOUNT THAT IS NOT TRACKING IS A SWEEP THAT DID NOT FIND FOCUS, not a
-        refusal. The ladder focuses before it slews and sets tracking (step 2
-        and 3), so a mount standing at park is not tracking here, and a
-        refusal would hold the whole resume on a sweep it can never take. The
-        probe refuses the sweep before its first frame, nothing moves, and the
-        ladder goes on with the focus not vouched for, so the run's own
-        initial autofocus measures it once the mount is tracking."""
+        refusal: a refusal would hold the whole resume on a sweep it can never
+        take. The probe refuses the sweep before its first frame, nothing
+        moves, and the ladder goes on with the focus not vouched for. The
+        ladder no longer reaches this on the common parked path, because it
+        defers the sweep until step 3 has set tracking (#1361); it still
+        stands for a mount that stops tracking mid-sweep, and the run's own
+        initial autofocus measures the focus when the sweep found none."""
         from ..focus.autofocus import AutofocusResult, TrackingLost
         from ..focus.native import run_native_autofocus
         foc = self.hub.require("focuser")
@@ -3656,6 +3877,46 @@ class ResumeArm:
         except TrackingLost as e:
             return AutofocusResult(False, int(await foc.get_position()), None,
                                    [], str(e))
+
+    async def _sweep_the_focuser(self, foc) -> str | None:
+        """Sweep the focuser the restart left untrusted, keep the sweep for
+        the run and vouch for the position when it found focus. Returns the
+        hold's reason when the sweep raised, else None (#1361). Step 1 calls
+        it for a mount that is tracking, step 3 for one that waited."""
+        from ..devices import fingerprint as _fp
+        try:
+            result = await self._autofocus()
+        except Exception as e:  # noqa: BLE001
+            self._recovery_sweep = None
+            return f"autofocus after restart failed: {e}"
+        # THE RUN STANDS ON THIS SWEEP IF IT FOUND FOCUS (#402), so
+        # the run's first acquisition does not sweep the same focuser
+        # again two minutes later. Kept in memory for ``tick``.
+        await self._note_recovery_sweep(foc, result)
+        # An autofocus is the MEASUREMENT the fingerprint could not
+        # make, so record where it left the drawtube. Without this the
+        # next step's refusal (cloud, no solve) sends the whole ladder
+        # back through autofocus on every ten-minute retry, because
+        # nothing else can re-establish trust once a gap has opened.
+        #
+        # ONLY A SWEEP THAT FOUND FOCUS IS A MEASUREMENT (#457). A
+        # failed native sweep returns ``success`` False after putting
+        # the drawtube back where it started, which after a restart is
+        # the position the focuser forgot, and vouching for it
+        # recorded that position as measured: a refusal after it (a
+        # failed solve) then left the next tick trusting the focuser
+        # and not sweeping again, and a plan with no initial
+        # autofocus imaged the night on it. The same test
+        # `_note_recovery_sweep` applies, so a result that is not a
+        # result (a test's stub, which returns None) vouches for
+        # nothing either. The ladder still goes on after a failed
+        # sweep, with that function's warning, as it did.
+        if getattr(result, "success", None) is True:
+            try:
+                _fp.vouch(focuser_position=await foc.get_position())
+            except Exception:  # noqa: BLE001 — bookkeeping, never a refusal
+                pass
+        return None
 
     async def _note_recovery_sweep(self, foc, result) -> None:
         """Keep the sweep ``_autofocus`` just made as ``_recovery_sweep``
