@@ -44,8 +44,19 @@ from astrodeck.sequence.session import session_store
 
 SITE = {"latitude": 40.0, "longitude": -105.0, "is_default": False}
 JUNE_NOON = 1_781_524_800.0        # 2026-06-15 12:00 UTC (05:00 local)
-_DUSK, _DAWN = schedule.observing_night(SITE, -12.0, JUNE_NOON)
-MID = (_DUSK + _DAWN) / 2          # the middle of the night
+_MID_CACHE: float | None = None
+
+
+def _mid() -> float:
+    """The middle of the night that follows JUNE_NOON at SITE. Computed on
+    first use by a test, never at import: a module-level call to
+    ``schedule.observing_night`` is what
+    test_w13_no_module_level_config_reach.py forbids (#675)."""
+    global _MID_CACHE
+    if _MID_CACHE is None:
+        dusk, dawn = schedule.observing_night(SITE, -12.0, JUNE_NOON)
+        _MID_CACHE = (dusk + dawn) / 2
+    return _MID_CACHE
 
 
 def _hhmm(ts: float) -> str:
@@ -55,7 +66,7 @@ def _hhmm(ts: float) -> str:
 
 def _arm(site=SITE) -> ResumeArm:
     return ResumeArm(engine=None, hub=SimpleNamespace(site=site),
-                     clock=lambda: MID)
+                     clock=lambda: _mid())
 
 
 def _target_at(ra: float, floor: float, **window) -> Target:
@@ -93,9 +104,9 @@ def test_a_target_whose_own_stop_comes_first_does_not_reach_its_floor():
     """The crossing is 2.3 h on and the target's own stop is one hour on, so
     tonight, for this target, ends before it climbs."""
     target = _target_at(0.0, 40.0, stop_mode="time",
-                        stop_time=_hhmm(MID + 3600.0))
-    stop = schedule.resolve_window(target.schedule, SITE, -12.0, MID)[1]
-    assert MID + 3000.0 < stop < MID + 3700.0, "premise: the target's own stop"
+                        stop_time=_hhmm(_mid() + 3600.0))
+    stop = schedule.resolve_window(target.schedule, SITE, -12.0, _mid())[1]
+    assert _mid() + 3000.0 < stop < _mid() + 3700.0, "premise: the target's own stop"
     assert (_arm()._floor_eta_note(target, 40.0)
             == " (it does not reach 40 deg again tonight)")
 

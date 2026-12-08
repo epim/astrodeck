@@ -48,8 +48,19 @@ from astrodeck.sequence.session import Session, session_store
 
 SITE = {"latitude": 40.0, "longitude": -105.0, "is_default": False}
 JUNE_NOON = 1_781_524_800.0        # 2026-06-15 12:00 UTC (05:00 local)
-_DUSK, _DAWN = schedule.observing_night(SITE, TWILIGHT, JUNE_NOON)
-MID = (_DUSK + _DAWN) / 2          # the middle of the night
+_MID_CACHE: float | None = None
+
+
+def _mid() -> float:
+    """The middle of the night that follows JUNE_NOON at SITE. Computed on
+    first use by a test, never at import: a module-level call to
+    ``schedule.observing_night`` is what
+    test_w13_no_module_level_config_reach.py forbids (#675)."""
+    global _MID_CACHE
+    if _MID_CACHE is None:
+        dusk, dawn = schedule.observing_night(SITE, TWILIGHT, JUNE_NOON)
+        _MID_CACHE = (dusk + dawn) / 2
+    return _MID_CACHE
 
 
 # ------------------------------------------- spent_tonight and the tick agree
@@ -130,14 +141,14 @@ def test_the_pure_cases(targets, spent):
     still run, a target rising towards its floor, above it, or with no floor,
     keeps the session unspent."""
     session = _armed([_light(*spec) for spec in targets])
-    assert spent_tonight(session, SITE, TWILIGHT, MID) is spent
+    assert spent_tonight(session, SITE, TWILIGHT, _mid()) is spent
 
 
 def test_an_unset_site_is_not_spent():
     """Nobody can say a target has set where nobody can say where the site
     is (#121): the answer is today's, not spent."""
     session = _armed([_light("Set", 13.0, 40.0)])
-    assert spent_tonight(session, None, TWILIGHT, MID) is False
+    assert spent_tonight(session, None, TWILIGHT, _mid()) is False
 
 
 # ----------------------------- a panel waiting out its centring set-aside
@@ -167,5 +178,5 @@ def test_a_panel_waiting_out_its_centring_set_aside_keeps_the_session_unspent(
     targets = ([_light("Set", 13.0, 40.0)] if with_set_target else []) + [panel]
     session = _armed(targets)
     session.note_set_aside(panel.id, "held for 6 passes in a row",
-                           night=night_key(MID), kind=record, ts=MID - ts_ago)
-    assert spent_tonight(session, SITE, TWILIGHT, MID) is spent
+                           night=night_key(_mid()), kind=record, ts=_mid() - ts_ago)
+    assert spent_tonight(session, SITE, TWILIGHT, _mid()) is spent
