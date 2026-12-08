@@ -151,7 +151,11 @@ def _a_machine_with_no_plate_solver():
 def _the_real_solver_probe_for_a_test_that_asks(
         request, monkeypatch, _a_machine_with_no_plate_solver):
     """A test of the probe itself says so with
-    ``@pytest.mark.real_solver_probe`` and gets the real function back."""
+    ``@pytest.mark.real_solver_probe`` and gets the real function back. A
+    marked test must not load the shared ``config_store`` cold: the config
+    guard reads it under the pin on both sides, so a store filled under the
+    real probe is blamed as ``solve_saved_lights`` on a machine with a
+    solver."""
     if request.node.get_closest_marker("real_solver_probe"):
         import astrodeck.config as config_mod
         monkeypatch.setattr(config_mod, "_solver_configured",

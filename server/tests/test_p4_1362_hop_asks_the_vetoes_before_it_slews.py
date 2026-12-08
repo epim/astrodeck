@@ -22,8 +22,6 @@ to, in order. No clock, site or Sun is read, and nothing sleeps.
 """
 from __future__ import annotations
 
-import pytest
-
 from _simhub import sim_hub  # noqa: F401 (fixture import)
 from test_w5_mosaic_focus import _GroupRig, _panel, RICH, MID, POOR
 # An autouse fixture: it must be in this module's namespace to apply.

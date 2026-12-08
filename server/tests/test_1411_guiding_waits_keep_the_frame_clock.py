@@ -247,7 +247,10 @@ async def test_a_guiding_hold_leaves_the_clock_fresh(
     """Each wait the guiding holds are made of ends with the frame clock
     restarted. The waits are 0.05 s and 0.01 s, so only the stamp can make the
     age under 5 s against a clock 10,000 s stale."""
-    monkeypatch.setattr(engine_mod, "GUIDE_RETRY_GAP_S", 0.05)
+    if hold is _hold_for_guiding:
+        # Only this hold waits GUIDE_RETRY_GAP_S itself. The bare wait keeps
+        # the production gap so a stamp made only for a long wait is seen.
+        monkeypatch.setattr(engine_mod, "GUIDE_RETRY_GAP_S", 0.05)
     monkeypatch.setattr(engine_mod, "GUIDE_SETTLE_POLL_S", 0.01)
     e, _events, _state = _rig(sim_hub, monkeypatch, stops_on_dither=())
     _the_waits_cost_no_time(e, monkeypatch)

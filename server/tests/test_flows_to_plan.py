@@ -246,7 +246,7 @@ class TestInstructions:
         """`pause()` blocks the frame loop above the dawn boundary, the safety
         gate and the dead-man ping, and a paused loop has no frame boundaries
         for a resume rule to fire at. A cloud rule compiled to `pause` would
-        sit through sunrise with the watchdog silent."""
+        sit through sunrise with the frame loop's own dead-man ping off."""
         g = FlowGraph(
             nodes=[_n("t", "target", name="M31", ra="00h 42m 44s",
                       dec="+41 16 09"),

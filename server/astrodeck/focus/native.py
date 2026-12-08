@@ -343,7 +343,7 @@ def _new_sweep(config: dict, start_pos: int, *, capping: bool):
     ``span.STEP_MIN``) and for ``span.MAX_SPREAD_EXTENSIONS`` further positions
     before a sweep that lost its outer points fails for want of a second side
     (#1370), so only a span the host sized gets either. An engine that
-    predates it either rejects the two keys or ignores them, and has no
+    predates it either rejects the three keys or ignores them, and has no
     ``geometry()`` to read the shrunk sweep back with, so the answer is "can
     cap" only when ``geometry`` is there. Without
     it the sweep runs exactly as it did before, the retry in

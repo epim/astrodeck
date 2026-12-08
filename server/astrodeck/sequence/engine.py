@@ -3423,8 +3423,10 @@ class SequenceEngine:
 
     async def abort(self, *, cause: str | None = None) -> None:
         # ``cause`` is what the run's ending says ended it (`end_cause`,
-        # #1313). Every caller today is an operator's request and passes none,
-        # which says exactly that (`_CAUSE_OPERATOR`).
+        # #1313). The STOP button's route passes none, which says exactly that
+        # (`_CAUSE_OPERATOR`); the four callers in `api/app.py` that end a run
+        # for another reason (a disconnect, a different rig connected, a
+        # profile applied or activated) pass their own `ABORT_CAUSE_*`.
         #
         # SAY IT BEFORE DOING IT. Everything below -- cancelling the run, its
         # `_safe_stop` (abort the exposure, stop the guider, panel/cover off),
@@ -16129,7 +16131,8 @@ class SequenceEngine:
                         "elsewhere", f"the mount is not on {target.name}, and "
                                      f"{why}")
             while True:
-                # THE THREE THINGS A PAUSE WOULD HAVE DISARMED, kept armed.
+                # THE THREE THINGS A PAUSE WOULD HAVE DISARMED, kept armed (the
+                # stop boundary only when this hold has a target).
                 await self._checkpoint()             # a manual pause still works
                 if target is not None:
                     # A target-less hold has no window and no time bound of
@@ -24920,8 +24923,9 @@ class SequenceEngine:
     def _sweep_veto(self, step, target) -> tuple[str, Any] | None:
         """Why a sweep started now would be declined, or None: ("no_light",
         the verdict's words) or ("trailing", the `_field_trailing_now` tuple).
-        Changes no state and says nothing: the callers say their own line,
-        and `_autofocus_for_hop` asks it before the mount slews anywhere.
+        Changes no state of its own; a guider read that raises is said once
+        per run by `_say_swallowed`. The callers say their own line, and
+        `_autofocus_for_hop` asks it before the mount slews anywhere.
 
         THE STARS ARE TRAILING (#855): a sweep would measure the trail. Asked
         after the no-light verdict, before any state changes (no detail, no

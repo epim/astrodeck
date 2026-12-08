@@ -5,7 +5,7 @@
 //
 // THE CONTROL MAP (wave R7's brief for this task):
 //   select, <= 4 options  -> `Segmented`   (a real radiogroup: one tab stop)
-//   select, > 4 options   -> `Dial`        (ordered stops, 64 px, drag or tap)
+//   select, > 4 options   -> `Dial`        (ordered stops, 64 px or more by `dialStopPx`, drag or tap)
 //   text with a NUMERIC default -> `NumberField`
 //   text with a string default  -> `TextInput`
 //   cycleplan             -> `FlowCyclePlanRows`

@@ -1292,7 +1292,10 @@ def test_every_path_that_can_set_the_verdict_clears_it():
     no-light verdict; the same path must forget it when it solves, or a sweep
     is skipped under a sky that has just solved. The behaviour of each path is
     ``test_p4_1363_a_good_solve_clears_no_light.py``; this is the gate that
-    stops a new path being added without the call.
+    stops a new path being added without the call. It passes when a
+    ``clear_no_light`` call appears anywhere in the classifying function's own
+    body: a call on the failure branch, or for another object, would pass. It
+    looks only at the files in ``SCANNED``.
 
     RED before the fix, observed verbatim (one line of six):
 

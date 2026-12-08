@@ -800,8 +800,8 @@ async def test_a_run_that_ends_in_a_cloudy_wait_takes_the_note_with_it(
     in `_run`'s scheduler ``finally`` deleted): RED (observed) -
         AssertionError: the run ended with the wait's note still published:
         of the 3 publishes from the terminal state (0) on, these carry it:
-        [(0, 'stopped at dawn (windows closed)'), (1, 'day darks - 1/2 at
-        30s'), (2, 'day darks - 2/2 at 30s')]
+        [(0, 'stopped at its stop time (windows closed)'), (1, 'day darks -
+        1/2 at 30s'), (2, 'day darks - 2/2 at 30s')]
     Mutant "day darks note a deferred hold" (``if not
     self._day_darks_gate:`` in `_no_safety_source` made ``if True:``): RED,
     the terminal state goes out clean and the first dark's gate publishes
@@ -809,8 +809,8 @@ async def test_a_run_that_ends_in_a_cloudy_wait_takes_the_note_with_it(
     (observed) -
         AssertionError: the run ended with the wait's note still published:
         of the 4 publishes from the terminal state (0) on, these carry it:
-        [(1, 'stopped at dawn (windows closed)'), (2, 'day darks - 1/2 at
-        30s'), (3, 'day darks - 2/2 at 30s')]
+        [(1, 'stopped at its stop time (windows closed)'), (2, 'day darks -
+        1/2 at 30s'), (3, 'day darks - 2/2 at 30s')]
     """
     w = _Watched(sim_hub, temp_store, monkeypatch, horizon_s=900.0,
                  closes_at_s=2 * EXP, t0=_t0_at_second(second))

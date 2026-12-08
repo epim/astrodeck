@@ -34,7 +34,6 @@ duration.
 from __future__ import annotations
 
 import asyncio
-import copy
 import time
 
 import pytest
@@ -133,7 +132,6 @@ class _Strand:
                  error: type = DeviceError):
         self.cam = cam
         self.error = error
-        self.failed_at = None       # wall time of the first refusal
         self.fail_on = fail_on
         self.fail_calls = fail_calls    # exact exposure numbers that fail, each healed on its own
         self.refusals_left = refusals
@@ -156,8 +154,6 @@ class _Strand:
         if due:
             self.refused += 1
             self.refusals_left -= 1
-            if self.failed_at is None:
-                self.failed_at = time.time()
             if self.marks_dropped:
                 self.cam.connected = False
             raise self.error(REFUSAL if self.refused == 1
@@ -175,23 +171,16 @@ class _Strand:
 class _Reconnects:
     """Record every `hub.reconnect_role`, running the real one."""
 
-    def __init__(self, hub, monkeypatch, *, after=None, replace=False):
+    def __init__(self, hub, monkeypatch, *, after=None):
         self.roles: list[str] = []
         self._hub = hub
         self._real = hub.reconnect_role
         self._after = after
-        self._replace = replace
         monkeypatch.setattr(hub, "reconnect_role", self.reconnect_role)
 
     async def reconnect_role(self, role):
         self.roles.append(role)
         ok = await self._real(role)
-        if self._replace:
-            old = self._hub.devices[role]
-            new = copy.copy(old)
-            old.connected = False
-            new.connected = True
-            self._hub.devices[role] = new
         if self._after is not None:
             self._after()
         return ok

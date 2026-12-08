@@ -1152,8 +1152,9 @@ export function runLines(r: RunReadouts, rig: RigBlock | null | undefined): stri
 // aside tonight with the engine's reason, and the ones done. Three facts, from
 // two answers the sheet already holds and never from a count of its own:
 //
-//   - WHICH PANEL AND WHAT IS SET ASIDE come from the live `state.group`,
-//     read through flowRunState: `groupForBlock` finds the group by the
+//   - WHICH PANEL AND WHAT IS SET ASIDE come from the live `state.group`
+//     (for a group the scheduler is not on, its entry in
+//     `state.group_set_aside`), read through flowRunState: `groupForBlock` finds the group by the
 //     progress block's `group_id` (the id the plan minted and the engine
 //     publishes, never the name, which two blocks can share), and
 //     `panelStateOf` says what one panel is doing, with the meridian rule

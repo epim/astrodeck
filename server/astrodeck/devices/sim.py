@@ -1888,7 +1888,7 @@ class SimCoverCalibrator(CoverCalibrator):
 
     max_brightness = 255
     has_cover = True
-    ADU_PER_BRIGHTNESS = 60.0    # ADU/sec per brightness unit at gain 0
+    ADU_PER_BRIGHTNESS = 60.0    # ADU/sec per brightness unit, at any gain
 
     def __init__(self, rig, name: str = "Sim Flat Panel"):
         super().__init__(name)

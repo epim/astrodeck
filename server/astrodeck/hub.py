@@ -2045,7 +2045,9 @@ class Hub:
     async def connect_profile_id(self, pid: str) -> dict:
         """Connect the persisted profile ``pid`` (its ``to_rigspec()``) and set it
         active on success. Raises ``KeyError`` if the id is unknown (the API maps
-        it to 404). The disk read is offloaded so it never blocks the event loop."""
+        it to 404), and ``ProfileUnreadable`` if the file is there and damaged
+        (the route answers 422, code ``unreadable``). The disk read is offloaded
+        so it never blocks the event loop."""
         prof = await asyncio.to_thread(profiles.get, pid)
         return await self.connect_rigspec(prof.to_rigspec(), set_active=pid,
                                           profile=prof)
