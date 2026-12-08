@@ -15939,13 +15939,34 @@ class SequenceEngine:
         A TWIN OF ``_park_hold_pause``, NOT of ``pause()``. ``pause()`` blocks
         the frame loop at ``_checkpoint`` - the FIRST line of that loop, above
         ``_enforce_stop_boundary``, ``_safety_gate`` and ``_frame_alerts_tick``.
-        A weather hold built on it would disarm the dawn stop, the safety gate
-        and the dead-man ping together, and sit through sunrise with the
-        watchdog silent. It could not release itself either: rules are evaluated
-        at frame boundaries and a paused loop has none, so a "clouds clear" rule
-        would wait for a boundary that never comes.
+        While a run waits there none of the three runs, and that is pinned by
+        tests/test_1388_what_guards_a_paused_run.py (#1388):
 
-        So this loop keeps those three armed itself, and owns its release.
+        * the plan's stop time is not enforced. A run paused past it stays
+          paused, and ends at the first boundary after it is resumed;
+        * an unsafe reading is not acted on. Nothing parks the mount, stops
+          tracking or closes the roof, though the hub's poller still publishes
+          the reading and a sink that takes safety events is still alerted;
+        * the per-frame dead-man ping stops. The external ping does not: the
+          alert dispatcher sends it from a wall-clock task of its own, so a
+          paused run is not reported dead.
+
+        The hub's own nets are what still act on a paused rig. The dawn park
+        stopped deferring to a paused run (aeb2a038): at dawn it parks the
+        mount and warms the camera, and the run stays paused. The sun watch
+        still defers to any run that exists, paused or not. Whether a paused
+        rig should react to an unsafe sky is the open question of #1388: an
+        operator often pauses in order to put hands on the rig.
+
+        A weather hold built on ``pause()`` would have those gaps for as long
+        as it lasted, and could not release itself either: rules are evaluated
+        at frame boundaries and a paused loop has none, so a "clouds clear"
+        rule would wait for a boundary that never comes.
+
+        So this loop keeps those three armed itself (the stop boundary only
+        when it holds a target), and owns its release. A manual pause pressed
+        while it is open waits at this loop's own ``_checkpoint``, with the
+        same three gaps.
 
         WHAT IT DOES TO THE RIG, per the HOLD/RESUME node's own defaults
         ("Keep tracking, park guider"):
@@ -15955,9 +15976,10 @@ class SequenceEngine:
         * TRACKING STAYS ON, the deliberate difference from the safety hold. The
           target is still up and still ours, and parking would cost a re-slew
           and a re-solve for weather that may pass in ten minutes.
-          ``_enforce_stop_boundary`` still ends the night at dawn and
-          ``_safety_gate`` still parks the rig if conditions turn genuinely
-          unsafe, so "keep tracking" is not "keep tracking no matter what".
+          ``_enforce_stop_boundary`` (for a hold that has a target) still ends
+          the night at dawn and ``_safety_gate`` still parks the rig if
+          conditions turn genuinely unsafe, so "keep tracking" is not "keep
+          tracking no matter what".
 
         HOW IT SEES THE SKY. It takes an unsaved frame at the interrupted
         science settings, then waits ``CLOUD_PROBE_EVERY_S`` between probes.
