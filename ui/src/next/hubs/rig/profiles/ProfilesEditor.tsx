@@ -47,7 +47,7 @@ import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { ApiError } from "../../../../api";
 import {
   activateProfile, captureProfile, deleteProfile, getProfile, importProfile,
-  listProfiles, renameProfile, saveProfile, type RedactedProfile,
+  listProfileLibrary, listProfiles, renameProfile, saveProfile, type RedactedProfile,
 } from "../../../../api/backends";
 import { confirmDialog } from "../../../../components/ConfirmDialog";
 import { accessPhrase, useCanConfigBackend } from "../../../../lib/caps";
@@ -59,7 +59,7 @@ import { runIsLive } from "../../../../lib/lastSessionFrame";
 import { profileDeleteConfirm, profileDeleteLock } from "../../../../lib/profileDelete";
 import { parseProfileFile, profileExportFilename } from "../../../../lib/profileFile";
 import { useStore } from "../../../../store";
-import type { Profile, ProfileRow } from "../../../../types";
+import type { Profile, ProfileRow, UnreadableProfileRow } from "../../../../types";
 import { NxIcon } from "../../../icons";
 import { useLock } from "../../../lib/gateHook";
 import { onRelay } from "../../../lib/relay";
@@ -75,11 +75,11 @@ import {
   IMPORTED, IMPORT_LABEL, LANE_BUSY, LOADING, LOAD_FAILED, NAME_LABEL,
   NAME_PLACEHOLDER, PROFILES_CAP, PROFILES_EYEBROW, RECONNECT_CAP, REFRESH_LABEL,
   RENAME_FAILED, RETRY_LABEL, SAVE_BLURB, SAVE_BUSY, SAVE_BUTTON, SAVE_EYEBROW,
-  UPDATE_FAILED, UPDATE_NEEDS_RIG, activated, activating, alreadyGone,
+  UNREADABLE_NOTE, UPDATE_FAILED, UPDATE_NEEDS_RIG, activated, activating, alreadyGone,
   deleted, errText, exported, forceActivateConfirm, forceNeedsBackend, forceNeedsLan,
   importFailed, isGone,
-  isLaneConflict, isRunningConflict, notActiveYet, rowBusyToast, updateConfirm,
-  updated,
+  isLaneConflict, isRunningConflict, notActiveYet, rowBusyToast, unreadableLine,
+  updateConfirm, updated,
 } from "./profilesModel";
 import "./profiles.css";
 
@@ -117,6 +117,7 @@ export function ProfilesEditor({ onRows }: {
   const canConfig = useCanConfigBackend();
 
   const [rows, setRows] = useState<ProfileRow[] | null>(null);
+  const [unreadable, setUnreadable] = useState<UnreadableProfileRow[]>([]);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
@@ -138,7 +139,9 @@ export function ProfilesEditor({ onRows }: {
 
   const refresh = useCallback(async () => {
     try {
-      publish(await listProfiles());
+      const lib = await listProfileLibrary();
+      publish(lib.rows);
+      setUnreadable(lib.unreadable);
       setLoadErr(null);
     } catch (e) {
       // The rows are NOT cleared: a failed refresh after a successful action
@@ -477,7 +480,7 @@ export function ProfilesEditor({ onRows }: {
         />
       ) : rows == null ? (
         <Card data-testid="profiles-loading"><Mono>{LOADING}</Mono></Card>
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && unreadable.length === 0 ? (
         <EmptyCard title={EMPTY_TITLE} hint={EMPTY_HINT} data-testid="profiles-empty" />
       ) : (
         <div className="nx-prof-list" data-testid="profiles-list">
@@ -501,6 +504,16 @@ export function ProfilesEditor({ onRows }: {
               onExplain={onExplain}
             />
           ))}
+          {unreadable.length > 0 && (
+            <>
+              <p className="nx-prof-note" data-testid="profiles-unreadable-note">
+                {UNREADABLE_NOTE}
+              </p>
+              {unreadable.map((row) => (
+                <UnreadableProfileLine key={row.id} row={row} />
+              ))}
+            </>
+          )}
         </div>
       )}
 
@@ -532,5 +545,17 @@ export function ProfilesEditor({ onRows }: {
         </div>
       </Card>
     </section>
+  );
+}
+
+/** A profile file the server could not read: one read-only line, the reason
+ *  said here and nowhere else. It wraps because the reason is a sentence of up
+ *  to a couple of hundred characters, and there is nothing to press. */
+function UnreadableProfileLine({ row }: { row: UnreadableProfileRow }): JSX.Element {
+  return (
+    <p className="nx-prof-note" data-testid="profile-unreadable"
+      style={{ overflowWrap: "anywhere", margin: 0 }}>
+      {unreadableLine(row.name ?? row.id, row.unreadable)}
+    </p>
   );
 }

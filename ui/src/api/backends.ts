@@ -37,6 +37,7 @@ import type {
   SurveyConfig,
   SyncPushConfig,
   SyncPushStatus,
+  UnreadableProfileRow,
   UpdateConfig,
   UpdateStatus,
   User,
@@ -57,9 +58,39 @@ export const discoverBackend = (name: string): Promise<unknown> =>
   api.get<unknown>(`/api/discover/${encodeURIComponent(name)}`);
 
 // ------------------------------------------------------------------ profiles
-/** GET /api/profiles → lightweight rows for the picker (active flagged). */
-export const listProfiles = (): Promise<ProfileRow[]> =>
-  api.get<ProfileRow[]>("/api/profiles");
+/** What an unreadable profile row says when the server marked it with an empty
+ *  reason. The KEY is the server saying "this is a file, not a profile"; an
+ *  empty sentence there is a broken reason, never a readable profile. */
+export const UNREADABLE_PROFILE_FALLBACK = "this profile file could not be read";
+
+/** GET /api/profiles → the readable rows (active flagged) and, apart from them,
+ *  the files the server could not read, each with its reason. One request. */
+export async function listProfileLibrary(): Promise<{
+  rows: ProfileRow[];
+  unreadable: UnreadableProfileRow[];
+}> {
+  const all = await api.get<(ProfileRow | UnreadableProfileRow)[]>("/api/profiles");
+  const rows: ProfileRow[] = [];
+  const unreadable: UnreadableProfileRow[] = [];
+  for (const row of all) {
+    if (!Object.prototype.hasOwnProperty.call(row, "unreadable")) {
+      rows.push(row as ProfileRow);
+      continue;
+    }
+    const bad = row as UnreadableProfileRow;
+    const reason = typeof bad.unreadable === "string" && bad.unreadable.trim() !== ""
+      ? bad.unreadable
+      : UNREADABLE_PROFILE_FALLBACK;
+    unreadable.push({ ...bad, unreadable: reason });
+  }
+  return { rows, unreadable };
+}
+
+/** GET /api/profiles → lightweight rows for the picker (active flagged). Only
+ *  the readable ones: every caller of this reads `mode`, `devices_count` or
+ *  `active` off each row, and none may offer to activate a file that cannot be
+ *  read. The screens that show the unreadable ones call `listProfileLibrary`. */
+export const listProfiles = async (): Promise<ProfileRow[]> => (await listProfileLibrary()).rows;
 
 /** The addresses `GET /api/profiles/{id}` strips from a caller without
  *  `config.backend`, and the site name it strips without `view.site_precise`

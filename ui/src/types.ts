@@ -2642,6 +2642,17 @@ export interface ProfileRow {
   optics?: Optics | null;
 }
 
+/** `GET /api/profiles` lists a profile file the server could not read as this
+ *  row and nothing else: no `mode`, `devices_count` or `active`. `unreadable`
+ *  is the whole reason (the field's path and the rule, never the value);
+ *  `name` is present only when the file held a readable string name. A readable
+ *  row never has the key (server `profiles.ProfileLibrary.list`). */
+export interface UnreadableProfileRow {
+  id: string;
+  name?: string;
+  unreadable: string;
+}
+
 export interface ApplyResult {
   summary: RigStatus;
   results: { role: string; ok: boolean; error?: string }[];
