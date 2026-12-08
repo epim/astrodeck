@@ -25018,7 +25018,9 @@ class SequenceEngine:
         wedged camera/guider can't hang the abort/error teardown."""
         try:
             cam = self.hub.devices.get("camera")
-            if cam and cam.connected:
+            # A camera in doubt is still told to stop (`is_present`, #1385): a
+            # read that timed out marks it dropped, and the exposure runs on.
+            if cam and is_present(cam):
                 await asyncio.wait_for(cam.abort_exposure(), COOLER_CMD_TIMEOUT_S)
         except Exception as e:      # a timeout is one (asyncio.TimeoutError)
             # Said (#964), once: the exposure may run on after the stop.
@@ -25802,7 +25804,10 @@ class SequenceEngine:
 
         if warm:
             cam = self.hub.devices.get("camera")
-            if cam and cam.connected and getattr(cam, "can_cool", False):
+            # A camera in doubt is still warmed (`is_present`, #1385): a cooler
+            # left at power with nobody there is worse than a ramp that fails
+            # and says so. The call below is bounded and its failure is said.
+            if cam and is_present(cam) and getattr(cam, "can_cool", False):
                 # THIS is the path the warm-ramp fix was written for. Until
                 # 2026-08-04 it was a bare set_cooler(False): the unattended
                 # "park and warm" teardown — the one SafetyLimitsPanel promises
