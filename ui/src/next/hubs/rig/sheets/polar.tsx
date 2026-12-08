@@ -348,7 +348,7 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
       {/* Sticky: activity, the az/alt split and the solve-frame pickers. The
           three things this screen made you scroll for. `solveSettings` rides
           its own scope and is NOT reset by start(). */}
-      <PolarQuickBar polar={polar} />
+      <PolarQuickBar polar={polar} solveControls />
 
       {polar.state === "error" && (
         <Card tone="accent" data-testid="polar-error">

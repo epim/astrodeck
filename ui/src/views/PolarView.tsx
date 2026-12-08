@@ -190,14 +190,16 @@ export default function PolarView() {
   /* The solve frame's live settings + the dial that edits them. The values are
      the `solve` SCOPE (#176) — server truth, cold-seeded by the WS hello, no
      longer a mirrored default spread over a field of the polar event that
-     `start()` erases. The categories/presets come from the SHARED builder, so
-     the dial over the reticle and the pickers in the sticky bar can never
-     offer different numbers for the same setting. */
+     `start()` erases. The dial over the reticle is this screen's only set of
+     solve-frame controls (#1319); the categories/presets come from the SHARED
+     builder, so it offers the same numbers as the pickers on the `#/next`
+     Polar sheet. */
   const solveSettings = useFrameSettings("solve");
   const setFrameSettings = useStore((s) => s.setFrameSettings);
   const putSolve = (patch: Parameters<typeof setFrameSettings>[1]) =>
     setFrameSettings("solve", patch);
   const wheel = useStatus()?.filterwheel;
+  const maxBin = useStatus()?.camera?.max_bin ?? 4;
   const currentFilter = typeof wheel?.position === "number"
     ? wheel?.names?.[wheel.position] ?? null : null;
   const solveDial = cameraDialCategories({
@@ -207,6 +209,7 @@ export default function PolarView() {
     filters: wheel?.names ?? [],
     opaqueSlots: wheel?.opaque ?? [],
     currentFilter,
+    maxBin,
     onExposure: (s) => putSolve({ exposure_s: s }),
     onGain: (g) => putSolve({ gain: g }),
     onBinning: (b) => putSolve({ binning: b }),
@@ -224,9 +227,9 @@ export default function PolarView() {
   return (
     <div className={`flex flex-col gap-4 ${guided ? "guided-polar-work" : ""}`}>
       {guided && <div className="guided-work-heading"><div><small>Live alignment</small><p>{live ? "Follow the measurements below. Stop the session before moving the tripod." : "Start when you're ready. The mount will move to measure its polar axis."}</p></div><button className="btn" disabled={live} onClick={()=>setLesson(true)}>How alignment works</button></div>}
-      {/* Always-visible status: activity + the error number + the solve-frame
-          settings fold. The three things this screen made you scroll for
-          (operator feedback 2026-08-07); renders nothing while idle. */}
+      {/* Always-visible status during a run and after a verdict: activity + the
+          error number (operator feedback 2026-08-07). No solve-frame controls
+          here: the dial over the reticle carries them (#1319). */}
       {!guided && <PolarQuickBar polar={polar} />}
 
       {/* Tier-2 (doc 04 §6): a solve/geometry failure is sticky and unmissable —
@@ -294,7 +297,6 @@ export default function PolarView() {
               <CameraDial
                 label="Solve frame settings"
                 summary={`${solveSettings.exposure_s}s g${solveSettings.gain}`}
-                elsewhere="on the solve-frame row above the reticle"
                 categories={solveDial}
               />
             )}

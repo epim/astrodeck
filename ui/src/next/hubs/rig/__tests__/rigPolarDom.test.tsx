@@ -450,6 +450,15 @@ test("the last-solve row reads the newest solver line, by identity", () => {
   eq(newestSolveLine([other]), null, "a non-solver line is read as a solve");
 });
 
+test("the Polar sheet keeps the solve-frame pickers", () => {
+  // The sheet has no speed dial, so the strip is its only solve-frame control
+  // (#1319 removed the duplicate from the classic Align screen only).
+  seed();
+  mount();
+  assert(q('[role="group"][aria-label="solve frame settings"] [data-picker="EXP"]') != null,
+    "the Polar sheet lost its solve-frame pickers");
+});
+
 if (rootRef) act(() => { rootRef!.unmount(); });
 
 const total = passed + failed;

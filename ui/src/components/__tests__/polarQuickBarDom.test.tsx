@@ -111,8 +111,8 @@ useStore.setState({
 } as any);
 
 const root = createRoot(win.document.getElementById("root"));
-const render = (polar: any) =>
-  act(() => root.render(React.createElement(PolarQuickBar, { polar })));
+const render = (polar: any, solveControls = false) =>
+  act(() => root.render(React.createElement(PolarQuickBar, { polar, solveControls })));
 
 const text = () => win.document.body.textContent ?? "";
 const picker = (label: string): any =>
@@ -131,9 +131,31 @@ const LIVE = {
 // ----------------------------------------------------------------------------
 
 test("idle shows the pickers to an operator — the FIRST frame is settable too", () => {
-  render(IDLE);
+  render(IDLE, true);
   assert.ok(picker("EXP"), "an operator's idle Align screen must offer the pickers");
   assert.match(text(), /idle/i);
+});
+
+test("an operator's idle strip is empty without solveControls", () => {
+  // The classic Align screen mounts the strip without the controls (#1319):
+  // an idle strip with no pickers would say only "idle" and a dash.
+  render(IDLE);
+  assert.equal(win.document.getElementById("root").children.length, 0,
+    "an idle strip with no controls carries no information and must not render");
+});
+
+test("a strip without solveControls carries no solve-frame controls", () => {
+  render(LIVE);
+  assert.equal(win.document.querySelector(
+    '[role="group"][aria-label="solve frame settings"]'), null,
+  "the classic Align screen has the dial; the strip must not be a second set");
+  assert.equal(win.document.querySelector("button[aria-haspopup='listbox']"), null);
+  assert.equal(win.document.querySelector(
+    'input[aria-label="Custom exposure in seconds"]'), null);
+  assert.match(text(), /tracking your adjustments/, "the activity word stays");
+  assert.match(text(), /4\.2′/);
+  assert.match(text(), /az 4\.0′/);
+  assert.match(text(), /alt 1\.3′/);
 });
 
 test("a viewer's idle screen stays clean — no dead controls", () => {
@@ -178,7 +200,7 @@ test("the number AND the az/alt split ride the strip at every width", () => {
 
 test("a picker opens a menu and one tap PUTs the chosen preset", () => {
   seedSolve({ exposure_s: 0.3, gain: 200, offset: 30, binning: 1, filter: null });
-  render(LIVE);
+  render(LIVE, true);
   act(() => picker("EXP").click());
   assert.ok(option("2s"), "the exposure menu must list the presets");
   act(() => option("2s").click());
@@ -190,7 +212,7 @@ test("a picker opens a menu and one tap PUTs the chosen preset", () => {
 
 test("the long tail exists — narrowband-over-OSC solves at minutes per frame", () => {
   seedSolve({ exposure_s: 0.3, gain: 200, offset: 30, binning: 1, filter: null });
-  render(LIVE);
+  render(LIVE, true);
   act(() => picker("EXP").click());
   for (const label of ["10s", "30s", "1m", "2m", "5m"]) {
     assert.ok(option(label), `preset ${label} missing`);
@@ -203,7 +225,7 @@ test("the long tail exists — narrowband-over-OSC solves at minutes per frame",
 
 test("the custom exposure box PUTs an arbitrary value and closes the menu", () => {
   seedSolve({ exposure_s: 0.3, gain: 200, offset: 30, binning: 1, filter: null });
-  render(LIVE);
+  render(LIVE, true);
   act(() => picker("EXP").click());
   const input = win.document.querySelector(
     'input[aria-label="Custom exposure in seconds"]');
@@ -219,7 +241,7 @@ test("the custom exposure box PUTs an arbitrary value and closes the menu", () =
 
 test("gain and binning pick from menus too — no cycling", () => {
   seedSolve({ exposure_s: 0.3, gain: 200, offset: 30, binning: 1, filter: null });
-  render(LIVE);
+  render(LIVE, true);
   act(() => picker("GAIN").click());
   act(() => option("400").click());
   assert.deepEqual(puts.at(-1), {
@@ -238,7 +260,7 @@ test("the filter face NAMES the filter, never an abstraction", () => {
      object and always has SOME filter in the beam. Unpinned, the face is the
      wheel's current slot (position 0 = "L" in this fixture). */
   seedSolve({ exposure_s: 0.3, gain: 200, offset: 30, binning: 1, filter: null });
-  render(LIVE);
+  render(LIVE, true);
   assert.match(picker("FILT").getAttribute("aria-label"), /FILT — L$/);
   assert.ok(!/as-is/.test(text()), "the face must not print an abstraction");
 });
@@ -253,7 +275,7 @@ test("a pin that has not moved the wheel is a TRANSITION, never the wheel", () =
 
      The wheel is on L in this fixture. Pinning G must read "L → G". */
   seedSolve({ filter: "G" });
-  render(LIVE);
+  render(LIVE, true);
   const face = picker("FILT").getAttribute("aria-label");
   assert.match(face, /FILT — L → G$/,
     `the face says "${face}" — a pin the wheel has not reached must never be ` +
@@ -263,7 +285,7 @@ test("a pin that has not moved the wheel is a TRANSITION, never the wheel", () =
   const prev = useStore.getState().status;
   useStore.setState({ status: { ...(prev as any),
     filterwheel: { ...(prev as any).filterwheel, position: 2 } } } as any);
-  render(LIVE);
+  render(LIVE, true);
   assert.match(picker("FILT").getAttribute("aria-label"), /FILT — G$/,
     "an arrow pointing at where the wheel already is, is noise");
   useStore.setState({ status: prev } as any);
@@ -271,7 +293,7 @@ test("a pin that has not moved the wheel is a TRANSITION, never the wheel", () =
 
 test("the pin names WHO will move the wheel, not just that it has not moved", () => {
   seedSolve({ filter: "G" });
-  render(LIVE);
+  render(LIVE, true);
   act(() => picker("FILT").click());
   assert.match(text(), /alignment takes its next solve frame/i,
     "the arrow says the wheel has not moved; nothing said what would move it");
@@ -280,7 +302,7 @@ test("the pin names WHO will move the wheel, not just that it has not moved", ()
 
 test("the filter menu offers every real slot — never the opaque one", () => {
   seedSolve({ filter: "B" });
-  render(LIVE);
+  render(LIVE, true);
   act(() => picker("FILT").click());
   const labels = Array.from(win.document.querySelectorAll("[role='option']"))
     .map((o: any) => (o.textContent ?? "").trim());
@@ -304,7 +326,7 @@ test("an open menu is nudged back inside the viewport", () => {
      every option's text was outside the screen. PickerButton now measures
      after paint and translates the minimum amount to fit. */
   seedSolve({ exposure_s: 0.3, gain: 200, offset: 30, binning: 1, filter: null });
-  render(LIVE);
+  render(LIVE, true);
   // jsdom reports zero-size rects, so the panel's geometry is stubbed at the
   // PROTOTYPE (React mounts a fresh node on every open, so a per-node stub
   // would measure the previous panel). 120px off the left edge + the 8px
@@ -332,8 +354,11 @@ test("an open menu is nudged back inside the viewport", () => {
 });
 
 test("a finished session keeps the verdict AND the pickers — the next run starts here", () => {
-  render({ state: "done", total_error: 0.8, az_error: 0.5, alt_error: 0.6 });
-  assert.match(text(), /0\.8′/);
+  const DONE = { state: "done", total_error: 0.8, az_error: 0.5, alt_error: 0.6 };
+  render(DONE);
+  assert.match(text(), /0\.8′/, "the verdict stays on a strip without controls");
+  assert.ok(!picker("EXP"), "no pickers without solveControls");
+  render(DONE, true);
   assert.ok(picker("EXP"),
     "the re-run after a verdict is exactly when the settings get changed");
 });
