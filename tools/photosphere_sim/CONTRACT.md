@@ -409,7 +409,8 @@ the hosted runners.
  "panorama":{"width","height","mode","note"|null},
  "landmarks":{"expected","found","omitted":[ids],"duplicated":[ids],"slivers","spurious","errors_deg":{"median","p95","p99","max"},
               "per_landmark":[{"id","observable","truth":{"az","alt"},"measured":{"az","alt"}|null,"error_deg"|null,"expected_px",
-                               "status":"found"|"omitted"|"duplicate"|"sliver"|"not_observable"}]},
+                               "status":"found"|"omitted"|"duplicate"|"sliver"|"not_observable",
+                               "in_footprint","blob_px"|null,"floor_px"|null (the last three on a pan route only)}]},
  "horizon":{"truth_bins":3600,"measured_bins","measured_resolution_deg","signed_error_deg":{"median","p95","max"},
             "false_open_sr","false_blocked_sr","unresolved_sr","note",
             "obstacles":[{"id","truth_alt_peak","deficit_median","deficit_p95",
@@ -471,6 +472,22 @@ is near no landmark of its colour is `spurious`.
   non-observable landmark a blob was matched to and is counted by `slivers`;
   `not_observable` is the rest. `expected`, `found`, `omitted`, `duplicated`
   and `errors_deg` cover only the observable landmarks.
+  On a pan route a row also carries `blob_px` and `floor_px` (#1416),
+  reported and gated by nothing (the issue stays open). `blob_px` is the pixel
+  count of the blob the status rests on: the nearest counted blob when there is
+  one; otherwise the nearest blob that was under the size floor and so not
+  counted (a landmark scored `omitted` for a blob of 4 pixels against a floor
+  of 4.015 says so here); otherwise null, when no under-floor blob has this
+  landmark as its nearest within the match radius (a blob nearer a neighbour of
+  the same colour is recorded on the neighbour's row). `floor_px` is the
+  floor that blob was held to: the
+  fraction of the smallest expected disc of the landmark's colour, in raster
+  cells at the blob's own altitude, so it is a property of the colour class and
+  of where the blob sits, not a function of this landmark's own `expected_px`.
+  With no blob it is the same floor at the landmark's own altitude, and null
+  only when its colour is unknown. A blob under the floor is attributed to the
+  landmark it is nearest and is neither counted, nor `spurious`, nor
+  changes any status. The margin is `blob_px / floor_px`; no ratio is written.
 - A landmark whose centre is occluded can still show a clipped sliver of its
   disc, whose centroid is not its direction. That sliver is neither credited
   nor blamed and it is not `spurious`; `slivers` is how many there were.
@@ -1316,7 +1333,7 @@ Definitions the gates share:
 | `measured_share` | at least 85 % of the expected bins are Measured or Edited | `daylight` and `still_pivot` |
 | `unknown_where_unobservable` | at most 5 % of the not-visible bins are Measured | every case with `visibility.json` |
 | `no_unresolved_boundary` | zero Low, Unknown or Tall bins; the legacy rule (zero unresolved solid angle) for a version 1 horizon | `fully_observable` for version 2; every case for version 1 |
-| landmark gates | the legacy gates; a landmark is expected if the legacy `observable` flag says so AND its disc, grown by 1.5 degrees, lies inside the footprint region. The region comes from the route's frusta and the truth poses, never from the scanner's alpha. `per_landmark` rows gain `in_footprint` | every case; footprint rule on pan routes |
+| landmark gates | the legacy gates; a landmark is expected if the legacy `observable` flag says so AND its disc, grown by 1.5 degrees, lies inside the footprint region. The region comes from the route's frusta and the truth poses, never from the scanner's alpha. `per_landmark` rows gain `in_footprint`, and `blob_px` and `floor_px` (the blob the status rests on and the floor it was held to, #1416: reported, gated by nothing) | every case; footprint rule on pan routes |
 | `overlay_moving_p95_lt_1` | after removing one global yaw (the circular mean of reported-minus-truth forward heading over every frame with a basis) and, when the ring closed by image, the closure's own measured scale (`overlay.after_ring_scale`, below), the p95 of the largest of the `forward`, `right` and `up` angular errors over moving frames is below 1.0 | pan routes |
 | `overlay_complete` | frames in the window with a non-null basis are at least 95 % of the frames in the window (#898) | pan routes |
 | `overlay_settled_p95_lt_0_5`, `overlay_max_lt_10` | retired: absent from `gates`, still reported in `overlay` | pan routes |
@@ -1340,8 +1357,13 @@ gates is exactly what graded the case. Cost is reported (`cost_ms`, from
 - in `horizon`: `version`, `states` (a count per state name), `visible_bins`,
   `empty_measured`, `error_samples`, `unresolved_bins`, `below_profile_bins`,
   `polyline_points`, `tau`, `measured_share` `{expected, settled, share}`,
-  `unknown_where_unobservable` `{not_visible, measured, share}`, and `p99` in
-  `signed_error_deg`; the legacy keys keep their meaning, computed over Measured
+  `unknown_where_unobservable` `{not_visible, measured, share, bins}`, and `p99` in
+  `signed_error_deg`; `bins` (#1417) is `[{bin, distance_bins}]`, ascending, one
+  entry per not-visible bin published Measured, `distance_bins` the circular
+  distance in half-degree bins to the nearest visible bin (null when no bin is
+  visible); reported and gated by nothing, `len(bins) == measured`, the gate
+  still reads `share` alone, and a comparison of two runs is a set difference of
+  `bin`; the legacy keys keep their meaning, computed over Measured
   bins at the truth's own azimuths, and `measured_bins` is 720;
 - in `overlay` on a pan route: `yaw_removed_deg`, `frames_in_window`,
   `frames_with_basis`, `complete_fraction`, and, when the ring closed by image

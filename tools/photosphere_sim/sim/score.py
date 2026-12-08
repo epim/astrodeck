@@ -305,6 +305,20 @@ def _expected_disc_areas(scene: dict, c_ref: np.ndarray) -> dict:
     return areas
 
 
+def _floor_px(smallest, alt, cell_az_equator, cos_floor, cell_alt):
+    cell_az = cell_az_equator * max(math.cos(math.radians(alt)), cos_floor)
+    return MIN_DISC_FRACTION * smallest / (cell_az * cell_alt)
+
+
+def _nearest_candidate(direction, candidates, truth_dirs):
+    nearest, best = None, MATCH_RADIUS_DEG
+    for name in candidates:
+        separation = angle_between(direction, truth_dirs[name])
+        if separation <= best:
+            nearest, best = name, separation
+    return nearest, best
+
+
 def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
                      panorama: np.ndarray) -> dict:
     height, width = panorama.shape[:2]
@@ -324,29 +338,33 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
     truth_dirs = {lm["id"]: sky_vector(lm["az"], lm["alt"]) for lm in landmarks}
     matches: dict[str, list[dict]] = {lm["id"]: [] for lm in landmarks}
     spurious = 0
+    # A blob under the size floor is dropped from the verdict, and kept here
+    # for the row of the landmark it is nearest to, so the row can say how close
+    # to the floor its landmark came.
+    under: dict[str, list[dict]] = {lm["id"]: [] for lm in landmarks}
+    smallest_by_colour: dict[int, float] = {}
 
     rgb = panorama[:, :, :3]
     alpha = panorama[:, :, 3]
     for index, colour in enumerate(PALETTE):
         candidates = by_colour.get(index, [])
         smallest = min((areas[name][0] for name in candidates), default=smallest_overall)
+        smallest_by_colour[index] = smallest
         for blob in blobs_module.find(rgb, alpha, colour,
                                       tolerance=COLOUR_TOLERANCE, min_pixels=1):
             alt = PANORAMA_ALT_TOP - blob.cy / max(height - 1, 1) * PANORAMA_ALT_SPAN
             az = (blob.cx + 0.5) / width * 360.0
-            cell_az = cell_az_equator * max(math.cos(math.radians(alt)), cos_floor)
-            if blob.pixels < MIN_DISC_FRACTION * smallest / (cell_az * cell_alt):
+            floor = _floor_px(smallest, alt, cell_az_equator, cos_floor, cell_alt)
+            nearest, best = _nearest_candidate(sky_vector(az, alt), candidates, truth_dirs)
+            if blob.pixels < floor:
+                if nearest is not None:
+                    under[nearest].append({"pixels": blob.pixels, "floor_px": floor, "error_deg": best})
                 continue
-            direction = sky_vector(az, alt)
-            nearest, best = None, MATCH_RADIUS_DEG
-            for name in candidates:
-                separation = angle_between(direction, truth_dirs[name])
-                if separation <= best:
-                    nearest, best = name, separation
             if nearest is None:
                 spurious += 1
                 continue
-            matches[nearest].append({"az": az, "alt": alt, "error_deg": best})
+            matches[nearest].append({"az": az, "alt": alt, "error_deg": best,
+                                     "pixels": blob.pixels, "floor_px": floor})
 
     per_landmark = []
     errors = []
@@ -365,7 +383,16 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
         else:
             status = "sliver" if hits else "not_observable"
         best = hits[0] if hits else None
-        area, _ = areas.get(name, (0.0, -1))
+        area, idx = areas.get(name, (0.0, -1))
+        if best is not None:
+            blob_px, floor_px = best["pixels"], best["floor_px"]
+        elif under[name]:
+            nearest_under = min(under[name], key=lambda u: u["error_deg"])
+            blob_px, floor_px = nearest_under["pixels"], nearest_under["floor_px"]
+        else:
+            blob_px = None
+            floor_px = (_floor_px(smallest_by_colour[idx], landmark["alt"], cell_az_equator, cos_floor, cell_alt)
+                        if idx in smallest_by_colour else None)
         cell = cell_az_equator * max(math.cos(math.radians(landmark["alt"])), cos_floor)
         row = {
             "id": name,
@@ -377,9 +404,12 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
             "status": status,
         }
         # Only a pan route narrows the expectation to the claimed footprint,
-        # and says so: a legacy row keeps exactly the keys it always had.
+        # and says so, and records the blob the status rests on and the floor
+        # it was held to: a legacy row keeps exactly the keys it always had.
         if "in_footprint" in landmark:
             row["in_footprint"] = bool(landmark["in_footprint"])
+            row["blob_px"] = blob_px
+            row["floor_px"] = floor_px
         per_landmark.append(row)
         if status == "found":
             found += 1
@@ -1282,6 +1312,20 @@ def _parse_visibility(raw: dict | None):
     return np.array([bool(v) for v in visible], dtype=bool), top
 
 
+def _measured_dark_bins(visible: np.ndarray, state: np.ndarray) -> list[dict]:
+    """The not-visible bins the scanner published as Measured, each with its circular distance in bins to the nearest visible bin (None when no bin is visible)."""
+    visible_at = np.flatnonzero(visible)
+    out = []
+    for bin_index in np.flatnonzero(~visible & (state == STATE_MEASURED)):
+        if visible_at.size == 0:
+            distance = None
+        else:
+            gap = np.abs(visible_at - bin_index)
+            distance = int(np.minimum(gap, PROFILE_BINS - gap).min())
+        out.append({"bin": int(bin_index), "distance_bins": distance})
+    return out
+
+
 def _truth_bin_boundary(truth: np.ndarray, owner: np.ndarray) -> np.ndarray:
     """A, the maximum of the 0.1-degree truth over each of the 720 bins."""
     boundary = np.zeros(PROFILE_BINS, dtype=np.float64)
@@ -1401,7 +1445,8 @@ def _score_horizon_v2(reference: dict, parsed: dict, visibility) -> dict:
         dark_total = int(dark.sum())
         dark_measured = int((dark & (state == STATE_MEASURED)).sum())
         unobservable = {"not_visible": dark_total, "measured": dark_measured,
-                        "share": (dark_measured / dark_total) if dark_total else None}
+                        "share": (dark_measured / dark_total) if dark_total else None,
+                        "bins": _measured_dark_bins(visible, state)}
 
     return {
         "version": 2,
