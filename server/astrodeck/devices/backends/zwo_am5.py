@@ -238,6 +238,15 @@ PARK_POLL_S = 1.0
 #: Per-attempt cap on the park poll. Two attempts, so the worst case is twice
 #: this. Was a bare 60.0 inline; named because the retry has to quote it.
 PARK_WAIT_S = 60.0
+#: Longest ``find_home`` waits for the mount's own go-home (``:hC#``) to
+#: settle. UNMEASURED: chosen for the first hardware trial, 2026-12-09.
+HOME_WAIT_S = 240.0
+#: Quiet time (status word unchanged, position not moving) that ends a home
+#: wait. UNMEASURED: chosen for the first hardware trial, 2026-12-09.
+HOME_QUIET_S = 8.0
+#: Least time a home wait runs before it may end. UNMEASURED: chosen for the
+#: first hardware trial, 2026-12-09.
+HOME_MIN_S = 8.0
 #: How long a ``:hP#`` may leave the mount neither moving nor parked before
 #: it is taken as lost and sent once more (S4 orchestrator ruling 9, #342).
 #: A few seconds, far shorter than ``PARK_WAIT_S``: a park the mount took is
@@ -601,7 +610,7 @@ class ZwoAm5Telescope(Telescope):
     #: ``measure_model_step`` below (#1071).
     can_measure_model_step = True
     can_set_tracking_rate = True
-    can_find_home = True      # :hP# homes (and parks); find_home unparks after
+    can_find_home = True      # :hC# is the mount's own go-home; :hP# only parks
     #: This mount can lose its frame with nothing on the wire to say so: after
     #: a power cycle it reports home wherever the tube is, and its park goes
     #: to the MODEL's home (``Telescope.frame_can_reset``, finding 9).
@@ -1272,58 +1281,95 @@ class ZwoAm5Telescope(Telescope):
         await self._cmd_ack("Spu", "unpark")
 
     async def find_home(self) -> None:
-        """Go to the home position and come back USABLE.
+        """Send the mount's OWN go-home command (``:hC#``) and watch it settle.
 
-        The AM5 has ONE wire command for this: ``:hP#`` homes and parks
-        together, which is why ``park()`` below sends the same thing. So homing
-        is park-then-unpark — the mount ends physically at home with tracking
-        off and the motors released, ready to slew.
-
-        Leaving it parked would be the trap: the button would look like it
-        worked and the next slew would be refused.
-
-        IT COMMANDS THE MOUNT UNCONDITIONALLY, and must: this used to call
-        ``park()``, which short-circuits when the mount already reports parked.
-        Home on a parked mount therefore only UNPARKED it — no motion, no
-        error, and this docstring claiming otherwise. On a harmonic drive with
-        no brake that is the exact case that matters: after a power cut the
-        tube was found 50° out while the mount still reported parked, and Home
-        is the button you reach for then.
-
-        UNPARK FIRST, and this is the whole reason the order is three steps.
-        A PARKED AM5 REFUSES ``:hP#``. That is captured wire truth for this
-        mount, not an inference — docs/hardware/zwo-am5-lx200-protocol.md
-        records the entire motion class, ``:hP#`` included, answering ``e14#``
-        while parked, and unparking with the ZWO-specific ``:Spu#`` clearing
-        every one of them. So commanding home on a parked mount without
-        unparking sends a command the mount throws away, and because ``:hP#``
-        is fire-and-forget there is no ack to notice it by. The first version
-        of this fix did exactly that and reported success."""
+        ``:hC#`` is what INDI's lx200am5 driver sends for home, and ZWO's
+        manual says the mount finds home with a mechanical sensor. ``:hP#`` is
+        PARK: it drives to where the mount's MODEL puts home, so after a power
+        loss, when the mount reports home wherever the tube is, it moves
+        nothing. ``:hC#`` was first sent on the real mount 2026-12-09 and its
+        completion signal is unmeasured, hence the observe-and-log wait: the
+        status word (``:GU#``) and position are read once a second, and the
+        wait ends after HOME_QUIET_S with neither changing. It never clears
+        the untrusted-position latch. A parked AM5 refuses motion commands, so
+        it is unparked first and left unparked."""
         self._clear_park_record()
         self._note_model_change("find_home")
-        await self.unpark()        # a parked mount refuses :hP# outright
-        await self._park_now()     # never skipped — "parked" is not "at home"
-        await self.unpark()        # and leave it usable, not parked
+        await self.unpark()        # a parked mount refuses motion commands
+        loop = asyncio.get_running_loop()
+        distinct: list[str] = []
+        moved_max = 0.0
+        async with self._park_lock():
+            await self._drain_halt()
+            await self._tracking_off_verified()
+            start_pos = await self._home_probe_position()
+            first = await self._home_probe_status()
+            if first:
+                distinct.append(first)
+            await self._request("hC", reply="none")     # fire-and-forget
+            sent_at = loop.time()
+            last_change = sent_at
+            last_word = first
+            last_pos = start_pos
+            while True:
+                await asyncio.sleep(PARK_POLL_S)
+                now_t = loop.time()
+                word = await self._home_probe_status()
+                pos = await self._home_probe_position()
+                if word != last_word:
+                    last_change = now_t
+                    last_word = word
+                    if word and word not in distinct:
+                        distinct.append(word)
+                if pos is not None:
+                    if start_pos is not None:
+                        moved_max = max(moved_max, _moved_deg(start_pos, pos))
+                    if last_pos is not None and _moved_deg(last_pos, pos) > SETTLE_DEG:
+                        last_change = now_t
+                    last_pos = pos
+                if (now_t - sent_at >= HOME_MIN_S
+                        and now_t - last_change >= HOME_QUIET_S):
+                    break
+                if now_t - sent_at >= HOME_WAIT_S:
+                    self._note_halt()
+                    try:
+                        await self._request("Q", reply="none")
+                    except Exception:  # noqa: BLE001 - the error below still goes out
+                        pass
+                    raise DeviceError(
+                        f"{self.name}: home did not settle within "
+                        f"{HOME_WAIT_S:.0f} s (status words seen: "
+                        f"{' > '.join(distinct) or 'none'}); the mount was "
+                        f"told to stop")
+            elapsed = loop.time() - sent_at
+        await self.unpark()        # idempotent; leave it usable, not parked
+        bus.log("info",
+                f"{self.name}: home sent with the mount's own go-home command "
+                f"(:hC#): status word {first!r} -> {' > '.join(distinct)}, "
+                f"reported position moved up to {moved_max:.1f} deg, "
+                f"{elapsed:.0f} s",
+                "mount")
         if self._position_untrusted:
-            # #133's second finding, reproduced 2026-09-23: after a reset the
-            # mount believes it is already home, so ``:hP#`` completed in about
-            # two seconds with no slew and ``POST /api/mount/home`` logged
-            # "mount homed" regardless. Homing does not re-establish a position
-            # the mount does not know (only a sync or the operator can), so this
-            # says so rather than leaving the success line unchallenged. The
-            # same order as the latch line (#850): the whole action first and
-            # inside the UI's old 137-char cut (125 chars with "ZWO AM5"), and
-            # no goto while the position is unknown.
             bus.log("warning",
-                    f"{self.name}: home sent. Tube really at home: Trust "
-                    "position. If not, hold a pad key to bring it home by "
-                    "eye, then Trust position. After that, a sync from a "
-                    "solved frame away from the pole refines the pointing. "
-                    "The tube may not have moved: a reset mount believes it "
-                    "is already at home, so home moves nothing and its "
-                    "position stays unknown; with the tube at home it refused "
-                    "every sync on the bench",
+                    f"{self.name}: home sent. The position stays unknown "
+                    "until Trust position or a verified sync.",
                     "mount")
+
+    async def _home_probe_position(self) -> tuple[float, float] | None:
+        """The position for ``find_home``'s observation, or None on any
+        failure: observing the home must never abort it."""
+        try:
+            return await self.get_position()
+        except Exception:  # noqa: BLE001 - observation only
+            return None
+
+    async def _home_probe_status(self) -> str:
+        """The raw ``:GU#`` status word for ``find_home``'s observation, or ""
+        on any failure."""
+        try:
+            return await self._get("GU")
+        except Exception:  # noqa: BLE001 - observation only
+            return ""
 
     async def park(self) -> None:
         # Idempotent, mirroring unpark: re-parking a parked mount would cost a

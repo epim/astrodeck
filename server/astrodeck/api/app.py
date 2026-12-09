@@ -10105,25 +10105,18 @@ def create_app(*, bind_host: str | None = None,
             raise HTTPException(
                 status_code=400,
                 detail=f"{getattr(tel, 'name', 'this mount')} has no home position")
-        # #886: NOT SENT WHILE THE POSITION IS UNKNOWN. On the AM5 ``:hP#`` is
-        # a goto to the MODEL's home, aimed from the believed position, so it
-        # neither finds the tube nor recovers the position (#857, #725); the
-        # detail gives the safe order. Before the bump, as the lane refusal.
-        _refuse_if_position_unknown(tel)
+        # Owner ruling 2026-12-09: Home is the recovery for an unknown
+        # position on a mount that finds home with its own sensor, so it is
+        # no longer refused in that state.
         _refuse_if_lane_blocked("goto")     # before the bump; see park
         hub.bump_motion_epoch("operator_home")
 
         async def _home():
             t = hub.require("telescope")
             async with hub._motion_lock:
-                # THE SAME GATE AT THE SEAM (#886), and the reason "mount
-                # homed" below is honest (#725, #133's second finding): a home
-                # is now only ever sent from a position the driver vouched for
-                # as it was sent. After an AM5 reset the mount believes it is
-                # already home, so ``:hP#`` moves nothing, and the line used to
-                # be written regardless of what the callee proved.
-                if _abandon_if_position_unknown(t, "home"):
-                    return
+                # Owner ruling 2026-12-09: Home is the recovery for an unknown
+                # position on a mount that finds home with its own sensor, so
+                # it is no longer refused in that state.
                 hub.invalidate_field_solve("the mount is homing")
                 hub.note_pointing_moved()
                 await t.find_home()
