@@ -11032,7 +11032,9 @@ def create_app(*, bind_host: str | None = None,
     async def guide_frame():
         """Auto-stretched PNG of the guide field: the guider's own star image
         (PHD2 ``get_star_image``, sim's synthesized frame) when a guider is
-        running, else one exposure from the connected guide CAMERA.
+        running, else one exposure from the connected guide CAMERA. The native
+        guider answers while merely connected: a star tile while its guide loop
+        runs, the full field (width-capped at 512) when idle.
 
         That second source is the 2026-07-31 fix: this route gated on
         ``hub.guider``, which is None on a native rig unless a profile overrides

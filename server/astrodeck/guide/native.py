@@ -298,6 +298,12 @@ _SETTLE_TIMEOUT_S = 90.0
 # regardless of age: the loop owns the sensor and its last frame is the truth.
 _IDLE_PREVIEW_TTL_S = 2.0
 
+# Width cap for the idle preview, which is the whole guide field. Equal to the
+# width the hub's guide-camera branch encodes at (Hub._guide_preview_source,
+# ``to_png(data, stretch=True, max_width=512)``), so an idle guide field looks
+# the same whichever source serves it. Not imported: the two are kept equal here.
+_IDLE_PREVIEW_MAX_WIDTH = 512
+
 # Guiding Assistant progress copy (review fix): Phase B issues raw N/S pulses —
 # the scope MOVES — so neither message may read as passive "watching".
 _PHASE_A_MSG = "Watching a star drift (1 of 2)…"
@@ -4636,14 +4642,14 @@ class NativeGuider(Guider):
     # ------------------------------------------------------------ guide frame
 
     async def guide_frame(self) -> bytes | None:
-        """A small auto-stretched PNG of the guide-star region for the live UI.
-        Crops a tile around the brightest pixel of the most recent guide frame
-        and reuses the main display pipeline. While guiding this is the last
-        looped exposure; when connected but idle it grabs a frame on demand —
-        again once the cached one is older than ``_IDLE_PREVIEW_TTL_S``, so the
-        panel keeps getting new pictures instead of the first one forever. Never
-        raises — returns None on any failure so the endpoint answers 404 rather
-        than 500."""
+        """An auto-stretched PNG of the guide camera for the live UI.
+        While the guide loop runs this is a tile cropped around the brightest
+        pixel of the last looped frame. Otherwise it is the FULL frame, no crop,
+        width-capped at ``_IDLE_PREVIEW_MAX_WIDTH``; when connected but idle the
+        frame is grabbed on demand, again once the cached one is older than
+        ``_IDLE_PREVIEW_TTL_S``, so the panel keeps getting new pictures instead
+        of the first one forever. Never raises — returns None on any failure so
+        the endpoint answers 404 rather than 500."""
         try:
             data = self._last_frame
             loop_running = self._loop_task is not None and not self._loop_task.done()
@@ -4686,6 +4692,9 @@ class NativeGuider(Guider):
             a = np.asarray(data)
             if a.ndim != 2 or a.size == 0:
                 return None
+            if not loop_running:
+                # Idle: the panel is asking for the guide FIELD, not a star.
+                return to_png(a, stretch=True, max_width=_IDLE_PREVIEW_MAX_WIDTH)
             y, x = np.unravel_index(int(np.argmax(a)), a.shape)
             r = 48
             y0, y1 = max(0, int(y) - r), min(a.shape[0], int(y) + r)

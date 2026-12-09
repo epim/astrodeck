@@ -50,6 +50,10 @@ class _FakeGuideCam(Camera):
         self.gate: asyncio.Event | None = None
         self.fail: str | None = None
         self.star_x = 32
+        #: when set, expose() hands back a frame of this (rows, cols) instead of
+        #: the 64 x 64 default, with one bright pixel at ``star_yx``.
+        self.shape: tuple[int, int] | None = None
+        self.star_yx: tuple[int, int] | None = None
 
     async def connect(self) -> None: self.connected = True
     async def disconnect(self) -> None: self.connected = False
@@ -62,7 +66,12 @@ class _FakeGuideCam(Camera):
             await self.gate.wait()
         if self.fail:
             raise RuntimeError(self.fail)
-        return CameraFrame(data=_star_frame(self.star_x), exposure_s=seconds,
+        if self.shape is not None:
+            data = np.full(self.shape, 300, dtype="uint16")
+            data[self.star_yx or (0, 0)] = 40000
+        else:
+            data = _star_frame(self.star_x)
+        return CameraFrame(data=data, exposure_s=seconds,
                            gain=gain, offset=offset, binning=binning,
                            bayer_pattern=None, temperature_c=None, timestamp=0.0)
 
@@ -309,3 +318,90 @@ async def test_a_camera_that_never_answers_returns_none_rather_than_raising():
     cam.fail = "camera not responding"
     g = _guider(cam)
     assert await g.guide_frame() is None
+
+
+# ------------------------------------------------ the field, not a tile (#1461)
+
+def _png_size(png: bytes) -> tuple[int, int]:
+    """(width, height) of the PNG the panel would receive."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(png)) as im:
+        return im.size
+
+
+async def test_an_idle_guider_serves_the_full_field_capped_at_512_wide():
+    """#1461. Connected and idle, the guider answers the panel's request for the
+    guide field. It used to answer with a 96 px tile around the brightest pixel
+    (clipped short near an edge), about 9 arcmin of a ~2 x 1.5 deg field.
+
+    The star sits at row 5, column 1270 so the old crop would have been 58 wide x 53 high
+    (rows 0..53, columns 1222..1280, observed 58 x 53) and cannot be mistaken for the field.
+    1280 x 960 scales by 512 / 1280 to 512 x 384, the same width the hub's own
+    guide-camera branch encodes at."""
+    cam = _FakeGuideCam()
+    cam.shape = (960, 1280)
+    cam.star_yx = (5, 1270)
+    g = _guider(cam)
+
+    png = await g.guide_frame()
+    assert png and png[:8] == PNG_MAGIC
+    assert cam.started == 1
+    assert _png_size(png) == (512, 384)
+
+
+async def test_an_idle_frame_narrower_than_the_cap_keeps_its_own_size():
+    """The cap only ever shrinks; a small guide camera is not upscaled."""
+    cam = _FakeGuideCam()
+    cam.shape = (240, 320)
+    cam.star_yx = (3, 4)
+    g = _guider(cam)
+
+    png = await g.guide_frame()
+    assert png and png[:8] == PNG_MAGIC
+    assert _png_size(png) == (320, 240)
+
+
+async def test_a_running_guide_loop_still_serves_the_star_tile():
+    """The tile is the right answer WHILE the loop runs: the panel is then
+    watching the guide star, and the loop's last frame is what it asks about.
+    An interior star in a 1280 x 960 frame is a full 96 x 96 tile (r = 48), at
+    most max(tile width, 192) wide."""
+    cam = _FakeGuideCam()
+    g = _guider(cam)
+    frame = np.full((960, 1280), 300, dtype="uint16")
+    frame[480, 640] = 40000
+    g._last_frame = frame
+    g._last_frame_at = time.monotonic()
+    running = asyncio.Event()
+    g._loop_task = asyncio.create_task(running.wait())
+    try:
+        png = await g.guide_frame()
+        assert png and png[:8] == PNG_MAGIC
+        assert _png_size(png) == (96, 96)
+        assert cam.started == 0
+    finally:
+        running.set()
+        await g._loop_task
+
+
+async def test_a_frame_cached_from_a_stopped_loop_is_served_full_field():
+    """The decision is the loop state at encode time. A frame the loop left in
+    the cache is a field frame once the loop has stopped: the panel is asking an
+    idle guider, so it gets the whole field, not the last guide star's tile."""
+    cam = _FakeGuideCam()
+    g = _guider(cam)
+    frame = np.full((960, 1280), 300, dtype="uint16")
+    frame[480, 640] = 40000
+    g._last_frame = frame
+    g._last_frame_at = time.monotonic()        # fresh: no new exposure
+    done = asyncio.create_task(asyncio.sleep(0))
+    await done
+    g._loop_task = done                        # a loop that has finished
+
+    png = await g.guide_frame()
+    assert png and png[:8] == PNG_MAGIC
+    assert cam.started == 0
+    assert _png_size(png) == (512, 384)

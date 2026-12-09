@@ -137,3 +137,50 @@ def test_capture_allowed_when_polar_idle(client):
     r = client.post("/api/capture", json=_capture_body())
     assert r.status_code == 200, r.text
     assert r.json() == {"started": "capture"}
+
+
+# ------------------------------------------------ #1461: idle native guider
+
+def test_guide_frame_png_idle_native_guider_serves_the_full_field(client):
+    """#1461 through the route: a connected, idle NativeGuider is ``hub.guider``
+    and the PNG the panel gets is the guide field (1280 x 960 scaled to 512 wide
+    = 512 x 384), not the 96 px tile around the brightest pixel. The star sits
+    near a corner so the old crop would have been clipped as well."""
+    import io
+
+    from PIL import Image
+
+    from astrodeck.devices.base import Camera, CameraFrame
+    from astrodeck.guide.native import NativeGuider
+
+    class _Cam(Camera):
+        def __init__(self):
+            super().__init__("ZWO ASI guide")
+            self.connected = True
+
+        async def connect(self): self.connected = True
+        async def disconnect(self): self.connected = False
+        async def abort_exposure(self): pass
+
+        async def expose(self, seconds, gain, offset, binning=1, light=True,
+                         save=False, target=""):
+            data = np.full((960, 1280), 300, dtype="uint16")
+            data[5, 1270] = 40000
+            return CameraFrame(data=data, exposure_s=seconds, gain=gain,
+                               offset=offset, binning=binning,
+                               bayer_pattern=None, temperature_c=None,
+                               timestamp=0.0)
+
+    g = NativeGuider(_Cam(), object(), config={"exposure_s": 0.01},
+                     profile_id=None)
+    g.connected = True
+    hub = app_module.hub
+    hub.guider = g
+    try:
+        r = client.get("/api/guide/frame.png")
+    finally:
+        hub.guider = None
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(r.content)) as im:
+        assert im.size == (512, 384)
