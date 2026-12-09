@@ -892,10 +892,11 @@ def _refuse_if_position_unknown(
     or return (#886).
 
     ONE GATE FOR EVERY ROUTE THAT AIMS A MOVE FROM THE BELIEVED POSITION:
-    goto (plain and centred), park, home and nudge. On the AM5 Home and Park
-    are each a goto to the MODEL's home, so neither recovers the position;
-    the detail gives the safe order instead (Trust position if the tube
-    really is at home, otherwise a pad key by eye, then Trust position).
+    goto (plain and centred), park and nudge. NOT HOME since 2026-12-09
+    (#1464): the AM5's Home uses its own sensor and is the recovery. On the
+    AM5 Park is a goto to the MODEL's home, so it does not recover the
+    position; the detail gives the safe order instead (Trust position if the
+    tube really is at home, otherwise a pad key by eye, then Trust position).
     Taken before the route bumps the motion fence, for the reason
     `_refuse_if_lane_blocked` is: a refusal after the bump would abandon an
     in-flight move and leave the rig with neither. ``/api/mount/move`` (the
@@ -10173,29 +10174,28 @@ def create_app(*, bind_host: str | None = None,
             raise HTTPException(
                 status_code=400,
                 detail=f"{getattr(tel, 'name', 'this mount')} has no home position")
-        # #886: NOT SENT WHILE THE POSITION IS UNKNOWN. On the AM5 ``:hP#`` is
-        # a goto to the MODEL's home, aimed from the believed position, so it
-        # neither finds the tube nor recovers the position (#857, #725); the
-        # detail gives the safe order. Before the bump, as the lane refusal.
-        _refuse_if_position_unknown(tel)
+        # The owner decided on 2026-12-09 (#1464): Home is the recovery for an
+        # unknown position, because the AM5 finds home with its own sensor, so
+        # it is not refused in that state. Every other route keeps its gate.
         _refuse_if_lane_blocked("goto")     # before the bump; see park
         hub.bump_motion_epoch("operator_home")
 
         async def _home():
             t = hub.require("telescope")
             async with hub._motion_lock:
-                # THE SAME GATE AT THE SEAM (#886), and the reason "mount
-                # homed" below is honest (#725, #133's second finding): a home
-                # is now only ever sent from a position the driver vouched for
-                # as it was sent. After an AM5 reset the mount believes it is
-                # already home, so ``:hP#`` moves nothing, and the line used to
-                # be written regardless of what the callee proved.
-                if _abandon_if_position_unknown(t, "home"):
-                    return
                 hub.invalidate_field_solve("the mount is homing")
                 hub.note_pointing_moved()
                 await t.find_home()
-            bus.log("info", "mount homed", "mount")   # see park, above
+            # HONEST ONLY WHEN THE DRIVER'S HOME SUCCEEDED (#725, #133's second
+            # finding). A home can return normally and still not have homed
+            # the mount (the AM5 sent no ``H``): the line is written only if
+            # the position is known afterwards AND the driver does not say its
+            # home went unconfirmed (``home_confirmed`` False, which covers a
+            # home from a KNOWN position that the mount did not confirm). A
+            # driver with neither flag reads as it always did.
+            if (position_known_for_motion(hub, t)
+                    and getattr(t, "home_confirmed", None) is not False):
+                bus.log("info", "mount homed", "mount")   # see park, above
         return _spawn("goto", _home(), replace=True)
 
     @app.post("/api/mount/unpark", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])

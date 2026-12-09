@@ -4,13 +4,14 @@
 
 THE STATE THESE PIN. After a power cycle the AM5 reports its HOME position
 (counterweight down, pointing at the pole) wherever the tube physically is. It
-has no home sensor and no brake, so the report is the mount's belief and not a
-measurement, and everything that reads "where the mount points" and then
-computes from it is computing from a guess: a nudge adds an offset to it, the
-solar-cone check on a manual jog measures the Sun's distance from it, and
-``:hP#`` ("home") on it moves nothing because the mount thinks it is already
-there (#133's second finding, reproduced by power-cycling the mount on
-2026-09-23).
+has no brake, and the report does not consult its home sensor, so it is the
+mount's belief and not a measurement, and everything that reads "where the
+mount points" and then computes from it is computing from a guess: a nudge adds
+an offset to it, the solar-cone check on a manual jog measures the Sun's
+distance from it, and ``:hP#`` (PARK, which this file once took for "home") on
+it moves nothing because the mount thinks it is already there (#133's second
+finding, reproduced by power-cycling the mount on 2026-09-23). Since #1464
+Home is the mount's own ``:hC#``, which does find the sensor.
 
 ``Telescope.position_known`` is the capability that says so. ``POST
 /api/mount/nudge`` has refused on it since WP-20, but no driver ever set it
@@ -78,11 +79,11 @@ assertion is quoted, with the case that raised it.
   ``test_the_status_frame_publishes_position_known_false_for_a_reset_mount``,
   ``AssertionError: status.mount.position_known must be False for a reset
   mount``.
-* m10_home_warning_deleted -- ``zwo_am5.py`` ``find_home``: ``if
-  self._position_untrusted:`` made ``if False:``.
-  ``test_home_on_an_unknown_position_says_the_tube_may_not_have_moved``,
-  ``AssertionError: homing an unknown position wrote 0 'may not have moved'
-  warnings, not one``.
+* m10_home_warning_deleted -- ``zwo_am5.py`` ``find_home``: the no-``H``
+  warning (``bus.log("warning", ... "did not report its home sensor"``)
+  deleted (#1464 reworded it; it was ``if self._position_untrusted:`` made
+  ``if False:`` before).
+  ``test_home_that_sees_no_home_sensor_says_the_position_stays_unknown``.
 * m11_stop_takes_unknown_branch -- ``app.py`` ``/api/mount/move``: ``rate !=
   0.0 and`` dropped from ``position_unknown``.
   ``test_a_stop_is_untouched_by_an_unknown_position``, ``AssertionError: a stop
@@ -515,42 +516,55 @@ async def test_a_goto_does_not_clear_it(fixed_env, monkeypatch):
 # ===========================================================================
 
 
-async def test_home_on_an_unknown_position_says_the_tube_may_not_have_moved(
+def _fast_home(monkeypatch) -> None:
+    """``find_home`` polls once a second and waits out a quiet interval; the
+    constants are the only thing patched, so the test costs milliseconds."""
+    monkeypatch.setattr(am5, "PARK_POLL_S", 0.001)
+    monkeypatch.setattr(am5, "HOME_NO_FLAG_QUIET_S", 0.005)
+    monkeypatch.setattr(am5, "HOME_QUIET_S", 0.003)
+
+
+#: ``:GU#`` words measured 2026-12-09: before a home, and on the sensor.
+_W_NOT_AT_HOME = "nNGM000000800"
+_W_AT_HOME = "nNHGM040400880"
+
+
+async def test_home_that_sees_no_home_sensor_says_the_position_stays_unknown(
         fixed_env, monkeypatch):
-    """m10. After a reset the mount believes it is already home, so ``:hP#``
-    completes in about two seconds with no slew (#133, reproduced 2026-09-23).
-    The driver cannot make the tube move, but it can stop pretending it did."""
+    """m10 (#1464). A mount that reports home but never sets ``H`` after
+    ``:hC#`` did not home: the driver says so, once, with the last status word
+    and the by-eye way out, and the position stays unknown. No coordinate."""
+    _fast_home(monkeypatch)
     logs = _record_logs(monkeypatch)
-    link, tel = await _connect(_POLE, Gps="0")
-    link.script["hP"] = ""
-    monkeypatch.setattr(tel, "_park_now", _no_op)
+    link, tel = await _connect(_POLE, Gps="0", GU=_W_NOT_AT_HOME)
 
     await tel.find_home()
 
     said = [m for (lvl, m, _s) in logs
-            if lvl == "warning" and "may not have moved" in m]
+            if lvl == "warning" and "did not report its home sensor" in m]
     assert len(said) == 1, (
-        f"homing an unknown position wrote {len(said)} 'may not have moved' "
-        "warnings, not one")
-    assert not any(ch.isdigit() for ch in said[0]), said[0]
+        f"a home with no H wrote {len(said)} warnings, not one: {logs!r}")
+    assert not re.search(r"\d\.\d|\d:\d", said[0]), said[0]
     assert not _humanizer_rewrites(said[0]), (
         f"the UI would replace this line with its own sentence: {said[0]!r}")
     assert "Trust position" in said[0] and "home by eye" in said[0], (
-        "the line must give the safe way out (#850): Trust position if the "
-        "tube really is at home, otherwise bring it home by eye first: "
-        f"{said[0]!r}")
-    _unknown(tel, "after homing, which proved nothing about the tube")
+        "the line must give the safe way out (#850): bring the tube home by "
+        f"eye first, then Trust position: {said[0]!r}")
+    _unknown(tel, "after a home that never saw the home sensor")
 
 
-async def test_home_on_a_known_position_says_nothing_extra(
+async def test_home_that_reaches_the_sensor_says_no_warning_and_knows_the_position(
         fixed_env, monkeypatch):
+    _fast_home(monkeypatch)
     logs = _record_logs(monkeypatch)
-    link, tel = await _connect(_AWAY, Gps="0")
-    monkeypatch.setattr(tel, "_park_now", _no_op)
+    link, tel = await _connect(_POLE, Gps="0", GU=_W_AT_HOME)
+    _unknown(tel, "after a reopen that read the pole")
+    logs.clear()            # the latch's own line, written at connect
 
     await tel.find_home()
 
-    assert [m for (_l, m, _s) in logs if "may not have moved" in m] == []
+    assert [m for (lvl, m, _s) in logs if lvl == "warning"] == [], logs
+    _known(tel, "after a home that ended on the home sensor (#1464)")
 
 
 async def _no_op() -> None:
@@ -572,17 +586,16 @@ async def _both_position_unknown_lines(monkeypatch, name=None) -> list[str]:
     """The latch line and the find_home warning, from the real driver. With no
     ``name`` the driver keeps its default ("ZWO AM5")."""
     logs = _record_logs(monkeypatch)
-    link = FakeLink(_connect_script(GD=_POLE, Gps="0"))
+    _fast_home(monkeypatch)
+    link = FakeLink(_connect_script(GD=_POLE, Gps="0", GU=_W_NOT_AT_HOME))
     tel = (am5.ZwoAm5Telescope(link) if name is None
            else am5.ZwoAm5Telescope(link, name=name))
     await tel.connect()
-    link.script["hP"] = ""
-    monkeypatch.setattr(tel, "_park_now", _no_op)
     await tel.find_home()
     latch = [m for (lvl, m, _s) in logs
              if lvl == "warning" and "position is unknown" in m]
     home = [m for (lvl, m, _s) in logs
-            if lvl == "warning" and "may not have moved" in m]
+            if lvl == "warning" and "did not report its home sensor" in m]
     assert len(latch) == 1 and len(home) == 1, (
         f"expected one latch line and one home line, got {logs!r}")
     return [latch[0], home[0]]
@@ -602,12 +615,17 @@ async def test_both_lines_give_the_safe_action_whole(
     has to reach the operator, in one piece, in a line the UI keeps whole
     with the default device name: the condition that guards Trust position
     (or the operator reads "Trust position" without the "if"), the pad key (or
-    "bring it home" reads as the Home button, which moves nothing on a reset
-    mount), and the second Trust position."""
-    for line in await _both_position_unknown_lines(monkeypatch):
-        low = shown_whole(line).lower()
-        assert _SAFE_ACTION in low, (
-            f"the line does not give the safe action: {line!r}")
+    "bring it home" reads as the Home button), and the second Trust position.
+
+    Since #1464 the latch line gives the whole action; the home warning is
+    only ever written after a home that did NOT reach the sensor, so Trust
+    position is not offered until the tube is brought home by eye."""
+    latch, home = await _both_position_unknown_lines(monkeypatch)
+    assert _SAFE_ACTION in shown_whole(latch).lower(), (
+        f"the line does not give the safe action: {latch!r}")
+    assert ("bring the tube home by eye with a pad key, then trust position."
+            in shown_whole(home).lower()), (
+        f"the line does not give the by-eye fallback whole: {home!r}")
 
 
 async def test_neither_line_advises_a_goto(fixed_env, monkeypatch):
@@ -641,13 +659,10 @@ def _latch_line(name: str) -> str:
 
 
 def _home_line(name: str) -> str:
-    return (f"{name}: home sent. Tube really at home: Trust position. If not, "
-            "hold a pad key to bring it home by eye, then Trust position. "
-            "After that, a sync from a solved frame away from the pole refines "
-            "the pointing. The tube may not have moved: a reset mount believes "
-            "it is already at home, so home moves nothing and its position "
-            "stays unknown; with the tube at home it refused every sync on the "
-            "bench")
+    return (f"{name}: home was sent but the mount did not report its home "
+            f"sensor (status word {_W_NOT_AT_HOME!r}); the position stays "
+            "unknown. Bring the tube home by eye with a pad key, then Trust "
+            "position.")
 
 
 @pytest.mark.parametrize("name", [None, "Mount"])
@@ -666,7 +681,8 @@ async def test_the_no_sync_at_home_fact_is_qualified_as_seen_with_the_tube_at_ho
     """The bench refused every sync WITH THE TUBE AT HOME. A mount that merely
     reports home may have its tube anywhere, so the lines say what was seen
     and do not state a rule about the report."""
-    for line in await _both_position_unknown_lines(monkeypatch, name="Mount"):
+    latch, home = await _both_position_unknown_lines(monkeypatch, name="Mount")
+    for line in (latch,):
         assert "with the tube at home" in line and "refused every sync" in line, (
             f"the no-sync-at-home fact must be said as seen with the tube at "
             f"home: {line!r}")
@@ -675,6 +691,9 @@ async def test_the_no_sync_at_home_fact_is_qualified_as_seen_with_the_tube_at_ho
             f"home: {line!r}")
         assert not any(ch.isdigit() for ch in line), (
             f"a coordinate reached the log: {line!r}")
+    assert "refuses every sync" not in home and "refused every sync" not in home
+    assert not re.search(r"\d\.\d|\d:\d", home), (
+        f"a coordinate reached the log: {home!r}")
 
 
 # ===========================================================================

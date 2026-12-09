@@ -4,8 +4,8 @@
 
 Home is NOT Park, and the difference is the whole reason the control exists: a
 mount that ends PARKED after Home looks like it worked and then refuses the next
-slew. The ZWO AM5 makes that trap easy to fall into, because one wire command
-(``:hP#``) does both.
+slew. The ZWO AM5 has two wire commands: ``:hP#`` is PARK (to the model's home)
+and ``:hC#`` is the mount's own go-home, which the driver sends since #1464.
 """
 import asyncio
 
@@ -50,6 +50,7 @@ class _FakeLink:
         self.sent: list[str] = []
         self._parked = parked
         self._tracking = tracking
+        self._homed = False
         # SerialLink's health surface. This double answers everything, so it is
         # permanently open — but it must ANSWER the question, because the driver
         # asks it on every transport error to decide whether to reopen.
@@ -61,9 +62,17 @@ class _FakeLink:
         if cmd == "Gps":
             return "2" if self._parked else "1"
         if cmd == "GU":
-            return "T" if self._tracking else "N"
-        if cmd == "hP":
-            self._parked = True          # the mount homes AND parks
+            # the words measured on the real mount, 2026-12-09: ``H`` is set
+            # once the mount is on its home sensor
+            return "nNHGM040400880" if self._homed else "nNGM000000800"
+        if cmd == "GAT":
+            return "1" if self._tracking else "0"
+        if cmd == "GR":
+            return "12:00:00"
+        if cmd == "GD":
+            return "+45*00:00"
+        if cmd == "hC":
+            self._homed = True           # the mount's own go-home, fire-and-forget
             return ""
         if cmd == "Spu":
             self._parked = False
@@ -72,6 +81,15 @@ class _FakeLink:
             self._tracking = (cmd == "Te")
             return "1"
         return "1"
+
+
+@pytest.fixture(autouse=True)
+def _fast_home(monkeypatch):
+    """``find_home`` polls once a second and waits for rest; patching the
+    constants keeps these cases at milliseconds."""
+    monkeypatch.setattr(zwo_am5, "PARK_POLL_S", 0.001)
+    monkeypatch.setattr(zwo_am5, "HOME_QUIET_S", 0.003)
+    monkeypatch.setattr(zwo_am5, "HOME_NO_FLAG_QUIET_S", 0.005)
 
 
 def _mount(**kw):
@@ -85,40 +103,45 @@ def test_am5_declares_it_can_home():
 
 
 def test_am5_home_leaves_the_mount_UNPARKED():
-    """THE regression. :hP# parks as a side effect of homing, so find_home must
-    unpark afterwards or Home silently disables the mount."""
+    """THE regression. A mount that ends PARKED after Home looks like it worked
+    and then refuses the next slew. Home sends the mount's own go-home
+    (``:hC#``, #1464) and never the park command (``:hP#``)."""
     t = _mount(parked=False, tracking=False)
     asyncio.run(t.find_home())
     assert asyncio.run(t.is_parked()) is False, "Home must leave the mount usable"
-    assert "hP" in t._link.sent
-    assert "Spu" in t._link.sent, "must unpark after the homing park"
+    assert "hC" in t._link.sent
+    assert "hP" not in t._link.sent, "``:hP#`` is PARK, not home"
 
 
-def test_am5_home_unparks_AFTER_homing_not_before():
-    """Order matters: unparking first and homing second would leave it parked."""
-    t = _mount(parked=False, tracking=False)
+def test_am5_home_unparks_BEFORE_homing_not_after():
+    """Order matters: a PARKED AM5 refuses motion commands (``e14#``) and
+    ``:hC#`` is fire-and-forget, so the unpark must come first."""
+    t = _mount(parked=True, tracking=False)
     asyncio.run(t.find_home())
     sent = t._link.sent
-    assert sent.index("hP") < sent.index("Spu"), f"wrong order: {sent}"
+    assert sent.index("Spu") < sent.index("hC"), f"wrong order: {sent}"
 
 
 def test_am5_home_stops_tracking_before_the_home_command():
     """Inherited from the park fix, and it must not be lost by going through a
     different entry point: with tracking ON the AM5 accepts :hP# and silently
-    does nothing (verified on hardware 2026-07-30)."""
+    does nothing (verified on hardware 2026-07-30). What ``:hC#`` does with
+    tracking on is not measured, so it is never sent that way."""
     t = _mount(parked=False, tracking=True)
     asyncio.run(t.find_home())
     sent = t._link.sent
     assert "Td" in sent, "must stop tracking"
-    assert sent.index("Td") < sent.index("hP"), (
+    assert sent.index("Td") < sent.index("hC"), (
         f"tracking must stop BEFORE the home command, got {sent}")
 
 
 def test_am5_home_from_an_already_parked_mount_still_ends_usable():
-    """park() short-circuits when already parked; the unpark must still run,
-    otherwise Home on a parked mount is a no-op that reports success."""
+    """park() short-circuits when already parked; find_home must not: it
+    unparks, still sends the go-home, and ends usable, otherwise Home on a
+    parked mount is a no-op that reports success."""
     t = _mount(parked=True)
     asyncio.run(t.find_home())
+    assert "hC" in t._link.sent
     assert asyncio.run(t.is_parked()) is False
 
 
