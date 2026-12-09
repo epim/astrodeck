@@ -171,7 +171,7 @@ _MOTION_REPLIES = {"Spu": "1", "MS": "0", "Te": "1", "Td": "1",
                    "GR": "01:00:00", "GD": "+20*00:00"}
 #: A command only that motion sends, so the case can say the motion ran.
 _MOTION_VERB = {"unpark": "Spu", "goto": "MS", "pad": "Me", "pulse": "Mn",
-                "tracking_on": "Te", "find_home": "hP"}
+                "tracking_on": "Te", "find_home": "hC"}
 
 
 async def _move(tel, fl, how: str) -> None:
@@ -286,10 +286,10 @@ async def test_a_sync_does_not_clear_the_record(fixed_env, clock):
 
 
 async def test_find_home_leaves_no_record(fixed_env, clock):
-    """find_home parks and then unparks; the park inside it must not record,
-    because the mount ends unparked."""
+    """find_home sends the mount's go-home (``:hC#``, #1464) and leaves it
+    unparked; it never writes a park record, because the mount ends
+    unparked."""
     fl, tel = await _parked_by_us(clock)
-    fl.answers.append(PARKS)
     await _move(tel, fl, "find_home")
     assert config_mod.load_mount_park_record(tel._park_key()) is None
 

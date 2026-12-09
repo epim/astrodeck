@@ -1003,36 +1003,38 @@ async def test_park_stops_tracking_before_commanding_it(fixed_env):
 # still reported parked. Home is exactly the button you press then, and it was
 # the one call that would do nothing.
 
-async def test_home_unparks_BEFORE_commanding_home(fixed_env):
-    """A PARKED AM5 REFUSES :hP#.
+async def test_home_unparks_BEFORE_commanding_home(fixed_env, monkeypatch):
+    """A PARKED AM5 REFUSES motion commands.
 
     Captured wire truth, not inference — docs/hardware/zwo-am5-lx200-protocol.md
-    records the whole motion class (``:hP#`` included) answering ``e14#`` while
-    parked, and ``:Spu#`` clearing all of it. Because ``:hP#`` is
-    fire-and-forget there is no ack to notice the refusal by, so commanding home
-    on a parked mount looks exactly like success. The first fix for the
-    already-parked case did precisely that."""
+    records the whole motion class answering ``e14#`` while parked, and
+    ``:Spu#`` clearing all of it. Because the go-home (``:hC#``, #1464) is
+    fire-and-forget there is no ack to notice the refusal by, so commanding
+    home on a parked mount looks exactly like success. The first fix for the
+    already-parked case did precisely that (with ``:hP#``)."""
+    monkeypatch.setattr(am5, "PARK_POLL_S", 0.001)
+    monkeypatch.setattr(am5, "HOME_QUIET_S", 0.003)
     fl = FakeLink(_connect_script())                # Gps -> "2" (parked)
     tel = am5.ZwoAm5Telescope(fl)
     await tel.connect()
     fl.sent.clear()
     fl.script["Spu"] = "1"
     fl.script["GAT"] = "0"
-    # Parked until :Spu#; unparked after it; parked again once :hP# lands —
-    # which is the mount's own completion signal. :hP# would be REFUSED before
-    # the unpark, which is the whole reason for the ordering.
-    fl.script["Gps"] = lambda cmd: (
-        "2" if ("hP" in fl.sent or "Spu" not in fl.sent) else "0")
+    fl.script["GU"] = "nNHGM040400880"              # H: on the home sensor
+    # Parked until :Spu#, unparked after it. :hC# would be REFUSED before the
+    # unpark, which is the whole reason for the ordering.
+    fl.script["Gps"] = lambda cmd: "2" if "Spu" not in fl.sent else "0"
 
     await tel.find_home()
 
-    assert "hP" in fl.sent, (
-        "Home must command the mount even when it already reports parked — "
-        f"a no-brake mount can be parked and 50 degrees from home. Sent: {fl.sent}")
-    assert fl.sent.index("Spu") < fl.sent.index("hP"), (
-        f"the unpark must clear the e14 refusal BEFORE :hP#, got {fl.sent}")
-    assert fl.sent.count("Spu") >= 2, (
-        f"and Home must still leave the mount usable afterwards, got {fl.sent}")
+    assert "hC" in fl.sent and "hP" not in fl.sent, (
+        "Home must command the mount's own go-home even when it already "
+        "reports parked — a no-brake mount can be parked and 50 degrees from "
+        f"home. Sent: {fl.sent}")
+    assert fl.sent.index("Spu") < fl.sent.index("hC"), (
+        f"the unpark must clear the e14 refusal BEFORE :hC#, got {fl.sent}")
+    assert await tel.is_parked() is False, (
+        f"and Home must leave the mount usable afterwards, got {fl.sent}")
 
 
 async def test_park_stays_idempotent(fixed_env):
@@ -2364,13 +2366,11 @@ async def test_no_surfaced_driver_text_trips_the_humanizer(
     await _raised(pos=home, script_over={"Sr10:00:00": _silent_ack()})
     await _raised(pos=home, script_over={"Sr10:00:00": "e14", "Gps": "2"})
     await _raised(pos=home, script_over={"Sd+40*00:00": "0"})
-    # the two reset-latch warnings: a reopen at the pole, and Home on it
+    # the reset-latch warning and Home's no-H warning (#1464): a reopen at
+    # the pole, then a Home that never sees the home sensor
+    monkeypatch.setattr(am5, "PARK_POLL_S", 0.001)
+    monkeypatch.setattr(am5, "HOME_NO_FLAG_QUIET_S", 0.005)
     fl, tel = await _model_tel(pos=home, script=_connect_script(Gps="0"))
-    fl.script["hP"] = ""
-
-    async def _no_park() -> None:
-        return None
-    monkeypatch.setattr(tel, "_park_now", _no_park)
     await tel.find_home()
 
     texts += [m for (_l, m) in lines]

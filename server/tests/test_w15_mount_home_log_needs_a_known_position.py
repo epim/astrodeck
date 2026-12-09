@@ -1,22 +1,23 @@
 # Copyright (c) 2026 James Penick
 # SPDX-License-Identifier: Apache-2.0
-"""POST /api/mount/home writes "mount homed" only when the position was known
-(#725, #133's second finding; wave 15 integration of WP-103).
+"""POST /api/mount/home writes "mount homed" only when the position is known
+AFTER the home (#725, #133's second finding; wave 15 integration of WP-103;
+reworked by #1464).
 
 After an AM5 reset the mount reports its home position, pointing at the pole,
-wherever the tube really is, and believes it is already home, so ``:hP#`` moves
-nothing. WP-103 made the driver say so (``position_known`` False, and a warning
-that "the tube may not have moved"), but the route's own success line followed
-that warning unconditionally: a night log that said the mount was homed beside a
-line saying it may not have moved. The route then read ``position_known`` BEFORE
-it sent the home, and logged the line only for a known position.
+wherever the tube really is. The route's success line used to follow the
+driver's warning unconditionally (a night log that said the mount was homed
+beside a line saying it may not have moved), then #886 refused to SEND a home
+while the position was unknown, because the AM5's ``:hP#`` is a goto to the
+MODEL's home.
 
-#886 goes further: a home is not SENT while the position is unknown. On the
-AM5 ``:hP#`` is a goto to the MODEL's home, aimed from the believed position,
-so the route answers 409 ``position_unknown`` in the safe order, and the same
-gate is asked again under the motion lock right before ``find_home`` (a
-position can turn unknown while the home waits for the lock). A home is then
-only ever sent from a known position, which is what makes the line honest.
+#1464 (the owner's decision of 2026-12-09) reverses that: the AM5's Home is its own
+``:hC#`` and its home sensor, so Home IS the recovery for an unknown position
+and the route no longer refuses it, here or under the motion lock. What keeps
+the line honest is now read AFTER the home: a driver whose home proved the
+position (the AM5 saw ``H``) reads known and the line is written; a home that
+returned without proving it (no ``H``) writes none. park and goto keep their
+gates (test_886_one_position_gate.py, test_1464_am5_home_sensor.py).
 
 A real ``create_app()`` and TestClient over a fake telescope, as
 test_mount_routes_retire_solved_pointing.py does for the same routes.
@@ -25,23 +26,12 @@ Named mutants, each run from a byte backup of ``api/app.py`` and restored
 byte-identically (sha256 compared, the mutant text grepped absent). The failing
 assertion is quoted:
 
-* H1 "home ungated" -- the ``_refuse_if_position_unknown(tel)`` call in the
-  home route removed:
-  ``test_a_mount_whose_position_is_unknown_is_not_homed``,
-  ``AssertionError: (200, '{"started":"goto"}')``.
-* M0 "the gate ignores the commanded driver" -- in
-  ``devices.base.position_known_for_motion`` the ``tel`` read (``if tel is
-  not None and not bool(getattr(tel, "position_known", True)): return
-  False``) made ``pass``; the hub here holds no telescope of its own, so only
-  the driver the route commands knows: the same test,
-  ``AssertionError: (200, '{"started":"goto"}')``.
-* H2 "home ungated at the seam" -- ``if _abandon_if_position_unknown(t,
-  "home"): return`` in ``_home`` removed:
-  ``test_a_position_lost_while_the_home_waits_sends_nothing``,
-  ``AssertionError: a home was sent from an unknown position: ['home']``.
 * "never logs" -- the ``bus.log("info", "mount homed", "mount")`` line deleted:
   ``test_a_mount_whose_position_is_known_is_logged_as_homed``,
   ``AssertionError: a known-position home wrote no 'mount homed' line: []``.
+* "always logs" -- the ``if position_known_for_motion(hub, t):`` guard on the
+  line removed (#1464): ``test_a_mount_whose_position_is_unknown_is_homed_
+  but_not_logged_as_homed``.
 """
 from __future__ import annotations
 
@@ -54,7 +44,6 @@ import astrodeck.api.app as app_module
 from astrodeck.auth import (principal_for_role, reset_active_provider,
                             set_active_provider)
 
-from _humanizer_mirror import shown_whole
 from test_api_mount import FakeAuthProvider  # rootdir-relative
 
 
@@ -118,24 +107,35 @@ def test_a_mount_whose_position_is_known_is_logged_as_homed(
             f"a known-position home wrote no 'mount homed' line: {bus_lines}")
 
 
-def test_a_mount_whose_position_is_unknown_is_not_homed(
+def test_a_mount_whose_position_is_unknown_is_homed_but_not_logged_as_homed(
         client, monkeypatch, bus_lines):
-    """#886. The route refuses with 409 ``position_unknown``, its detail in
-    the safe order with no goto word, and nothing reaches the driver."""
-    from astrodeck.mount_offset import (POSITION_UNKNOWN_CODE,
-                                        POSITION_UNKNOWN_MOTION_DETAIL)
+    """#1464. Was #886's 409 ``position_unknown``. The home is SENT from an
+    unknown position (it is the recovery), and a driver that returns with the
+    position still unknown (the AM5 saw no ``H``) gets no "mount homed"."""
     tel = _Tel(position_known=False)
-    monkeypatch.setattr(app_module.hub, "require", lambda role: tel)
 
-    r = client.post("/api/mount/home")
+    _home(client, monkeypatch, tel)
+    time.sleep(0.2)     # the line, had there been one, has been written
 
-    assert r.status_code == 409, (r.status_code, r.text)
-    body = r.json()["detail"]
-    assert body == {"detail": POSITION_UNKNOWN_MOTION_DETAIL,
-                    "code": POSITION_UNKNOWN_CODE}, body
-    time.sleep(0.2)     # a spawned home, had there been one, has run
-    assert tel.did == [], f"a home was sent from an unknown position: {tel.did}"
+    assert tel.did == ["home"], tel.did
     assert _homed(bus_lines) == [], _homed(bus_lines)
+
+
+def test_a_home_that_proves_the_position_is_logged_as_homed(
+        client, monkeypatch, bus_lines):
+    """#1464. The other half: a driver whose home cleared the latch (the AM5
+    saw ``H``) reads known afterwards and the line is written."""
+    class _Proves(_Tel):
+        async def find_home(self) -> None:
+            self.did.append("home")
+            self.position_known = True
+
+    tel = _Proves(position_known=False)
+
+    _home(client, monkeypatch, tel)
+    time.sleep(0.2)
+
+    assert len(_homed(bus_lines)) == 1, bus_lines
 
 
 class _LostWhileQueued(_Tel):
@@ -146,11 +146,12 @@ class _LostWhileQueued(_Tel):
     position_known = True
 
 
-def test_a_position_lost_while_the_home_waits_sends_nothing(
+def test_a_position_lost_while_the_home_waits_still_sends_the_home(
         client, monkeypatch, bus_lines):
-    """#886, the gate at the seam. The route's gate passed, the latch was set
-    before the home's turn at the motion lock: nothing is sent, no "homed"
-    line, and one warning in the safe order says nothing was moved."""
+    """#1464. Was #886's gate at the seam. The latch was set before the home's
+    turn at the motion lock: the home is still sent (it is the recovery), no
+    "homed" line (the position is unknown afterwards), and no "Nothing was
+    moved" warning."""
     hub = app_module.hub
     tel = _LostWhileQueued()
     calls = {"n": 0}
@@ -173,11 +174,7 @@ def test_a_position_lost_while_the_home_waits_sends_nothing(
     else:
         raise AssertionError("the home task never ran")
 
-    assert tel.did == [], f"a home was sent from an unknown position: {tel.did}"
+    assert tel.did == ["home"], f"the home was not sent: {tel.did}"
     assert _homed(bus_lines) == [], _homed(bus_lines)
-    said = [m for _l, m, _s in bus_lines if m.endswith("Nothing was moved (home)")]
-    assert len(said) == 1, bus_lines
-    head = shown_whole(said[0])
-    assert "Trust position" in head and "pad key" in head, head
-    for word in ("goto", "go to", "slew"):
-        assert word not in said[0].lower(), (word, said[0])
+    assert [m for _l, m, _s in bus_lines
+            if m.endswith("Nothing was moved (home)")] == [], bus_lines

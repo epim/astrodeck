@@ -98,6 +98,8 @@ transfer; e.g. `:Sr10:37:16#` = 12 B in a single transfer, ack on bulk-IN):
 | `:Mn/s/e/w#` … `:Q#` | Manual move / stop | see note below |
 | `:Te#` / `:Td#` | Enable / disable tracking | see note below |
 | `:hR#` | Unpark | see note below |
+| `:hP#` | **Park**: drives to where the mount's pointing MODEL puts home, then parks. Not a home finder (#1464) | no reply read (fire-and-forget); `:Gps#` reads `2#` when parked |
+| `:hC#` | **Go home**: the mount's own home command; it finds home with its mechanical home sensor (measured 2026-12-09, #1464) | no reply read (fire-and-forget); `H` appears in the `:GU#` status word on the sensor |
 | `:CM#` | Sync to the set target | `N/A#` when taken (away from the pole); with the tube at the home position (bench, 2026-10-08) every sync was refused, all but one with `e11#`. **The reply is not proof**: see "Sync (`:CM#`) is verified by reading back" below |
 
 **The LX200 serial port is telemetry + config only — it cannot command motion.**
@@ -207,8 +209,9 @@ Verified live via `devices/backends/zwo_am5.py` over COM3 (no ZWO software):
   sidereal (−150″/10 s); **north/south** = `:R1#`+`:Mn/:Ms#` → ±0.5× sidereal
   (±75″/10 s). Symmetric ±1× RA / ±0.5× dec — guider-ready. First real goto
   also verified in these sessions: `:Sr/:Sd/:MS#` + settle-poll landed dec
-  +40° targets with 0.000° residual, and `:hP#` park slews home from
-  anywhere (verified from dec +40).
+  +40° targets with 0.000° residual, and `:hP#` park slews to the MODEL's
+  home from anywhere (verified from dec +40; it is park, not a home finder,
+  #1464).
 - Coordinate note: dec-axis nudges at dec≈+90 cross the pole (RA flips 12 h) —
   cosmetic, but distance-based settle logic must use angular separation, not
   raw coordinate deltas, near the pole.
@@ -234,6 +237,11 @@ frame, etc.), followed by a numeric field. This one command is the most efficien
 poll for driver state and should be preferred over polling many individual `:G*#`
 commands. Full flag decoding: follow the OnStep `:GU#` spec and confirm each bit
 against live states (tracking on/off, slewing, parked) before relying on it.
+
+**`H` in the word is "on the home sensor" (measured 2026-12-09, #1464).** After a
+`:hC#` the word read `nNHGM040400880`; before it, on a mount that was reporting its
+home position but was not on the sensor, it read `nNGM000000800` (no `H`). The driver
+reads `H` as at-home, as INDI's `lx200am5` driver does. No other flag is decoded here.
 
 ## Implications for the native AstroDeck driver
 
@@ -333,9 +341,12 @@ sync refused. Do not slew or go to a target from there: a goto is aimed from the
 the mount believes, and with the tube elsewhere it lands somewhere unknown. The safe
 order is:
 
-1. If the tube really is at home, use Trust position.
-2. If it is not, hold a pad key and bring it home by eye (hold-to-move computes no
-   destination), then use Trust position.
+1. Press Home. The mount's own `:hC#` finds its home sensor, and a home that ends with
+   `H` in the `:GU#` status word clears the unknown position by itself (#1464). The
+   route is not refused in this state.
+2. If a home does not report `H` (the driver warns, and the position stays unknown),
+   hold a pad key and bring the tube home by eye (hold-to-move computes no destination),
+   then use Trust position.
 3. Only then does a goto away from the pole, followed by a solve and sync there, refine
    the pointing.
 
@@ -443,15 +454,51 @@ in, including the least fall of the separation across any 10 s window, the exact
 the stall rule tests; and, with tracking on, whether `:GAT#` still reads tracking after a
 `:Q#`. Print separations, rates, elapsed seconds and the tracking flag only.
 
-## Home (`:hP#`) is not a pointing-model reset (#857)
+## Home is `:hC#`; `:hP#` is park, not a pointing-model reset (#857, #1464)
 
-`:hP#` homes AND parks. The AM5 has no home sensor: it drives to where its pointing MODEL
-places home, so a model that is off homes off by about the same amount. On 2026-10-07 the
-model was about 2.8 deg off before a home, and about 4.25 deg off at the next centring,
-after it had kept walking on a paused guided run. Homing neither resets nor corrects the
-model.
+**The AM5 has a mechanical home sensor.** ZWO's manual says so, and INDI's `lx200am5`
+driver sends `:hC#` for home and reads `H` in the `:GU#` status word as "at home". This
+document used to say "the AM5 has no home sensor". That was wrong: it was concluded from
+the one command tried (`:hP#`), and `:hC#` was not among the commands the 2026-07-19
+sweep tried. Three fixes (#725, #857, #886) were built on the claim.
 
-What does set the frame:
+- `:hP#` is **PARK**. It drives to where the pointing MODEL puts home, so a model that is
+  off homes off by about the same amount, and a mount that has lost its position (a
+  power cycle reports home wherever the tube is) moves nowhere. On 2026-10-07 the model
+  was about 2.8 deg off before a park, and about 4.25 deg off at the next centring, after
+  it had kept walking on a paused guided run. Park neither resets nor corrects the model.
+- `:hC#` is **go home**: fire-and-forget (no reply is read), and it homes the mount from
+  an arbitrary orientation using the sensor. The driver sends it from `find_home` after
+  unparking, with tracking off.
+- `H` in `:GU#` is **at home** (on the sensor).
+
+**Measured on the real AM5N (fw 1.8.8), 2026-12-09, #1464.** A mount that had lost power
+away from home and was REPORTING its home position, status word before the home:
+`nNGM000000800` (no `H`). While it moved, the word read `nGM018100994`, `nGM010300994`,
+`nGM010000994`, `nGM830000994`, `nGM810100882`, `nGM830300882` (no `N`, no `H`). After:
+`nNHGM040400880` (`H` set). The whole call took 25 s, of which 8 s was the hotfix's own
+quiet wait. A plate solve then put the tube 0.86 deg from the mount's home report: it was
+at home. So the mount itself knew it was not at home, and `H` after a home means "on the
+home sensor".
+
+The driver ends a home on that signal: `H` in the status word, with the position at rest
+for `HOME_QUIET_S` (3 s), read after the command went out. That clears the
+unknown-position latch on the mount's own evidence (no park record is written). A home
+that goes quiet for `HOME_NO_FLAG_QUIET_S` (12 s) without `H` did not home the mount: the
+driver returns, warns, and leaves the position unknown. A home unfinished after
+`HOME_WAIT_S` (180 s, below the engine's 240 s bound so the driver stops it first) is stopped with `:Q#` and raises.
+
+**HARDWARE-PENDING (not measured, so nothing here relies on it):**
+
+- whether `H` is set after a power-up with the tube already at home (it was measured set
+  only after a `:hC#` that moved the mount; the 12 s no-`H` rule would read a mount that
+  is at home but shows no `H` as "did not home", the safe side: the by-eye route);
+- how long a home takes from the worst orientation (the 180 s bound is 7x the measured 25 s, and a guess beyond that);
+- what `:hC#` does on a parked mount or with tracking on (the driver unparks and stops
+  tracking first, and that order worked);
+- how long after arrival `H` appears (3 s of rest is the chosen margin).
+
+What does set the pointing frame, apart from a sensed home:
 
 - a verified sync from a solved frame away from the pole (the read-back above);
 - a power-up with the tube at true home (a powered-up AM5 reports home wherever the tube
@@ -465,19 +512,19 @@ Recovery:
 
 - **position known:** the normal goto-and-centre away from the pole (goto, solve, one
   sync read back). That repairs a model off by up to at least 5 deg, home or no home.
-- **position unknown:** the safe order. If the tube really is at home, Trust position.
-  If not, bring it home by eye with a pad key, then Trust position. Only then a goto away
-  from the pole, a solve and a sync.
+- **position unknown:** press Home. A home that ends with `H` clears it. If a home does
+  not report `H`, bring the tube home by eye with a pad key, then Trust position. Only
+  then a goto away from the pole, a solve and a sync.
 
-**A set-home or zero command:** none is captured and the driver uses none. Its only home
-command is `:hP#`. The 2026-07-19 sweep tried `:hR#`/`:hU#`/`:hN#`/`:hF#`/`:hW#`/`:hS#`/`:hP#`/
-`:I#`/`:PO#`/`:MP#` only while PARKED, where all answered `e14`, so nothing is known about
-them unparked. Untested candidate: `:hF#`, which in the OnStep family (whose `:GU#` style
-this firmware follows) is "reset the mount at the home position". Its meaning on the AM5
-is unknown and no code sends it (HARDWARE-PENDING, #857: read the ZWO ASIMount driver's
-trace logs for `:h` commands first, then a supervised bench with a hand on the power
-switch). The ZWO app's zero-position function runs over Bluetooth/Wi-Fi and has not been
-seen on this serial port. Sync acceptance above 5 deg away from the pole is unmeasured.
+**A set-home or zero command:** none is captured and the driver uses none. The
+2026-07-19 sweep tried `:hR#`/`:hU#`/`:hN#`/`:hF#`/`:hW#`/`:hS#`/`:hP#`/`:I#`/`:PO#`/`:MP#`
+only while PARKED, where all answered `e14`, so nothing is known about them unparked.
+Untested candidate: `:hF#`, which in the OnStep family (whose `:GU#` style this firmware
+follows) is "reset the mount at the home position". Its meaning on the AM5 is unknown and
+no code sends it (HARDWARE-PENDING, #857: read the ZWO ASIMount driver's trace logs for
+`:h` commands first, then a supervised bench with a hand on the power switch). The ZWO
+app's zero-position function runs over Bluetooth/Wi-Fi and has not been seen on this
+serial port. Sync acceptance above 5 deg away from the pole is unmeasured.
 
 ## The reported RA/Dec walks during a run (measured 2026-08-21 and 2026-09-06)
 

@@ -248,8 +248,11 @@ def rig_position_known(hub) -> bool:
 
 
 def position_known_for_motion(hub, tel=None) -> bool:
-    """THE ONE GATE every motion-committing path asks before it aims a goto,
-    a park or a home (#886). False while the driver about to be commanded
+    """THE ONE GATE every motion-committing path asks before it aims a goto
+    or a park (#886). The home route does not ask before it sends (#1464: the
+    AM5's Home is the recovery) and reads this only afterwards, to decide
+    whether to write "mount homed"; the engine's ladder still asks before its
+    own home. False while the driver about to be commanded
     (``tel``, when the caller already holds one; a route's ``hub.require``
     answer) says its position is unknown, or while the rig-level latch does
     (`rig_position_known`, which also carries a doubt across a replaced
@@ -679,11 +682,12 @@ class Telescope(Device):
         unpark afterwards; ending parked would make the button a trap that looks
         like it worked.
 
-        A MOUNT WITH NO HOME SENSOR HOMES TO ITS OWN MODEL (#857). The ZWO AM5
-        drives to where its pointing model places home, so a model that is off
-        homes off by about the same amount: homing neither resets nor corrects
-        the model. A sync from a solved frame away from the pole corrects it,
-        and a power-up with the tube at true home starts it right.
+        A MOUNT THAT HOMES TO ITS OWN MODEL (#857) neither resets nor corrects
+        it: a model that is off homes off by about the same amount, and only a
+        sync from a solved frame away from the pole corrects it. The ZWO AM5's
+        park (``:hP#``) is such a goto; its go-home (``:hC#``) uses a home
+        sensor (#1464), and a driver whose home is sensed says so by clearing
+        the unknown-position latch itself.
 
         Default: refuse. A mount that cannot home says so rather than silently
         doing nothing."""

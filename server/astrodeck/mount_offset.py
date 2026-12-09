@@ -52,11 +52,12 @@ POSITION_UNKNOWN_DETAIL = (
     "cannot compute where that lands; use the rate-move pad to drive by eye"
 )
 
-#: The 409 detail of ``POST /api/mount/goto``, ``/park`` and ``/home`` while
-#: the position is unknown (#886), and the engine's position-unknown line
+#: The 409 detail of ``POST /api/mount/goto`` and ``/park`` while the
+#: position is unknown (#886; ``/home`` is no longer refused, #1464: the
+#: AM5's Home finds its own sensor), and the engine's position-unknown line
 #: (``SequenceEngine._POSITION_UNKNOWN_ACTION``). Each of those moves is
-#: aimed from the believed position: on the AM5, Home and Park are a goto to
-#: the MODEL's home, so neither recovers the position. The safe order, and
+#: aimed from the believed position: on the AM5, Park is a goto to the
+#: MODEL's home, so it does not recover the position. The safe order, and
 #: nothing aimed: Trust position if the tube really is at home, otherwise a
 #: pad key by eye (the jog computes no destination), then Trust position.
 #: 131 characters, inside the UI's old 137-character cut (400 since #792); no
