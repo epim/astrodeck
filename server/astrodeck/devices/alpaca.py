@@ -31,6 +31,7 @@ from .base import (
     DomeShutterState,
     FilterWheel,
     Focuser,
+    LinkSilence,
     PierSide,
     Rotator,
     SafetyMonitor,
@@ -463,11 +464,13 @@ class _AlpacaDevice:
         try:
             value = await self.conn.get(self.dev_type, self.dev_num, method, **params)
         except AlpacaReplyError as e:
+            self._heard()
             self._note_not_connected(e)
             raise
         except httpx.TransportError:
             self._note_link_lost()
             raise
+        self._heard()
         self._note_answered(method)
         return value
 
@@ -476,11 +479,13 @@ class _AlpacaDevice:
         try:
             value = await self.conn.put(self.dev_type, self.dev_num, method, **params)
         except AlpacaReplyError as e:
+            self._heard()
             self._note_not_connected(e)
             raise
         except httpx.TransportError:
             self._note_link_lost()
             raise
+        self._heard()
         self._note_answered(method)
         return value
 
@@ -490,6 +495,16 @@ class _AlpacaDevice:
     #: sees the drop; this says the device is IN DOUBT, not absent
     #: (``base.is_present``).
     link_lost: bool = False
+
+    def _heard(self) -> None:
+        """An answer came back (a refusal included). Only a camera keeps the
+        silence clock (``AlpacaCamera``, #1385); every other device type marks
+        a transport failure at once, as #989 ruled."""
+
+    def _silence_bound_passed(self) -> bool:
+        """Whether a transport failure may mark the device lost yet. Always,
+        here; ``AlpacaCamera`` waits out its silence bound (#1385)."""
+        return True
 
     def _note_link_lost(self) -> None:
         """``connected`` is MEASURED, not remembered (issue #16, every device
@@ -523,7 +538,12 @@ class _AlpacaDevice:
         (``base.is_present``). A device that was NOT connected (never
         connected, disconnected on purpose) records nothing: a failed read of
         it is no news, and nothing may later 'heal' a device the operator
-        disconnected."""
+        disconnected.
+
+        A CAMERA waits out its silence bound first (``_silence_bound_passed``,
+        #1385): a failure inside it only raises."""
+        if not self._silence_bound_passed():
+            return
         if self.connected:
             self.link_lost = True
         self.connected = False
@@ -557,10 +577,12 @@ class _AlpacaDevice:
         try:
             up = await self.conn.get(self.dev_type, self.dev_num, "connected")
         except AlpacaReplyError as e:
+            self._heard()
             self._note_not_connected(e)
             return False
         except Exception:      # noqa: BLE001 - still unreachable, or unreadable
             return False
+        self._heard()
         if not self.link_lost:
             # disconnect() or connect() ran while the question was out: its
             # word stands, not this reply's.
@@ -617,7 +639,7 @@ class _AlpacaDevice:
 _SENSOR_TYPES = {0: None, 1: None, 2: "RGGB", 3: "CMYG", 4: "CMYG2", 5: "LRGB"}
 
 
-class AlpacaCamera(_AlpacaDevice, Camera):
+class AlpacaCamera(LinkSilence, _AlpacaDevice, Camera):
     dev_type = "camera"
 
     #: driver-derived saturation ADU (MaxADU). None until proven; the clip mask
@@ -689,6 +711,7 @@ class AlpacaCamera(_AlpacaDevice, Camera):
         and ended the run in the generic arm with the heal never asked (#1429).
         The words are the type's name and the camera's, never the driver's or
         the transport's text; the cause rides ``__cause__``."""
+        self.exposure_in_flight_s = max(0.0, float(seconds or 0.0))
         try:
             return await self._expose(seconds, gain, offset, binning, light,
                                       save, target)
@@ -696,6 +719,8 @@ class AlpacaCamera(_AlpacaDevice, Camera):
             raise DeviceError(
                 f"{self.name}: the Alpaca server stopped answering during the "
                 f"exposure ({type(e).__name__})") from e
+        finally:
+            self.exposure_in_flight_s = 0.0
 
     async def _expose(self, seconds: float, gain: int, offset: int, binning: int,
                       light: bool, save: bool, target: str) -> CameraFrame:
@@ -759,6 +784,7 @@ class AlpacaCamera(_AlpacaDevice, Camera):
         except httpx.TransportError:
             self._note_link_lost()
             raise
+        self._heard()
         ctype = r.headers.get("content-type", "")
         # The JSON fallback is an ordinary Alpaca reply, so it is unwrapped like
         # one: a failure names the status, the route and the ASCOM error

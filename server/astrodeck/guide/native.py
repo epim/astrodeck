@@ -910,6 +910,13 @@ class NativeGuider(Guider):
     _scope_dec_rad: float = _UNKNOWN_DECLINATION
     _caps: dict | None = None
     _needs_cal_said: tuple | None = None
+    #: #1384: the one reopen of a dropped guide camera a START may ask for.
+    #: ``_reopen_armed`` is True only between the top of ``start_guiding`` and
+    #: the moment its guide loop is created (the start and its calibration walk,
+    #: never the loop); ``_camera_reopened`` is spent by the first ask.
+    #: Class-level for the same ``__new__`` reason.
+    _reopen_armed: bool = False
+    _camera_reopened: bool = False
     #: #1374/#1375: arcsec per UNBINNED guide pixel, and whether it was derived
     #: from optics (the hub may refresh it) or declared by the caller.
     #: Class-level for the same ``__new__`` reason.
@@ -1405,6 +1412,8 @@ class NativeGuider(Guider):
                 # is exactly what Stop means — and nothing between this line and the
                 # loop may clear it again (``_abort_if_stopped`` is the only reader).
                 self._stop.clear()
+                self._reopen_armed = True
+                self._camera_reopened = False
                 self._lost = False
                 self._reacquire = 0
                 self._fault_frames = 0
@@ -1453,6 +1462,9 @@ class NativeGuider(Guider):
                 # #210: the engine is rebuilt just below, so nothing has fed
                 # ITS model yet. A reuse-path restore re-seeds this.
                 self._gp_fed_at = None
+                # #1384: a guide camera that already reads dropped is reopened
+                # once, before a walk that could only fail on it.
+                await self._reopen_dropped_camera()
                 rates = await self._read_guide_rates()
                 # Anything another thread's collector parked is ours to drop,
                 # and this is the thread, before one more engine is made.
@@ -1639,6 +1651,7 @@ class NativeGuider(Guider):
                 # engine dict / _active) — clear the hint so a stale
                 # "finding"/"calibrating" never outlives the transition it named.
                 self._phase_hint = None
+                self._reopen_armed = False      # the loop never reopens (#1384)
                 self._active = True
                 self._reuse_pulse_pending = reused
                 self._probation = _Probation(discard_epoch=self._discard_epoch,
@@ -1667,6 +1680,7 @@ class NativeGuider(Guider):
                 # it owns the phase and this must not touch it.
                 if not self._active:
                     self._phase_hint = None
+                self._reopen_armed = False
                 raise
 
     async def stop_guiding(self) -> None:
@@ -3584,7 +3598,38 @@ class NativeGuider(Guider):
 
     # -------------------------------------------------------------- exposures
 
+    async def _reopen_dropped_camera(self) -> bool:
+        """Ask the hub to reopen the guide camera, ONCE per start, when it
+        reads dropped (#1384, owner ruling (a): the guider's start and
+        calibration, no hub-level heal). Armed only inside ``start_guiding``.
+        The hub applies the ``escalation.reconnect_resume`` gate and does the
+        reopen (``Hub.reopen_guide_camera_once``). True only when the camera
+        was reopened. Never raises."""
+        if not self._reopen_armed or self._camera_reopened:
+            return False
+        if getattr(self.cam, "connected", True) is not False:
+            return False
+        self._camera_reopened = True
+        try:
+            from .. import hub as _hubmod
+            return bool(await _hubmod.hub.reopen_guide_camera_once(self.cam))
+        except asyncio.CancelledError:
+            raise
+        except Exception:                   # noqa: BLE001 - the start's own error says what failed
+            return False
+
     async def _expose(self):
+        """One guide frame, as ``_expose_retrying`` takes it, with one more
+        round of attempts after a reopen of a camera that dropped during the
+        start or its calibration walk (#1384)."""
+        try:
+            return await self._expose_retrying()
+        except DeviceError:
+            if not await self._reopen_dropped_camera():
+                raise
+            return await self._expose_retrying()
+
+    async def _expose_retrying(self):
         """Expose one guide frame, absorbing a transient camera fault (A1;
         final-branch-review I2): retry up to _EXPOSE_RETRIES times with
         _EXPOSE_BACKOFF_S backoff. Exhausted retries raise DeviceError, which

@@ -914,3 +914,15 @@ async def test_the_gate_fails_closed_on_a_monitor_only_when_it_is_absent(
     finally:
         if engine.running:
             await engine.abort()
+
+
+@pytest.fixture(autouse=True)
+def _the_silence_bound_has_already_passed(monkeypatch):
+    """The camera silence bound (#1385, wave 20 ruling) says a transport
+    failure marks a camera dropped only after 60 s of silence. These tests are
+    about WHAT marks a camera and WHAT clears the mark, so the bound is taken as
+    passed; the bound itself is pinned in
+    test_1385_silence_bound.py with a clock the test drives."""
+    import astrodeck.devices.base as _base
+    monkeypatch.setattr(_base.LinkSilence, "_silence_bound_passed",
+                        lambda self: True)

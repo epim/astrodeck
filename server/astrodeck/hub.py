@@ -2281,6 +2281,7 @@ class Hub:
         the other call's post-await fence check sees the advance regardless
         of how far this teardown gets."""
         self._teardown_epoch += 1
+        self._cancel_abandoned_reopens()    # #1476: no reopen task outlives the rig
         self.stop_loop()
         self.stop_wcs_worker()              # per-frame-wcs R1: never outlive the hub
         self.live_stacker = None            # NOV-1: release the accumulator on teardown
@@ -2598,6 +2599,52 @@ class Hub:
                     f"reconnect {role} timed out after "
                     f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
                     f"answer its reopen; counted as a failed attempt", "hub")
+            return False
+
+    def _cancel_abandoned_reopens(self) -> None:
+        """Cancel every reopen that timed out and was left running (#1453),
+        and forget it (#1476). The rig is being torn down, so nothing wants
+        the open's result: a reopen that never returns would otherwise sit as
+        a pending task until the loop closed. The cancel ends the WAIT; a
+        vendor call already inside a worker thread still runs to its end,
+        which nothing can prevent. Synchronous and never raises, so it cannot
+        disturb the teardown's own cancel semantics."""
+        abandoned = getattr(self, "_abandoned_reopens", None)
+        if not abandoned:
+            return
+        entries = list(abandoned.values())
+        abandoned.clear()
+        for attempt, _device in entries:
+            with contextlib.suppress(Exception):
+                attempt.cancel()
+
+    async def reopen_guide_camera_once(self, cam) -> bool:
+        """The guider's one reopen of a dropped guide camera (#1384, ruling
+        (a)): called by ``NativeGuider`` at a start and at a failed
+        calibration, never by a hub-level heal. True only when ``cam`` reads
+        dropped, sits in the ``guide_camera`` role (or the ``camera`` role,
+        when the guider shares the imaging sensor) and ``reconnect_role``
+        reopened it. Gated on ``escalation.reconnect_resume``, the setting
+        that already means "heal a dropped device"; off, nothing is asked of
+        any device. Never raises."""
+        try:
+            if not config_store.cfg().escalation.reconnect_resume:
+                return False
+            if getattr(cam, "connected", True) is not False:
+                return False                 # not dropped: nothing to reopen
+            role = next((r for r in ("guide_camera", "camera")
+                         if self.devices.get(r) is cam), None)
+            if role is None:
+                return False
+            bus.log("warning",
+                    f"the guide camera reads dropped: reopening the {role} "
+                    f"once before the guider goes on", "guide")
+            return bool(await self.reconnect_role(role))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a reopen that fails leaves the guider's own error to say so
+            self.say_swallowed("the guider could not reopen its dropped "
+                               "camera", exc)
             return False
 
     def _reopen_still_in_driver(self, role: str) -> bool:

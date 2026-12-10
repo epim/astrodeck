@@ -23,6 +23,7 @@ import pytest
 
 import astrodeck.devices.nina as nina_mod
 import astrodeck.sequence.resume_arm as resume_arm
+from astrodeck.devices.base import DeviceError
 from astrodeck.devices.nina import NinaCamera, NinaClient
 from astrodeck.hub import Hub
 from astrodeck.sequence import SequenceEngine
@@ -147,7 +148,7 @@ async def test_a_failure_after_a_cached_good_info_is_not_undone_by_the_cache(mon
         await cam.connect()
         assert cam.connected is True
         box.capture = httpx.ReadTimeout
-        with pytest.raises(httpx.ReadTimeout):
+        with pytest.raises(DeviceError):
             await cam.expose(0.01, 100, 10)
         assert cam.connected is False and cam.link_lost is True
         box.dead = True
@@ -179,3 +180,15 @@ async def test_connecting_a_lost_camera_whose_reply_does_not_say_clears_the_doub
         assert cam.link_lost is False
     finally:
         await http.aclose()
+
+
+@pytest.fixture(autouse=True)
+def _the_silence_bound_has_already_passed(monkeypatch):
+    """The camera silence bound (#1385, wave 20 ruling) says a transport
+    failure marks a camera dropped only after 60 s of silence. These tests are
+    about WHAT marks a camera and WHAT clears the mark, so the bound is taken as
+    passed; the bound itself is pinned in
+    test_1385_silence_bound.py with a clock the test drives."""
+    import astrodeck.devices.base as _base
+    monkeypatch.setattr(_base.LinkSilence, "_silence_bound_passed",
+                        lambda self: True)

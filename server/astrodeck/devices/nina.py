@@ -51,6 +51,7 @@ from .base import (
     DeviceError,
     FilterWheel,
     Focuser,
+    LinkSilence,
     PierSide,
     Rotator,
     Switch,
@@ -303,7 +304,7 @@ class _NinaDevice:
 
 # ---------------------------------------------------------------------- camera
 
-class NinaCamera(_NinaDevice, Camera):
+class NinaCamera(LinkSilence, _NinaDevice, Camera):
     kind = "camera"
     info_path = "/equipment/camera/info"
 
@@ -333,6 +334,10 @@ class NinaCamera(_NinaDevice, Camera):
         except httpx.TransportError:
             self._note_link_lost()
             raise
+        except DeviceError:
+            self._heard()                    # NINA answered, with a refusal
+            raise
+        self._heard()
         said = pick(info, "Connected", default=None)
         if said is None:
             return info                      # a reply that does not say: unchanged
@@ -346,12 +351,17 @@ class NinaCamera(_NinaDevice, Camera):
         return info
 
     def _note_link_lost(self) -> None:
-        """NINA stopped answering a camera that was connected: ``connected``
-        goes false so the reconnect gate sees it, and ``link_lost`` says the
-        camera is in doubt. One log line per drop, in fixed words. A camera
+        """A transport failure on a camera that was connected. Only once NINA
+        has gone SILENT for the bound (``base.camera_silence_bound_s``: 60 s,
+        or twice the exposure in flight plus 30 s, #1385) does the camera
+        count as dropped: ``connected`` goes false so the reconnect gate sees
+        it, and ``link_lost`` says the camera is in doubt. A failure inside
+        the bound only raises. One log line per drop, in fixed words. A camera
         that was not connected records nothing: a failed read of it is no
         news."""
         if not self.connected:
+            return
+        if not self._silence_bound_passed():
             return
         self.connected = False
         self.link_lost = True
@@ -412,6 +422,29 @@ class NinaCamera(_NinaDevice, Camera):
     async def expose(self, seconds: float, gain: int, offset: int, binning: int = 1,
                      light: bool = True, save: bool = False,
                      target: str = "") -> CameraFrame:
+        """One exposure. A transport failure is raised as a ``DeviceError``
+        in the camera's own words, as ``AlpacaCamera.expose`` does (#1476):
+        the engine's in-exposure heal (``_heal_failed_exposure``) and every
+        caller that catches ``DeviceError`` then meet one error type from
+        every backend. The words are the camera's name and the exception's
+        type, never the transport's text; the cause rides ``__cause__``."""
+        self.exposure_in_flight_s = max(0.0, float(seconds or 0.0))
+        try:
+            return await self._expose(seconds, gain, offset, binning, light,
+                                      save, target)
+        except httpx.TransportError as e:
+            self._note_link_lost()
+            raise DeviceError(
+                f"{self.name}: NINA stopped answering during the exposure "
+                f"({type(e).__name__})") from e
+        except DeviceError:
+            self._heard()               # NINA answered, with a refusal
+            raise
+        finally:
+            self.exposure_in_flight_s = 0.0
+
+    async def _expose(self, seconds: float, gain: int, offset: int, binning: int,
+                      light: bool, save: bool, target: str) -> CameraFrame:
         # Send the bin UNCONDITIONALLY (as alpaca/asiair do). Skipping it for
         # bin 1 left NINA sitting at whatever a previous bin-2 exposure set,
         # while this frame went out stamped bin 1 — a lie every downstream pixel
@@ -422,6 +455,7 @@ class NinaCamera(_NinaDevice, Camera):
                                   binning=f"{b}x{b}")
         except DeviceError:
             pass
+        self._heard()       # a reply or a refusal: either way NINA answered
         image_type = "LIGHT" if light else "DARK"
         try:
             await self.client.get(
@@ -436,17 +470,12 @@ class NinaCamera(_NinaDevice, Camera):
         except asyncio.CancelledError:
             await self.abort_exposure()
             raise
-        except httpx.TransportError:
-            self._note_link_lost()
-            raise
+        self._heard()
 
-        try:
-            png = await self.client.get_bytes(
-                "/prepared-image", stream="true", quality="90", resize="true",
-                size=self._preview_size(), autoPrepare="true", timeout=60.0)
-        except httpx.TransportError:
-            self._note_link_lost()
-            raise
+        png = await self.client.get_bytes(
+            "/prepared-image", stream="true", quality="90", resize="true",
+            size=self._preview_size(), autoPrepare="true", timeout=60.0)
+        self._heard()
 
         stats: dict = {}
         try:
@@ -486,10 +515,19 @@ class NinaCamera(_NinaDevice, Camera):
         return frame
 
     async def abort_exposure(self) -> None:
+        """Tell NINA to stop the exposure. Never raises, so a cancelled
+        exposure's cancel and a wind-down both proceed (#1436): an answered
+        refusal and a transport failure are each logged in fixed words, with
+        no device text and no address."""
         try:
             await self.client.get("/equipment/camera/abort-exposure")
         except DeviceError:
+            self._heard()
             bus.log("warning", "the camera abort was not delivered (refused)",
+                    "camera")
+        except httpx.TransportError:
+            self._note_link_lost()
+            bus.log("warning", "the camera abort was not delivered (link error)",
                     "camera")
 
     #: NINA owns a warm-down ramp of its own (``/equipment/camera/warm`` takes a
