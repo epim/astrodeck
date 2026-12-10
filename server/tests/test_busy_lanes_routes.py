@@ -593,6 +593,46 @@ def test_the_connect_driver_stays_out_of_the_cancel_list():
 # Driven through the REAL routes, like the roof pair above, so the lane the UI
 # provokes is the lane under test.
 
+def _drain(loop, task):
+    """Cancel a held lane's task and run it to its end on its own loop.
+
+    A task that is cancelled before its loop ever ran never started its
+    coroutine, and closing the loop then leaves "coroutine '_held' was never
+    awaited" behind (#1477). Running the cancel through the loop starts it,
+    delivers the CancelledError and finishes it, so no lane is left half-made.
+    """
+    import asyncio
+
+    task.cancel()
+    loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
+    loop.close()
+
+
+def test_draining_a_held_lane_leaves_no_coroutine_unawaited():
+    """#1477: the two held-lane tests below leaked "coroutine '_held' was never awaited".
+
+    Mutant (_drain back to `task.cancel(); loop.close()`): the recorded warning list holds
+    "coroutine '..._held' was never awaited".
+    """
+    import asyncio
+    import gc
+    import warnings
+
+    async def _held():
+        await asyncio.Event().wait()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loop = asyncio.new_event_loop()
+        task = loop.create_task(_held())
+        _drain(loop, task)
+        del task
+        gc.collect()
+
+    leaked = [str(w.message) for w in caught if "never awaited" in str(w.message)]
+    assert leaked == []
+
+
 def test_a_slew_is_refused_while_an_alignment_is_measuring(client):
     # The polar lane is HELD OPEN, for the reason the sibling test below
     # already documents: a real /api/polar/start on the sim can finish before
@@ -627,8 +667,7 @@ def test_a_slew_is_refused_while_an_alignment_is_measuring(client):
             f"the reason must name the alignment, not a bare lane: {detail}")
     finally:
         hub_mod.hub._busy.pop("polar", None)
-        task.cancel()
-        loop.close()
+        _drain(loop, task)
 
 
 def test_an_alignment_is_refused_while_the_mount_is_slewing(client):
@@ -660,6 +699,5 @@ def test_an_alignment_is_refused_while_the_mount_is_slewing(client):
         assert "slew" in detail["detail"], (
             f"the reason must say a slew is running: {detail}")
     finally:
-        task.cancel()
         hub_mod.hub._busy.pop("goto", None)
-        loop.close()
+        _drain(loop, task)

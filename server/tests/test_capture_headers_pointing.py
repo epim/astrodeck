@@ -12,6 +12,7 @@ up to 50 arcmin across a run while the field itself held to a dither.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 
@@ -148,9 +149,25 @@ class _CountingWheel:
         return await self._inner.get_position()
 
 
+async def _stop_the_status_poller(hub) -> None:
+    """Take the 2 s status poll out of a read count (#1119).
+
+    ``connect_sim`` starts the hub's status poller and its first poll reads the
+    filter wheel too (``poll_status``). On an idle box that poll is over before
+    the exposure starts; on a loaded one it is still running when the exposure
+    reads the wheel, the counter sees both, and "once" reads 2 (5 of 10 loaded
+    runs). The count is about what ONE EXPOSURE asks of the wheel, so the poller
+    is not part of the question."""
+    task = hub._status_task
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def test_one_exposure_reads_the_filter_wheel_once(hub):
     """SABOTAGE (run red, restored): give ``_active_filter_name`` and
     ``_opaque_slot_in_beam`` their own ``get_position`` calls again."""
+    await _stop_the_status_poller(hub)
     wheel = _CountingWheel(hub.devices["filterwheel"])
     hub.devices["filterwheel"] = wheel
 
@@ -164,7 +181,32 @@ async def test_one_exposure_reads_the_filter_wheel_once(hub):
         wheel.filter_names[await wheel.get_position()])
 
 
+async def test_the_status_poll_reads_the_wheel_so_the_counts_run_without_it(hub):
+    """#1119: the cause the two counts above are shielded from, shown directly.
+
+    A poll of the rig reads the wheel on its own account, so a poll that lands
+    inside an exposure doubles the count; ``_stop_the_status_poller`` takes the
+    poller out and leaves no poll in flight.
+
+    Mutant (``_stop_the_status_poller`` reduced to ``pass``): the poller task is
+    still alive, ``assert task.done()`` fails.
+    """
+    task = hub._status_task
+    assert task is not None, "the sim connect starts the status poller"
+    await _stop_the_status_poller(hub)
+    assert task.done(), "the status poller was left running"
+
+    wheel = _CountingWheel(hub.devices["filterwheel"])
+    hub.devices["filterwheel"] = wheel
+    await hub.poll_status()
+    assert wheel.reads >= 1, "a status poll does not read the wheel any more"
+    before = wheel.reads
+    await hub.capture(0.05, 100, 30, 1, save=False, target="")
+    assert wheel.reads - before == 1, "the exposure's own read count moved"
+
+
 async def test_a_saved_frame_reads_it_once_too(hub):
+    await _stop_the_status_poller(hub)
     wheel = _CountingWheel(hub.devices["filterwheel"])
     hub.devices["filterwheel"] = wheel
     await hub.capture(0.05, 100, 30, 1, save=True, target="")

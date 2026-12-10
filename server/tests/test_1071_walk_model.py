@@ -40,6 +40,7 @@ from astrodeck.events import bus, night_key
 from _oct08_guider_harness import (
     Logs, Mount, ScriptedEngine, arm_loop, cal_dict,
     make_guider, profile_id, pulse, stop_loop, wait_until)
+from _group_harness import contention_factor
 from test_1071_model_step import PulseModelLink, RATE
 from test_1071_privacy import (
     DEC_A, DEC_B, RA_A, RA_B, _dec_forms, _find, _forms)
@@ -384,12 +385,19 @@ async def test_the_driver_step_since_a_mark_is_what_was_commanded(fixed_env):
     stored one): RED, a step of about 0."""
     link = PulseModelLink()
     tel = await _tel(link)
+    load = contention_factor()      # before the pulses: a reading blocks (#1119)
     mark = await tel.model_mark()
     for _ in range(5):
         await tel.pulse_guide("west", 200)
     step = await tel.model_step_since(mark)
     commanded = link.moved_ms["w"] / 1000.0 * RATE
-    assert commanded == pytest.approx(5 * 0.2 * RATE, rel=0.3)
+    # The link moves the model by the REAL start-to-stop time of each pulse,
+    # which a pulse thread can only overshoot; the overshoot is scheduling and
+    # moves with the load (22.1 arcsec for 15.0 nominal in a loaded run). The
+    # grade is the next assertion, against what the link actually moved.
+    nominal = 5 * 0.2 * RATE
+    assert 0.75 * nominal <= commanded <= nominal * (1.0 + 0.25 * load), (
+        commanded, nominal, load)
     assert step["ra_step_arcsec"] == pytest.approx(commanded, abs=0.5), step
     assert step["dec_step_arcsec"] == 0.0
     assert step["disturbed"] is False and step["disturbed_by"] == []
@@ -461,15 +469,23 @@ async def test_the_walk_on_the_real_driver_matches_what_the_link_moved(
 
     MUTANT E1 (``model_step_since`` returning the step in hours of RA, the
     ``_RA_ARCSEC_PER_HOUR`` factor dropped): RED."""
+    load = contention_factor()      # before the walk: a reading blocks (#1119)
     lines, file_text, link = await _am5_walk(monkeypatch, RA_A, DEC_A,
                                              tmp_path)
     legs = json.loads(file_text)["calibration_legs"]
-    commanded_w = 3 * 0.5 * RATE
-    commanded_n = 2 * 0.5 * RATE
+    # What the link moved is the REAL start-to-stop time of each pulse, which a
+    # pulse thread can only overshoot (and the overshoot moves with the load,
+    # #1119): the premise is that the pulses ran at about the rate, the grade
+    # is that the legs carry the displacement the link made.
+    commanded_w = link.moved_ms["w"] / 1000.0 * RATE
+    commanded_n = link.moved_ms["n"] / 1000.0 * RATE
+    nominal_w, nominal_n = 3 * 0.5 * RATE, 2 * 0.5 * RATE
+    assert 0.7 * nominal_w <= commanded_w <= nominal_w * (1.0 + 0.25 * load)
+    assert 0.7 * nominal_n <= commanded_n <= nominal_n * (1.0 + 0.25 * load)
     assert legs[0]["model"]["ra_step_arcsec"] == pytest.approx(
-        commanded_w, rel=0.3)
+        commanded_w, abs=1.0)
     assert legs[1]["model"]["dec_step_arcsec"] == pytest.approx(
-        commanded_n, rel=0.3)
+        commanded_n, abs=1.5)
     assert abs(legs[1]["model"]["ra_step_arcsec"]) < 1.0
     geometry = [m for m in lines if nativemod.L_GEOMETRY_HEAD in m]
     assert len(geometry) == 1 and ", model RA +" in geometry[0], geometry

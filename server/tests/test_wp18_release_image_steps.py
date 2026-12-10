@@ -179,13 +179,24 @@ class CleanupStepBehaviour(unittest.TestCase):
         '    GET:/users/*/packages/*) jq -r "$jq_filter" "$VERSIONS_FILE" ;;\n'
         '    GET:/orgs/*/packages/*) jq -r "$jq_filter" "$VERSIONS_FILE" ;;\n'
         '    GET:/users/*) printf "%s\\n" "$OWNER_TYPE" ;;\n'
+        '    GET:/repos/*/actions/runs/*) [ -n "$RUN_STARTED" ] || return 1; printf "%s\\n" "$RUN_STARTED" ;;\n'
         '    DELETE:*) ;;\n'
         '    *) return 97 ;;\n'
         '  esac\n'
         '}\n'
     )
 
-    def run_cleanup(self, versions, owner_type="User"):
+    # docker answers `buildx imagetools inspect --raw` from INDEX_FILE, and fails when there is none.
+    DOCKER = (
+        'jq() { command jq "$@" | tr -d "\\r"; }\n'
+        'docker() {\n'
+        '  printf "docker %s\\n" "$*" >> "$CALLS"\n'
+        '  [ -f "$INDEX_FILE" ] || return 1\n'
+        '  cat "$INDEX_FILE"\n'
+        '}\n'
+    )
+
+    def run_cleanup(self, versions, owner_type="User", children=None, run_started=""):
         job = image_job()
         run = job["steps"][cleanup_index(job)]["run"]
         with tempfile.TemporaryDirectory(prefix="wp18-cleanup-step-") as scratch:
@@ -193,9 +204,14 @@ class CleanupStepBehaviour(unittest.TestCase):
             calls = scratch / "calls.txt"
             versions_file = scratch / "versions.json"
             versions_file.write_text(json.dumps(versions), encoding="utf-8")
-            (scratch / "step.sh").write_text(self.GH + run + "\n", encoding="utf-8", newline="\n")
+            index_file = scratch / "index.json"
+            if children is not None:
+                index_file.write_text(json.dumps({"manifests": [{"digest": c} for c in children]}), encoding="utf-8")
+            (scratch / "step.sh").write_text(self.GH + self.DOCKER + run + "\n", encoding="utf-8", newline="\n")
             env = dict(os.environ, CALLS=calls.as_posix(), VERSIONS_FILE=versions_file.as_posix(),
+                       INDEX_FILE=index_file.as_posix(), RUN_STARTED=run_started,
                        OWNER_TYPE=owner_type, DIGEST=DIGEST, GH_TOKEN="unused",
+                       IMAGE_REPO="ghcr.io/example/astrodeck", GITHUB_RUN_ID="77",
                        GITHUB_REPOSITORY="example/astrodeck", GITHUB_REPOSITORY_OWNER="example")
             proc = subprocess.run([BASH, "--noprofile", "--norc", "-eo", "pipefail", (scratch / "step.sh").as_posix()],
                                   env=env, capture_output=True, text=True, timeout=120)
@@ -203,8 +219,9 @@ class CleanupStepBehaviour(unittest.TestCase):
             return proc, recorded
 
     @staticmethod
-    def version(identifier, name, tags):
-        return {"id": identifier, "name": name, "metadata": {"container": {"tags": tags}}}
+    def version(identifier, name, tags, created_at="2026-12-10T10:00:00Z"):
+        return {"id": identifier, "name": name, "created_at": created_at,
+                "metadata": {"container": {"tags": tags}}}
 
     def deletions(self, calls):
         return [line for line in calls if "DELETE" in line]
@@ -254,6 +271,94 @@ class CleanupStepBehaviour(unittest.TestCase):
         self.assertEqual(0, proc.returncode, proc.stderr)
         self.assertEqual(["gh api --method DELETE /orgs/example/packages/container/astrodeck/versions/42"],
                          self.deletions(calls))
+
+    # The per-platform children of a deleted index are untagged versions of their own (#1155).
+    CHILD_A = "sha256:" + "11" * 32
+    CHILD_B = "sha256:" + "22" * 32
+    STARTED = "2026-12-10T10:00:00Z"
+    AFTER = "2026-12-10T10:05:00Z"
+    BEFORE = "2026-12-01T09:00:00Z"
+
+    def test_the_untagged_children_this_run_pushed_are_deleted_after_the_index(self):
+        """Mutant IMAGE-CLEANUP-NO-CHILDREN (the loop over $children removed):
+          AssertionError: Lists differ: [...DELETE .../versions/42] != [...42, ...51, ...52]
+        """
+        versions = [self.version(42, DIGEST, ["candidate-77-1"], self.AFTER),
+                    self.version(51, self.CHILD_A, [], self.AFTER),
+                    self.version(52, self.CHILD_B, [], self.AFTER)]
+
+        proc, calls = self.run_cleanup(versions, children=[self.CHILD_A, self.CHILD_B], run_started=self.STARTED)
+
+        base = "gh api --method DELETE /users/example/packages/container/astrodeck/versions/"
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual([base + "42", base + "51", base + "52"], self.deletions(calls))
+
+    def test_the_index_is_read_before_it_is_deleted(self):
+        """The index manifest goes with its package version, so the child list must be read first.
+        Mutant IMAGE-CLEANUP-READS-AFTER-DELETE (the inspect moved below the DELETE of the index):
+          AssertionError: 'docker buildx imagetools inspect' is not before the first DELETE
+        """
+        versions = [self.version(42, DIGEST, ["candidate-77-1"], self.AFTER),
+                    self.version(51, self.CHILD_A, [], self.AFTER)]
+
+        proc, calls = self.run_cleanup(versions, children=[self.CHILD_A], run_started=self.STARTED)
+
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        inspect = [i for i, line in enumerate(calls) if line.startswith("docker buildx imagetools inspect --raw")]
+        first_delete = [i for i, line in enumerate(calls) if "DELETE" in line][0]
+        self.assertEqual(1, len(inspect))
+        self.assertLess(inspect[0], first_delete, "'docker buildx imagetools inspect' is not before the first DELETE")
+
+    def test_a_child_with_a_tag_or_older_than_the_run_is_left_alone(self):
+        """A child digest an earlier release shares (a reproducible rebuild) is older than this run, and a
+        tagged child is somebody's image.
+        Mutant IMAGE-CLEANUP-CHILD-AGE-IGNORED (the `created_at >= started` filter removed):
+          AssertionError: Lists differ: [...42, ...51] != [...42]
+        Mutant IMAGE-CLEANUP-CHILD-TAGS-IGNORED (the `tags | length == 0` filter removed):
+          AssertionError: Lists differ: [...42, ...52] != [...42]
+        """
+        versions = [self.version(42, DIGEST, ["candidate-77-1"], self.AFTER),
+                    self.version(51, self.CHILD_A, [], self.BEFORE),
+                    self.version(52, self.CHILD_B, ["v0.3.40"], self.AFTER)]
+
+        proc, calls = self.run_cleanup(versions, children=[self.CHILD_A, self.CHILD_B], run_started=self.STARTED)
+
+        base = "gh api --method DELETE /users/example/packages/container/astrodeck/versions/"
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual([base + "42"], self.deletions(calls))
+
+    def test_an_index_that_cannot_be_read_still_deletes_the_candidate_and_no_child(self):
+        versions = [self.version(42, DIGEST, ["candidate-77-1"], self.AFTER),
+                    self.version(51, self.CHILD_A, [], self.AFTER)]
+
+        proc, calls = self.run_cleanup(versions, children=None, run_started=self.STARTED)
+
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual(["gh api --method DELETE /users/example/packages/container/astrodeck/versions/42"],
+                         self.deletions(calls))
+        self.assertIn("no child manifests", proc.stdout)
+
+    def test_an_unknown_run_start_leaves_every_child(self):
+        """Without the run's start there is no way to tell a child this run pushed from a shared one."""
+        versions = [self.version(42, DIGEST, ["candidate-77-1"], self.AFTER),
+                    self.version(51, self.CHILD_A, [], self.AFTER)]
+
+        proc, calls = self.run_cleanup(versions, children=[self.CHILD_A], run_started="")
+
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual(["gh api --method DELETE /users/example/packages/container/astrodeck/versions/42"],
+                         self.deletions(calls))
+        self.assertIn("run start is unknown", proc.stdout)
+
+    def test_a_released_version_reads_no_index_and_deletes_no_child(self):
+        versions = [self.version(42, DIGEST, ["candidate-77-1", "v0.3.46"], self.AFTER),
+                    self.version(51, self.CHILD_A, [], self.AFTER)]
+
+        proc, calls = self.run_cleanup(versions, children=[self.CHILD_A], run_started=self.STARTED)
+
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual([], self.deletions(calls))
+        self.assertEqual([], [line for line in calls if line.startswith("docker ")])
 
 
 if __name__ == "__main__":

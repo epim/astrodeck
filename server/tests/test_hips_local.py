@@ -118,12 +118,15 @@ def test_absent_manifest_raises(tmp_path):
 def test_render_perf_768(tmp_path):
     pack = make_pack(tmp_path, 0, lambda k, n: (60, 60, 60))
     hl.render_cutout(pack, 45.0, 30.0, 5.0, 128)  # warm the tile LRU
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     hl.render_cutout(pack, 44.0, 29.0, 5.0, 768)
     # Budget exists to catch algorithmic regressions (a per-pixel Python loop
-    # costs seconds for 768^2 = 590k pixels); 1.0s absorbs slow shared CI
-    # runners while still failing an order-of-magnitude regression.
-    assert time.perf_counter() - t0 < 1.0
+    # costs seconds for 768^2 = 590k pixels) and still fails an order-of-
+    # magnitude regression. It is CPU time, not wall time (#1119): the render is
+    # single-threaded CPU work, about 0.17 s here, and a loaded box stretches
+    # its wall time (1.5 s under 56 CPU burners) without making the code do
+    # any more of it.
+    assert time.process_time() - t0 < 1.0
 
 
 # ----------------------------------------------- the TAN grid, without WCSLIB

@@ -405,3 +405,57 @@ def test_image_mode_is_exclusive_with_the_archive_and_build_modes(tmp_path):
         gate.main(["--image", str(tmp_path / "i.tar"), "--build"])
     with pytest.raises(SystemExit):
         gate.main(["--image", str(tmp_path / "i.tar"), "--archive", str(tmp_path / "a.tar.gz")])
+
+
+def test_the_digest_of_a_file_is_read_a_chunk_at_a_time_and_equals_the_whole_file_digest(tmp_path):
+    """#1155: an exported image is hundreds of MB; hashing it must not hold it in memory.
+
+    Mutant (sha256_file reads the whole file again, `digest.update(path.read_bytes())`): the
+    read count below is 1, not 4.
+    """
+    path = tmp_path / "blob.bin"
+    data = bytes(range(256)) * 10  # 2560 bytes
+    path.write_bytes(data)
+    reads = []
+
+    class Counting:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def read(self, size=-1):
+            reads.append(size)
+            return self.handle.read(size)
+
+    class CountingPath(type(path)):
+        def open(self, *args, **kwargs):
+            return Counting(super().open(*args, **kwargs))
+
+    digest = gate.sha256_file(CountingPath(path), chunk=1000)
+
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert reads == [1000, 1000, 1000, 1000], "three data chunks and the empty read that ends the loop"
+
+
+def test_the_image_report_hashes_the_image_without_reading_it_whole(tmp_path, credits, monkeypatch):
+    """#1155: image_main takes the artifact digest from a streaming read, never Path.read_bytes of the image."""
+    credits_path = tmp_path / "credits.json"
+    credits_path.write_text(json.dumps(credits), encoding="utf-8")
+    image = oci_image(tmp_path / "i.tar", [good_files()])
+    expected = hashlib.sha256(image.read_bytes()).hexdigest()
+    original = Path.read_bytes
+
+    def refuse_the_image(self):
+        assert self != image, "the image tar was read whole into memory"
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse_the_image)
+
+    _code, report = run_cli(tmp_path, image, ["--credits", str(credits_path)])
+
+    assert report["artifact_sha256"] == expected

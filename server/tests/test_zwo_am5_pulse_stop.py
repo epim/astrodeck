@@ -90,18 +90,24 @@ async def test_east_stop_is_not_delayed_by_a_stalled_loop(fixed_env):
     await _wait_sent(fl, "Td")
 
     time.sleep(STALL_S)                 # the frame readout / wheel move
+    stall_end = time.monotonic()
 
     await task
     elapsed = time.monotonic() - t0
 
     started = _t(fl, "Td")
-    assert _t(fl, "Te") - started < 0.3, (
-        f"the stop waited for the loop: Te at +{_t(fl, 'Te') - started:.2f}s")
+    # The stop must leave while the loop is still blocked: a stop that waits for
+    # the loop leaves after ``stall_end`` by construction, whatever the load.
+    # (A fixed 0.3 s after the start was a real-time bound a loaded box crossed:
+    # the pulse thread was not scheduled, the loop was never the cause, #1119.)
+    assert _t(fl, "Te") < stall_end, (
+        f"the stop waited for the loop: Te at +{_t(fl, 'Te') - started:.2f}s, "
+        f"the loop was free at +{stall_end - started:.2f}s")
     # A double stop is harmless (idempotent); a LATE one is the defect.
     assert 1 <= fl.sent.count("Te") <= 2, fl.sent
     for cmd, ts in fl.sent_at:
         if cmd == "Te":
-            assert ts - started < 0.3, f"a later Te at +{ts - started:.2f}s"
+            assert ts < stall_end, f"a later Te at +{ts - started:.2f}s"
     assert elapsed >= STALL_S, "the loop was not actually stalled"
 
 
@@ -118,11 +124,13 @@ async def test_west_and_dec_stops_are_not_delayed(fixed_env, direction, move,
     await _wait_sent(fl, move)
 
     time.sleep(STALL_S)
+    stall_end = time.monotonic()
 
     await task
     started = _t(fl, move)
-    assert _t(fl, stop) - started < 0.3, (
-        f"{stop} waited for the loop: +{_t(fl, stop) - started:.2f}s")
+    assert _t(fl, stop) < stall_end, (
+        f"{stop} waited for the loop: +{_t(fl, stop) - started:.2f}s, "
+        f"the loop was free at +{stall_end - started:.2f}s (#1119)")
     assert 1 <= fl.sent.count(stop) <= 2, fl.sent
     assert time.monotonic() - t0 >= STALL_S
 
@@ -314,8 +322,11 @@ async def test_stop_leaves_through_the_real_serial_link_while_stalled(fixed_env)
         raise AssertionError(f"Mn never went out: {ser.writes}")
 
     time.sleep(STALL_S)
+    stall_end = time.monotonic()
 
     await task
     t_move = next(ts for w, ts in ser.writes if w == b":Mn#")
     t_stop = next(ts for w, ts in ser.writes if w == b":Qn#")
-    assert t_stop - t_move < 0.3, f"Qn waited for the loop: +{t_stop - t_move:.2f}s"
+    assert t_stop < stall_end, (
+        f"Qn waited for the loop: +{t_stop - t_move:.2f}s, "
+        f"the loop was free at +{stall_end - t_move:.2f}s (#1119)")

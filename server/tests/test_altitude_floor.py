@@ -39,6 +39,8 @@ import types
 
 import pytest
 
+from _group_harness import wall_budget_s
+
 import astrodeck.hub as hub_module
 import astrodeck.sequence.engine as engine_mod
 from astrodeck.hub import Hub
@@ -302,7 +304,10 @@ class TestTheRealFrameLoopCallsIt:
         # tight enough to trip on that turns a semantic failure into a
         # timeout - the assertion below should be what fails, and it should
         # say which target shot through its floor.
-        deadline = time.monotonic() + 180.0
+        # The 180 s is real time the loaded box stretches (the run takes 26 s
+        # idle and 60 to 100 s under 40 burners), so it moves with the load
+        # (#1119, #442).
+        deadline = time.monotonic() + wall_budget_s(180.0)
         while e.running and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
         assert not e.running, "the run never finished"
