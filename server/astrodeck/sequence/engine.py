@@ -158,6 +158,11 @@ _ENDING_KEYS = ("state", "end_reason", "end_cause", "detail", "target",
 
 # --- safety/scheduling constants (Batch 4b §1.9) ---------------------------
 SAFETY_PAUSE_POLL_S = 5.0       # re-read cadence while paused-for-safety
+# How often a PAUSED run asks its stop boundary and its safety monitor (#1388,
+# the owner's ruling 2026-12-10: a pause keeps both armed). The poll cadence of
+# the safety pause, for the same reason: a pause is a wait, and a wait reads the
+# weather at the rate the hub publishes it.
+PAUSE_GUARD_TICK_S = SAFETY_PAUSE_POLL_S
 
 # --- weather hold (Flows cloud dodge) --------------------------------------
 # How long between probe frames while holding for cloud. 120 s is a compromise:
@@ -1082,6 +1087,17 @@ GUIDE_MIN_SAMPLES = 3
 GUIDE_SETTLE_POLL_S = 5.0
 GUIDE_SETTLE_MAX_S = 180.0
 GUIDE_OVER_HOLD_S = 300.0
+# BAD GUIDING AGAINST THE IMAGING SCALE (#1299, the owner's ruling 2026-12-10).
+# The guide-RMS reject is a fixed arcsec ceiling, blind to the camera it
+# protects: on 2026-11-10 the guider held 3 to 4 arcsec RMS all night at an
+# imaging scale of about 0.97 arcsec per pixel, a smear of 3 to 4 pixels in
+# every 30 s sub, and every frame was under the ceiling and accepted. So the
+# run also judges the guide RMS of each frame in imaging PIXELS: over
+# ``GUIDE_QUALITY_PX`` pixels on ``GUIDE_QUALITY_FRAMES`` frames in a row is
+# bad guiding. ESTIMATES the owner may change: 3 px is the night above less
+# its margin (a clean 1.8 to 2.1 arcsec night at the same scale is 2 px).
+GUIDE_QUALITY_PX = 3.0
+GUIDE_QUALITY_FRAMES = 3
 #: StopTarget reasons: fixed words, no figures (#618).
 GUIDE_RECOVERY_OFF_STOP = ("guiding has stopped, recovery is off for this "
                            "plan, and the guide-RMS reject would refuse "
@@ -1766,8 +1782,8 @@ class TrainTurnedStop(GroupSetAside):
     target too. A :class:`GroupSetAside`, so a mosaic's visit sets every panel
     aside for tonight; a single target is recorded the same way by the
     scheduler (`_persist_set_aside`), so a restart tonight, and the resume
-    arm, do not retake it. The mount is left as any ordinary end of a run
-    leaves it: nothing here moves it or stops its tracking."""
+    arm, do not retake it. Nothing here moves the mount, but the first stop
+    of a run stops its tracking (`_enforce_train_not_turned`, #1333)."""
 
 
 class AngleNotReached(StopTarget):
@@ -1923,6 +1939,22 @@ class SequenceEngine:
         #: mount was when it did, for a target that will not re-centre.
         self._guiding_off_for_pause = False
         self._pause_pose: tuple | None = None
+        #: #1388: a paused run's guard (`_pause_guard_tick`) has acted for
+        #: this pause (once per pause), and whether it parked the mount, which
+        #: the frame loop's next boundary after the resume puts right
+        #: (`_reacquire_after_pause_park`). ``_pause_unsafe_ticks`` is the
+        #: debounce of the unsafe reading across ticks.
+        self._pause_guard_fired = False
+        self._pause_guard_parked = False
+        self._pause_unsafe_ticks = 0
+        #: #1299: the bad-guiding watch. The frame last read (its start), the
+        #: run of consecutive judged frames over the pixel limit as
+        #: ``(budget key, count)``, the targets recalibrated for it tonight
+        #: (once each) and the targets already warned that it stayed bad.
+        self._guide_quality_seen: float | None = None
+        self._guide_quality_streak: tuple | None = None
+        self._guide_quality_recal: set = set()
+        self._guide_quality_warned: set = set()
         #: #856: (guider id, saturated counts) when the shutter opened.
         self._capped_at_open: tuple | None = None
         self._last_focus_temp: float | None = None
@@ -2969,6 +3001,13 @@ class SequenceEngine:
         # would hand its pause's stand-down to the next one.
         self._guiding_off_for_pause = False
         self._pause_pose = None
+        self._pause_guard_fired = False
+        self._pause_guard_parked = False
+        self._pause_unsafe_ticks = 0
+        self._guide_quality_seen = None
+        self._guide_quality_streak = None
+        self._guide_quality_recal = set()
+        self._guide_quality_warned = set()
         self._meridian_wait = {}
         self._follower_group_active = None
         self._group_side = {}
@@ -3125,6 +3164,10 @@ class SequenceEngine:
         # would light Resume on a rig that is winding down and never comes back.
         if self._aborting:
             return
+        if self._paused.is_set():
+            # A NEW PAUSE SPELL: its guard (`_pause_guard_tick`) acts once.
+            self._pause_guard_fired = False
+            self._pause_unsafe_ticks = 0
         self._paused.clear()
         if self._pause_started_at is None:
             self._pause_started_at = time.time()
@@ -3172,6 +3215,8 @@ class SequenceEngine:
         was_halted = self._ladder.resumed()
         if was_halted:
             self._set_operator_arming(True)
+        self._pause_guard_fired = False
+        self._pause_unsafe_ticks = 0
         self._paused.set()
         # And clear it on the way out: a reason must not outlive the pause it
         # explains, or a running rig carries "paused by you" until the next
@@ -3943,7 +3988,168 @@ class SequenceEngine:
                 self._set_state(detail=PAUSE_DETAIL)
             else:
                 bus.log("warning", L_PAUSE_NOSTOP, "sequence")
-        await self._paused.wait()
+        await self._wait_while_paused()
+
+    async def _wait_while_paused(self) -> None:
+        """Wait for the resume, in ticks that keep the stop boundary and the
+        safety monitor armed (#1388, the owner's ruling 2026-12-10).
+
+        A bare ``await self._paused.wait()`` sat above both, so a run paused
+        in the evening and forgotten had no reaction to rain or to its own
+        stop time until somebody resumed it: the guard rode the progress of
+        the work and stopped with it, while the hazard went on. Now every
+        `PAUSE_GUARD_TICK_S` the paused run asks `_pause_guard_tick`, which
+        parks the mount and alerts when the sky turns unsafe or the stop time
+        passes. The pause itself is NOT ended: the run stays paused until the
+        operator resumes it, and the first boundary after that ends the target
+        (the stop time) or the run (an unsafe reading) as it always did.
+
+        The wait is on the resume event, so a resume is not delayed by a tick.
+        Every caller of `_checkpoint` gets it: the frame loop, a wait between
+        targets (`_wait_until`), a halt held for the operator, the safety
+        pause's own loop."""
+        while not self._paused.is_set():
+            try:
+                await asyncio.wait_for(self._paused.wait(),
+                                       PAUSE_GUARD_TICK_S)
+            except asyncio.TimeoutError:
+                await self._pause_guard_tick()
+
+    def _paused_stop_reason(self) -> str | None:
+        """Why the tracked target's stop boundary has passed while the run is
+        paused, in words, else None. The frame loop's own check
+        (`_enforce_stop_boundary`: the frozen window, ``max_run_min``, dawn,
+        and the target's time bound), asked without ending anything: a
+        `StopTarget` it raises is the answer. None with no target pointed at
+        (a pause before the first setup has no window to judge)."""
+        target = self._tracked_target
+        if target is None or getattr(target, "calibration", False):
+            return None
+        try:
+            self._enforce_stop_boundary(target)
+        except StopTarget:
+            return (f"{getattr(target, 'name', 'the target')}'s stop time "
+                    f"has passed")
+        return None
+
+    async def _paused_unsafe_reason(self) -> str | None:
+        """Why the safety monitor reads unsafe while the run is paused, else
+        None: the monitor half of `_safety_gate`, with the same verdicts
+        (unsafe, stale, a monitor that dropped out) but no reaction, and
+        debounced over ticks (``unsafe_consecutive`` of them, at the tick
+        cadence) instead of by `_confirm_unsafe`'s blocking re-reads, which
+        call `_checkpoint` and so cannot run from inside it. A rig with no
+        monitor armed or assigned reads safe here: the gate's own answer for
+        a missing monitor is a frame-loop policy, not a paused rig's."""
+        cfg = self._cfg
+        if cfg is None or not (cfg.safety.enabled and self.plan
+                               and self.plan.safety_check):
+            self._pause_unsafe_ticks = 0
+            return None
+        mon = self.hub.devices.get("safety")
+        reason: str | None = None
+        if mon is None:
+            self._pause_unsafe_ticks = 0
+            return None
+        if not is_present(mon):
+            reason = "safety monitor disconnected"
+        else:
+            reading = await self._read_safety()
+            if reading is None or reading.stale:
+                reason = "safety read stale/unavailable"
+            elif not reading.is_safe:
+                reason = (reading.reason or reading.source
+                          or "unsafe condition reported")
+        if reason is None:
+            self._pause_unsafe_ticks = 0
+            return None
+        self._pause_unsafe_ticks += 1
+        if self._pause_unsafe_ticks < max(1, cfg.safety.unsafe_consecutive):
+            return None
+        return reason
+
+    async def _pause_guard_tick(self) -> None:
+        """One look of a paused run at the two things that must not wait for
+        a person (#1388): the stop boundary and the safety monitor. ONCE PER
+        PAUSE: after it has acted it reads nothing more until the next pause
+        (the mount is parked; a second park is nothing to add). Never raises
+        into the wait: a failed read or park is said, once, and the pause
+        goes on."""
+        if self._pause_guard_fired or self._aborting:
+            return
+        try:
+            stop = self._paused_stop_reason()
+            unsafe = None if stop is not None else (
+                await self._paused_unsafe_reason())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:      # noqa: BLE001 - a look never ends the pause
+            self._say_swallowed(
+                "the paused run could not read its stop time or the safety "
+                "monitor", e)
+            return
+        why = stop if stop is not None else unsafe
+        if why is None:
+            return
+        self._pause_guard_fired = True
+        if stop is not None:
+            kind, action = "stop time", "pause_park_stop_time"
+            words = (f"{why} while the run is paused: parking the mount. The "
+                     f"run stays paused until you resume it, and then ends "
+                     f"this target.")
+        else:
+            kind, action = "unsafe", "pause_park_unsafe"
+            words = (f"UNSAFE: {why} while the run is paused: parking the "
+                     f"mount. The run stays paused until you resume it.")
+            self.hub.publish_safety({"is_safe": False, "reason": why,
+                                     "action": action, "stale": False})
+        self._record_safety(why, action)
+        if unsafe is not None:
+            bus.log("error", words, "safety")
+        else:
+            # The moment of a stop time (dawn, a window) is a site
+            # computation: paged in its own site-free words (D-H, #748).
+            bus.log_with_alert(
+                "warning", words, "safety",
+                alert_message="A paused run reached its stop time: the mount "
+                              "is being parked and the run stays paused. "
+                              "Read the night log on the rig.")
+        await self._park_for_paused_guard()
+        self._set_state(detail=f"paused ({kind}): {why}; the mount was parked")
+
+    async def _park_for_paused_guard(self) -> None:
+        """Stand the guider down and park the mount for a paused run's guard,
+        under the motion fence and lock, read back (`_fenced_park`). Never
+        raises. The frame loop re-acquires the target at the first boundary
+        after the resume (`_reacquire_after_pause_park`)."""
+        try:
+            await self._stop_guiding_quietly()
+            await self._fenced_park()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:      # noqa: BLE001 - a park never ends the pause
+            self._say_swallowed("the paused run's park did not complete", e)
+        self._pause_guard_parked = True
+
+    async def _reacquire_after_pause_park(self, target: Target) -> None:
+        """The first boundary after a resume whose pause parked the mount
+        (#1388): the mount sits at its park position with tracking off, so a
+        frame shot now would be a frame of the pole. Re-acquire the target as
+        a safe pause does (`_park_hold_pause`): unpark, tracking on,
+        re-centre, restart guiding. Runs after the stop boundary and the
+        safety gate, so a target whose time has passed, or a sky that is
+        still unsafe, ends the target or the run first. A fresh pointing
+        clears the flag (`_setup_target`), so a setup that ran in between has
+        already done this."""
+        if not self._pause_guard_parked:
+            return
+        self._pause_guard_parked = False
+        if getattr(target, "calibration", False):
+            return
+        bus.log("info", f"re-acquiring {target.name} after the pause parked "
+                        f"the mount (tracking on, re-center, restart guiding)",
+                "sequence")
+        await self._setup_target(self._index_of_target(target), target)
 
     async def _read_pose(self) -> tuple | str | None:
         """``(ra_hours, dec_deg, pier)`` as the mount reports them, None on
@@ -8982,6 +9188,12 @@ class SequenceEngine:
                 raise
             except Exception:            # noqa: BLE001 - unreadable reads as a GEM
                 side = "unknown"
+        # A MOUNT THAT HAS ALREADY FLIPPED OWES NONE (#1071, the code half):
+        # the countdown window reaches past the meridian, so without the side
+        # a mount on the far side of the pier was told, after a completed
+        # flip, that it "has reached its meridian flip point".
+        if schedule.flip_already_taken(ttf_h, lead_s / 60.0, side):
+            return False
         return not schedule.flip_can_be_skipped(target.dec_deg, lat, side)
 
     async def _idle_park_hold(self, why: str) -> None:
@@ -11178,13 +11390,21 @@ class SequenceEngine:
         return got
 
     def _say_what_is_not_watched(self) -> None:
-        """Say, once per run, when the camera's angle is not watched for
-        turning: no rotator, or no per-frame solve."""
+        """Say, once per run, when the camera's angle is not watched as fully
+        as it could be: no rotator (the solved angle alone is watched, #1387),
+        or no per-frame solve."""
         if not self._rotator_connected():
+            if self._cfg is not None and not stamping_enabled(self._cfg):
+                self._say_watch_once(
+                    "unwatched_stamping", "info",
+                    "no rotator is connected and saved frames are not "
+                    "solved, so the camera's angle is checked only at setup "
+                    "and re-centres, not on every frame")
+                return
             self._say_watch_once(
-                "unwatched_rotator", "info",
-                "the camera's angle is not watched for turning: no rotator "
-                "is connected")
+                "watched_no_rotator", "info",
+                "no rotator is connected: the camera's angle is watched for "
+                "turning by its solved sky angle alone")
             return
         if self._cfg is not None and not stamping_enabled(self._cfg):
             self._say_watch_once(
@@ -11229,9 +11449,9 @@ class SequenceEngine:
         of every later target's setup too (``frame`` False), before it slews.
         The raise is a `TrainTurnedStop`: the existing skip, recorded for
         tonight (`_persist_set_aside`) so neither a restart nor the resume arm
-        retakes the target. It moves nothing and stops nothing: the mount is
-        left as any ordinary end of a run leaves it (Q1, the owner's: whether
-        the run should also stop tracking).
+        retakes the target. It moves nothing, but the first stop of a run also
+        stops guiding and tracking (`_park_hold`, the owner's ruling
+        2026-12-10), so the mount does not follow a train that is turning.
 
         Never for a calibration target (no light frame). Called before every
         gate that moves the mount, so nothing re-centres a stopped train."""
@@ -11247,6 +11467,13 @@ class SequenceEngine:
                 self._watch_said = self._watch_said | {"stop"}
                 self._record_safety(_rotator_watch.stop_words(verdict),
                                     "stop_target")
+                # A STOP ALSO STOPS TRACKING (the owner's ruling 2026-12-10,
+                # #1333): guiding down and tracking off, once per run (the
+                # line above is said once). Nothing here parks or slews. A
+                # mount that went on tracking would follow a train that may
+                # be coming apart; the later targets' setups raise before
+                # they slew, so nothing turns it back on.
+                await self._park_hold()
             raise TrainTurnedStop(_CAUSE_TRAIN_TURNED)
         if verdict.kind == "warn":
             key = f"warn:{verdict.episode}"
@@ -12585,6 +12812,8 @@ class SequenceEngine:
             # A FRESH POINTING, so nothing the engine stopped before it is
             # still standing (#248): the mount is on this target now.
             self._mount_stopped_since = None
+            # ...AND A PAUSE'S PARK (#1388) IS PUT RIGHT BY THIS POINTING.
+            self._pause_guard_parked = False
             # THE SKY ANGLE THIS POINTING MEASURED, read with no await since
             # the goto returned. ``last_sky_angle`` is the newest SOLVE, not
             # the newest exposure: a saved-frame WCS solve of the last
@@ -12876,7 +13105,8 @@ class SequenceEngine:
         # At the end of the setup, as the ruling places it.
         self._settle_locked_angle(target, hop_angle, hop_wall0)
 
-        self._arm_meridian_flip(target)
+        self._arm_meridian_flip(
+            target, side=await self._side_for_flip_latch(target))
         if hop_flip_verified:
             # A HOP THAT MEASURED THE SIDE AFTER THE MERIDIAN OWES NO FLIP.
             # The latch arms for anything acquired within the lead and its
@@ -12937,8 +13167,35 @@ class SequenceEngine:
         self._progress_expected = True
         self._finish_lane(target)
 
-    def _arm_meridian_flip(self, target: Target) -> None:
-        """Set the flip latch for the target just acquired (see below)."""
+    async def _side_for_flip_latch(self, target: Target) -> str | None:
+        """The pier side the flip latch is armed against (#1071): read only
+        for a plan that flips on a rig with a mount, so no other setup pays a
+        mount query for it. None when it is not asked or cannot be read.
+
+        NEVER FOR A MOSAIC PANEL. A group's first hop past the meridian has no
+        pre-flip side to compare its read with, and S2 ruled that such a read
+        proves nothing: the latch stays armed as the backstop and the hop's
+        own measured side disarms it (`hop_flip_verified`,
+        tests/test_group_pier_side_reference.py). That rule is the group's
+        and is left as it is; the pier-aware latch is the single target's."""
+        plan = self.plan
+        if (plan is None or not plan.meridian_flip
+                or "telescope" not in self.hub.devices
+                or self._group_of(target) is not None):
+            return None
+        return await self._pier_side_now()
+
+    def _arm_meridian_flip(self, target: Target, *,
+                           side: str | None = None) -> None:
+        """Set the flip latch for the target just acquired (see below).
+
+        ``side`` is the mount's pier side as the caller just read it
+        (`_pier_side_now`), or None for a caller that did not read it. A mount
+        reading EAST inside the arm window has already flipped
+        (`schedule.flip_already_taken`, #1071): the latch stays disarmed, so
+        an auto-resume or a cloud hold's re-point after a completed flip does
+        not owe it again. With no side the latch is armed on the countdown
+        alone, as it always was."""
         # Arm the meridian flip for THIS target, so a GEM tracking east→west
         # across the meridian flips exactly once when it crosses. A target
         # acquired hours west is on the correct pier side and stays disarmed —
@@ -12974,9 +13231,11 @@ class SequenceEngine:
         elif self.plan.meridian_flip and "telescope" in self.hub.devices:
             try:
                 lon = latlon[1]
-                self._flip_armed = schedule.flip_should_arm(
-                    schedule.hours_to_meridian_flip(target.ra_hours, lon),
-                    self._flip_lead_s(target) / 60.0)
+                ttf_h = schedule.hours_to_meridian_flip(target.ra_hours, lon)
+                lead_min = self._flip_lead_s(target) / 60.0
+                self._flip_armed = (
+                    schedule.flip_should_arm(ttf_h, lead_min)
+                    and not schedule.flip_already_taken(ttf_h, lead_min, side))
             except Exception as e:      # noqa: BLE001
                 # SAID OUT LOUD. The whole fix now hangs off this one latch, and
                 # this was the one place that set it while swallowing any error
@@ -13914,7 +14173,11 @@ class SequenceEngine:
             # gate below that moves the mount or re-centres: nothing runs on a
             # train that has turned, and no further light is shot.
             await self._enforce_train_not_turned(target, frame=True)
-            # §1.9-F: ping the external dead-man's-switch + heartbeat each frame.
+            # A PAUSE THAT PARKED THE MOUNT (#1388) is put right here, after
+            # the gates above that can end the target or the run, and before
+            # anything is shot or any later gate points at the sky.
+            await self._reacquire_after_pause_park(target)
+            #§1.9-F: ping the external dead-man's-switch + heartbeat each frame.
             await self._frame_alerts_tick()
             # heal a dropped device before the exposure that needs it
             await self._reconnect_gate()
@@ -13928,6 +14191,9 @@ class SequenceEngine:
             # slew to explain it (#851): checked in place, by a solve that
             # moves nothing, before another frame is shot on it.
             await self._maybe_recheck_pointing(target)
+            # ...and guiding that holds but holds BADLY against the imaging
+            # scale (#1299): recalibrated once per target, then said.
+            await self._maybe_act_on_guide_quality(target)
             # #848: was the guider guiding at the top of this iteration? Read
             # once here, after every recovery above (the re-check's hold can
             # restart guiding too), compared at the shutter below.
@@ -16076,24 +16342,23 @@ class SequenceEngine:
         A TWIN OF ``_park_hold_pause``, NOT of ``pause()``. ``pause()`` blocks
         the frame loop at ``_checkpoint`` - the FIRST line of that loop, above
         ``_enforce_stop_boundary``, ``_safety_gate`` and ``_frame_alerts_tick``.
-        While a run waits there none of the three runs, and that is pinned by
-        tests/test_1388_what_guards_a_paused_run.py (#1388):
+        Until #1388 nothing ran while a run waited there. Now the wait is in
+        ticks (`_wait_while_paused`): a paused run parks the mount and alerts
+        when the sky turns unsafe or the tracked target's stop time passes,
+        and stays paused (`_pause_guard_tick`; pinned by
+        tests/test_1388_what_guards_a_paused_run.py). What a pause still does
+        NOT do:
 
-        * the plan's stop time is not enforced. A run paused past it stays
-          paused, and ends at the first boundary after it is resumed;
-        * an unsafe reading is not acted on. Nothing parks the mount, stops
-          tracking or closes the roof, though the hub's poller still publishes
-          the reading and a sink that takes safety events is still alerted;
-        * the per-frame dead-man ping stops. The external ping does not: the
-          alert dispatcher sends it from a wall-clock task of its own, so a
-          paused run is not reported dead.
+        * it does not ping the dead-man from the frame path (the per-frame
+          ``_frame_alerts_tick``). The external ping does not stop: the alert
+          dispatcher sends it from a wall-clock task of its own, so a paused
+          run is not reported dead;
+        * it does not close a roof, and it reads the monitor with the
+          frame gate's verdicts but not its other half (the watchdog trip, the
+          mount limits).
 
-        The hub's own nets are what still act on a paused rig. The dawn park
-        stopped deferring to a paused run (aeb2a038): at dawn it parks the
-        mount and warms the camera, and the run stays paused. The sun watch
-        still defers to any run that exists, paused or not. Whether a paused
-        rig should react to an unsafe sky is the open question of #1388: an
-        operator often pauses in order to put hands on the rig.
+        The hub's own nets also act on a paused rig: the dawn park (aeb2a038)
+        and the sun watch (#1438) both stopped deferring to a paused run.
 
         A weather hold built on ``pause()`` would have those gaps for as long
         as it lasted, and could not release itself either: rules are evaluated
@@ -18229,7 +18494,8 @@ class SequenceEngine:
             self._idle_since = time.time()
             self._idle_hold_open = True
             self._idle_hold_retrying = False
-            self._arm_meridian_flip(target)
+            self._arm_meridian_flip(
+                target, side=await self._side_for_flip_latch(target))
             bus.log("info",
                     f"{target.name}: the mount "
                     + ("had been stopped and no longer pointed at this target"
@@ -21428,6 +21694,116 @@ class SequenceEngine:
         await self._hold_recentre_recalibrate(
             f"guiding re-locked {len(recent)} times in {window_min:.0f} min",
             target)
+
+    def _guide_quality_limit_arcsec(self) -> tuple[float, float] | None:
+        """``(limit in arcsec, imaging scale in arcsec per pixel)`` for the
+        bad-guiding watch (#1299), or None when the imaging scale is not
+        known (no optics set up: nothing to compare the RMS with)."""
+        try:
+            scale = self.hub.effective_optics().get("image_scale_arcsec_px")
+            scale = float(scale)
+        except Exception:               # noqa: BLE001 - a hub with no optics
+            return None
+        if not math.isfinite(scale) or scale <= 0.0:
+            return None
+        return GUIDE_QUALITY_PX * scale, scale
+
+    async def _maybe_act_on_guide_quality(self, target) -> None:
+        """Say, and once act on, guiding that is over the imaging scale
+        (#1299). Reads the guide RMS of the frame just shot (its own exposure,
+        in arcsec: `_frame_guide_rms`), once per frame. A frame over
+        ``GUIDE_QUALITY_PX`` imaging pixels extends the run; one under it, or
+        a target change, ends it. At ``GUIDE_QUALITY_FRAMES`` in a row:
+
+        * the first time for this target tonight, the guider is recalibrated
+          once (stopped, its calibration cleared so the restart MEASURES one,
+          started, settled: the stored calibration is the first suspect, the
+          rate-ratio warning of the night in the issue said it did not match
+          the mount), after the sky is asked (a cloud is not a calibration);
+        * after that, one warning per target per night, and the run carries
+          on. The sub length is NOT changed: that is the operator's, and a
+          running flow cannot change it at a boundary.
+
+        Never for a calibration target, an unguided plan or a frame the
+        guider could not judge in arcsec. Never ends the target: it is a
+        remedy and a word, not a gate (the reject at the ceiling is the
+        gate)."""
+        if (target is None or getattr(target, "calibration", False)
+                or not (self.plan and self.plan.guide)):
+            return
+        frame = getattr(self, "_frame_started_at", None)
+        if frame is None or frame == self._guide_quality_seen:
+            return
+        self._guide_quality_seen = frame
+        rms = self._frame_guide_rms()
+        lim = self._guide_quality_limit_arcsec()
+        if rms is None or lim is None:
+            return
+        limit, scale = lim
+        key = self._budget_key(target)
+        if rms <= limit:
+            self._guide_quality_streak = None
+            return
+        prev = self._guide_quality_streak
+        n = (prev[1] + 1) if prev is not None and prev[0] == key else 1
+        self._guide_quality_streak = (key, n)
+        if n < GUIDE_QUALITY_FRAMES:
+            return
+        self._guide_quality_streak = None
+        name = getattr(target, "name", "this target")
+        words = (f'guiding is holding at {rms:.1f}" RMS on the last frame, '
+                 f'{rms / scale:.1f} px of the {scale:.2f}"/px imaging scale '
+                 f'(over {GUIDE_QUALITY_PX:.1f} px on {n} frames in a row)')
+        if key not in self._guide_quality_recal:
+            if await self._sky_closed_before_recovery(
+                    target, why="guiding is over the imaging scale"):
+                return
+            self._guide_quality_recal.add(key)
+            bus.log("warning",
+                    f"{name}: {words}; recalibrating the guider once, then "
+                    f"carrying on", "sequence")
+            await self._recalibrate_for_guide_quality(target)
+            return
+        if key not in self._guide_quality_warned:
+            self._guide_quality_warned.add(key)
+            bus.log("warning",
+                    f"{name}: {words} after the recalibration; the run goes "
+                    f"on and the sub length is unchanged. Check the "
+                    f"calibration, the mount's Dec backlash and the seeing, "
+                    f"or shorten the subs", "sequence")
+
+    async def _recalibrate_for_guide_quality(self, target) -> None:
+        """The bad-guiding remedy (#1299): stop guiding, clear the guider's
+        calibration so the restart measures a fresh one, start, and wait for
+        the loop to settle. No re-centre, no hold budget: the field did not
+        walk, the loop is merely poor. A failed restart is said, and the frame
+        loop's own recovery takes over from the inactive guider."""
+        g = self.hub.guider
+        if not g or not g.connected:
+            return
+        self._set_state(detail="recalibrating: guiding is over the imaging "
+                               "scale")
+        await self._stand_down_guider()
+        clear = getattr(g, "clear_calibration", None)
+        if callable(clear):
+            try:
+                res = clear()
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as e:      # noqa: BLE001 - the restart may reuse it
+                bus.log("warning",
+                        f"could not clear the guider calibration ({e}); the "
+                        f"restart may reuse it", "sequence")
+        try:
+            await g.start_guiding()
+        except Exception as e:          # noqa: BLE001
+            bus.log("warning",
+                    f"guiding restart after the recalibration failed: {e}",
+                    "sequence")
+            return
+        self._guide_ran_this_hop = True
+        self._guide_unsettled = True
+        await self._await_guider_quiet("the next frame")
 
     async def _hold_recentre_recalibrate(self, why: str, target=None, *,
                                          after_inplace_miss: bool = False

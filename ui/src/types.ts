@@ -406,6 +406,10 @@ export interface RigStatus {
    *  the recorder. It is what the mosaic modal's USE MEASURED chip (spec 2.4)
    *  reads. */
   sky_angle?: SkyAngleRecord | null;
+  /** Whether the camera-turn stop is latched for tonight (#1333, #1387).
+   *  Server: `hub.poll_status`, from `rotator_watch`'s verdict. A boolean
+   *  only; ABSENT on an older server (read as not latched). */
+  camera_turn?: { latched: boolean };
 }
 
 /** `status.sky_angle` - one plate solve's measurement of the camera's sky

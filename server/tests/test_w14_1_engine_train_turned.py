@@ -103,8 +103,8 @@ async def test_a_confirmed_turn_stops_imaging_before_the_next_light(
     predecessor, stop when two solves are over 3.0 deg, and NO further light
     is exposed. The target is skipped with fixed words, recorded for tonight,
     the run ends `incomplete` and says why, ONE error line pages, and the
-    engine adds no mount action (no slew, no tracking change, no park after
-    the last frame).
+    engine adds one mount action, the owner's ruling of 2026-12-10 (#1333):
+    a stop also stops tracking. No slew and no park after the last frame.
 
     MUTATION M3 (``Hub.note_sky_angle`` returns at once): all 30 frames are
     shot and nothing is said. MUTATION M2 (the anchor moves on every solve):
@@ -139,11 +139,12 @@ async def test_a_confirmed_turn_stops_imaging_before_the_next_light(
     recs = [r for r in stored.set_aside if r["target_id"] == "m33"]
     assert recs and recs[0]["kind"] == "angle", stored.set_aside
     assert recs[0]["night"] == night_key(T0)
-    # no mount action of this package: after the last light, nothing slewed,
-    # tracking was not changed and nothing parked
+    # the mount action of this package: after the last light the mount's
+    # tracking was stopped, once, and nothing slewed or parked
     last = max(i for i, e in enumerate(night.trace) if e[1] == "capture")
     after = night.trace[last + 1:]
-    assert not [e for e in after if e[1] in ("slew", "tracking")], after
+    assert not [e for e in after if e[1] == "slew"], after
+    assert [e[2] for e in after if e[1] == "tracking"] == [False], after
     assert park_calls == []
     # the report carries the stop and the warning
     safety = night.engine.reporter._safety
@@ -236,14 +237,32 @@ async def test_a_calibration_target_is_never_stopped_by_the_watch(
                calibration=True, steps=[]), frame=False)
 
 
-async def test_the_watch_says_once_when_it_is_not_watching(group_hub,
-                                                           monkeypatch):
-    """No rotator: one info line, per run, source rotator."""
+async def test_the_watch_says_once_when_it_watches_the_solved_angle_alone(
+        group_hub, monkeypatch):
+    """No rotator (#1387): one info line, per run, source rotator, saying the
+    camera's angle is watched by its solved sky angle alone (it used to say
+    the angle was not watched at all)."""
+    group_hub.devices.pop("rotator")
+    _stamping_on(monkeypatch)
+    plan = plan_of(target("M33", "m33", 3))
+    night = await _run(group_hub, monkeypatch, plan)
+    said = [m for m in _rotator_lines(night, "info")
+            if "no rotator is connected" in m]
+    assert len(said) == 1 and "solved sky angle alone" in said[0], said
+    assert not [m for m in _rotator_lines(night, "info")
+                if "not watched" in m]
+
+
+async def test_with_no_rotator_and_no_frame_solves_the_line_says_both(
+        group_hub, monkeypatch):
+    """No rotator and saved frames not solved (the harness default): one line
+    that says the angle is checked only at setup and re-centres."""
     group_hub.devices.pop("rotator")
     plan = plan_of(target("M33", "m33", 3))
     night = await _run(group_hub, monkeypatch, plan)
-    said = [m for m in _rotator_lines(night, "info") if "not watched" in m]
-    assert len(said) == 1 and "no rotator is connected" in said[0], said
+    said = [m for m in _rotator_lines(night, "info")
+            if "no rotator is connected" in m]
+    assert len(said) == 1 and "saved frames are not solved" in said[0], said
 
 
 def _stamping_on(monkeypatch):

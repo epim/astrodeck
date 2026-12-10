@@ -809,6 +809,44 @@ def flip_should_arm(hours_to_flip: float,
     return h > -((lead + FLIP_ARM_MARGIN_MIN) / 60.0)
 
 
+def flip_already_taken(hours_to_flip: float,
+                       lead_min: float | None = None,
+                       pier_side: "str | None" = None) -> bool:
+    """Has the mount ALREADY taken the flip a target in the arm window owes?
+    (#1071, the code half.)
+
+    `flip_should_arm` answers on the countdown alone, and its window reaches
+    past the meridian (the lead plus :data:`FLIP_ARM_MARGIN_MIN`), so a mount
+    that had flipped and was set up again (an auto-resume after a failed
+    calibration, a cloud hold's release) read as owing a flip and logged
+    "has reached its meridian flip point" on 2026-10-16, after the flip had
+    completed. The pier side is the evidence: a target
+    east of the meridian is shot with the tube on the WEST side and, once
+    crossed, on the EAST (`coords.pier_side_for_hour_angle`), so a mount that
+    reads EAST while the target is inside the window (``h <= (lead + margin)``)
+    has flipped. A side that is west, unknown or unread says nothing, and a
+    mount reading east while the target is still far east of the meridian is
+    not read as flipped: that is a mount on the wrong side, and the latch
+    stays armed to put it right."""
+    if str(pier_side or "").strip().lower() != "east":
+        return False
+    try:
+        h = float(hours_to_flip)
+    except (TypeError, ValueError):
+        return False
+    if math.isnan(h):
+        return False
+    lead = MERIDIAN_FLIP_LEAD_MIN if lead_min is None else lead_min
+    try:
+        lead = float(lead)
+    except (TypeError, ValueError):
+        lead = MERIDIAN_FLIP_LEAD_MIN
+    if lead != lead:                            # NaN
+        lead = MERIDIAN_FLIP_LEAD_MIN
+    lead = min(max(0.0, lead), MERIDIAN_FLIP_LEAD_MAX_MIN)
+    return h <= (lead + FLIP_ARM_MARGIN_MIN) / 60.0
+
+
 def constraint_gate(target: "Target", site: dict[str, Any],
                     now: float) -> tuple[str, str, float] | None:
     """Evaluate the PRO-14 pro constraints (hour angle / moon sep / moon illum) at

@@ -54,6 +54,11 @@ import {
 } from "../../store";
 import { bannerState, authRequiredForBanner, type BannerKind } from "../../lib/connection";
 import { sunWatchNotice } from "../../lib/sunWatch";
+import {
+  CAMERA_TURN_ACK_LABEL, CAMERA_TURN_TEXT, acknowledgeCameraTurn,
+  cameraTurnLatched,
+} from "../../lib/cameraTurn";
+import { useCanControlCapture } from "../../lib/caps";
 import { fmtHm } from "../../lib/weather";
 import { runBannerLabel } from "../../lib/stateMeta";
 import { BannerCard } from "../ui";
@@ -156,6 +161,7 @@ export function Banners({ route, nowMs }: { route: Route; nowMs: number }): JSX.
   const weatherIgnored = useStore((s) => s.weather?.ignore_tonight === true);
 
   const status = useStatus();
+  const canAckTurn = useCanControlCapture();
   const sessionBanners = useSessionBanners(nowMs);
   const setup = useSetupFacts().view;
   const onSession = route.hub === "session";
@@ -232,6 +238,24 @@ export function Banners({ route, nowMs }: { route: Route; nowMs: number }): JSX.
       cta: sun.kind === "position_unknown"
         ? { label: "mount", onPress: () => nav.go("/rig/devices/mount") }
         : { label: "devices", onPress: () => nav.go("/rig/devices") },
+    });
+  }
+
+  // 1c. The camera turned with no rotator command and imaging is stopped for
+  //     the night (#1387). STANDING: it stays until acknowledged (or synced,
+  //     on a rig with a rotator), and the entry leaves by itself then. The CTA
+  //     is the acknowledgement, for a principal who may control the rig; it
+  //     clears a latch and moves nothing, so a live run does not lock it.
+  if (cameraTurnLatched(status)) {
+    entries.push({
+      key: "camera-turn",
+      kind: "camera-turn",
+      tone: "warn",
+      standing: true,
+      text: CAMERA_TURN_TEXT,
+      cta: canAckTurn
+        ? { label: CAMERA_TURN_ACK_LABEL, onPress: () => { void acknowledgeCameraTurn().catch(() => {}); } }
+        : undefined,
     });
   }
 
