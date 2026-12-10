@@ -3,7 +3,7 @@ name: astrodeck-edge
 services:
   astrodeck:
     # The image carries the native engine or the build stops with the reason (see
-    # docker-compose.yml at the repository root). Put the release's wheel for this
+    # docker-compose.yml at the repository root). Put a native wheel for this
     # architecture in native-wheels/ at the repository root, or point
     # ASTRODECK_NATIVE_DIR at another directory (an absolute path is safest).
     build:

@@ -1,10 +1,10 @@
 # Running AstroDeck in Docker
 
-The root Compose file is a loopback-only development and maintenance deployment. Use the separate TLS reverse-proxy deployment for other computers. The image builds the browser UI and Python server and installs the native engine from the release's wheel; it does not install ASTAP.
+The root Compose file is a loopback-only development and maintenance deployment. Use the separate TLS reverse-proxy deployment for other computers. The image builds the browser UI and Python server and installs the native engine from a wheel you put in `native-wheels/`; it does not install ASTAP.
 
 ## Loopback quick start
 
-1. From the repository root, put the release's native wheel in `native-wheels/` (see [the native engine](#the-native-engine)), then build the image and create a named administrator:
+1. From the repository root, put a native wheel in `native-wheels/` (see [the native engine](#the-native-engine)), then build the image and create a named administrator:
 
 ```bash
 docker compose build
@@ -20,13 +20,15 @@ The service runs as UID/GID 10001 with a read-only root filesystem. Named volume
 
 ## The native engine
 
-The image carries the native engine (`astrodeck_native`, behind native guiding and native autofocus) or the build stops. `docker compose build` installs the release wheel for the build machine's architecture from `native-wheels/` and runs the engine probe in the same step. A wheel that pip refuses, or one that installs but does not run, fails the build. With no wheel the build stops and names the directory to fill; Compose never produces an image without the engine.
+The image carries the native engine (`astrodeck_native`, behind native guiding and native autofocus) or the build stops. `docker compose build` installs the native wheel for the build machine's architecture from `native-wheels/` and runs the engine probe in the same step. A wheel that pip refuses, or one that installs but does not run, fails the build. With no wheel the build stops and names the directory to fill; Compose never produces an image without the engine.
 
-1. Download the wheel for your architecture from the assets of the release you are building. Its name starts with `astrodeck_native-` and its platform tag contains `linux` and either `x86_64` or `aarch64`. Save it in `native-wheels/`; exactly one wheel for the architecture may be there.
+No release carries a native wheel yet, and no image has been published from a release since v0.3.28. Each release so far attaches only the source archive with its checksum, signature and SBOM, because the native wheels are withheld until their licence gates pass ([#1073](https://github.com/epim/astrodeck/issues/1073)), and the release workflow builds the image only when those wheels build ([#1426](https://github.com/epim/astrodeck/issues/1426)). Until that changes, the wheel is one you build yourself, and the image is one you build with Compose.
+
+1. Get the wheel for your architecture. Today that means building it from this checkout, on a Linux machine of that architecture: `python packaging/build_native.py --out native-wheels` (it needs maturin 1.9 or newer and Rust). Once a release lists a wheel among its assets you can download that one instead. Its name starts with `astrodeck_native-` and its platform tag contains `linux` and either `x86_64` or `aarch64`. Save it in `native-wheels/`; exactly one wheel for the architecture may be there.
 2. To keep wheels elsewhere, set `ASTRODECK_NATIVE_DIR` to the directory's absolute path. The reverse-proxy deployment reads the same variable and the same default directory.
 3. After the build, `docker compose run --rm astrodeck python /opt/native_probe.py` prints the engine version and `"native_available": true`.
 
-To skip the build, pull the published image `ghcr.io/epim/astrodeck`. The release workflow runs that probe in it on both architectures, and checks its installed packages and licences, before the image gets its version tag.
+Pulling the published image `ghcr.io/epim/astrodeck` instead of building is not a working route today (see the note above). When a tag run builds one, the release workflow runs that probe in it on both architectures, and checks its installed packages and licences, before the image gets its version tag.
 
 The base image is Debian 13 (trixie) with glibc 2.41, so a wheel tagged for a newer glibc is refused at build time. A plain `docker build .` outside Compose, given no wheel, still makes a development image with no native engine and says so on stderr; do not use one for imaging.
 
@@ -58,7 +60,7 @@ Use a 64-bit OS and build on the target when possible. A container deployment an
 ## Updating
 
 1. Back up both named volumes and record the image currently running.
-2. Update the checkout and replace the wheel in `native-wheels/` with the one from the same release, then run `docker compose build --pull` and `docker compose up -d`.
+2. Update the checkout and replace the wheel in `native-wheels/` with one built from the same checkout, then run `docker compose build --pull` and `docker compose up -d`.
 3. Confirm health and sign in before removing the previous image.
 
 The older bind-mount layout is not automatically imported into named volumes. Keep the old directories, stop the old service, and migrate their contents with deliberate ownership and permissions before deleting any copy.
