@@ -68,6 +68,17 @@ def _restore_provider():
     reset_active_provider()
 
 
+@pytest.fixture(autouse=True)
+def _empty_log_rings():
+    """The log rings are process-wide and nothing clears them between tests, so
+    point lines another file's run left behind (test_polar_native.py's) were
+    counted here: 20 where this file expects its own 1. Emptied before each
+    test of this file."""
+    events.bus._history.clear()
+    events.bus._history_unflagged.clear()
+    yield
+
+
 @pytest.fixture()
 def app(sim_hub, monkeypatch):
     monkeypatch.delenv(app_module.AUTH_ENV_VAR, raising=False)

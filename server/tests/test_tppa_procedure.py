@@ -1256,7 +1256,9 @@ async def test_bolts_turned_mid_measure_are_refused_not_fitted(make_rig):
     assert len(rig.solved) == 3, "precondition: all three points were measured"
     st = rig.session.state
     assert st["state"] == "error", st
-    assert "do not lie on one circle" in st["message"], st["message"]
+    # The panel text is plain words now (#1457); the geometry went to the log
+    # line (pinned in test_w18_polar_refusal_and_live_update.py).
+    assert st["message"].startswith("Measurement thrown out"), st["message"]
     # the wrecked points never reach the fit, and no error number is published
     assert rig.engine.from_three_calls == [], \
         "the wrecked arc was handed to the fit anyway"
@@ -1270,34 +1272,37 @@ async def test_the_bent_arc_refusal_reports_what_it_saw_instead_of_accusing(
     mount" — and on 2026-08-06/07 it fired run after run on a rig nobody had
     touched, because the DRIVER was commanding the declination motion itself.
 
-    The check sees three declinations and nothing else, so a cause is not
-    something it can know. It has to report the OBSERVATION — the two Dec steps
-    it measured, which are the whole evidence — list the candidates without
-    picking one, and say what to do next. Telling an operator to stop doing
-    something they were not doing costs the one person who could have diagnosed
-    it a night of looking at the wrong thing."""
+    The check sees three declinations and nothing else. The rule that survived
+    that: no accusation, and a cause only where the server holds the evidence
+    (#1457). The two Dec steps it measured, which are its whole evidence,
+    moved to the LOG line; the panel says what happened and what to do."""
+    from astrodeck import events
+
     rig = make_rig(start_ha=-2.0)
     rig.solved_dec_by_point = {1: _DEC, 2: _DEC, 3: _DEC + 2.5}
-    await rig.run()
+    sub = events.bus.subscribe()
+    try:
+        await rig.run()
+        logged = []
+        while not sub.empty():
+            logged.append(sub.get_nowait())
+    finally:
+        events.bus.unsubscribe(sub)
 
     msg = rig.session.state["message"]
-    # THE OBSERVATION: the two measured steps, in the units the log uses.
-    assert "+0.0'" in msg and "+150.0'" in msg, (
-        f"the refusal must quote the declination steps it measured — they are "
-        f"its entire evidence: {msg!r}")
-    # THE CANDIDATES, none of them chosen, and the driver's own fault first.
-    assert "not arriving in declination" in msg, msg
-    assert "settling" in msg, msg
+    lines = [e.data.get("message", "") for e in logged if e.type == "log"]
+    refusal = [m for m in lines if "do not lie on one circle" in m]
+    assert len(refusal) == 1, lines
+    # THE OBSERVATION lives in the log: the two measured steps.
+    assert "+0.0'" in refusal[0] and "+150.0'" in refusal[0], refusal[0]
     # NO ACCUSATION, and no instruction to stop doing something.
     for accusation in ("Leave the bolts alone",
                        "the mount's axis moved while it was being measured"):
         assert accusation not in msg, (
             f"the refusal still accuses the operator: {msg!r}")
-    assert "bolts" not in msg, (
-        f"'bolts' only ever appeared here as an instruction to leave them "
-        f"alone, which is an accusation: {msg!r}")
-    # ...and what to actually do.
-    assert "again" in msg and "holding declination across gotos" in msg, msg
+    assert "bolts" not in msg, msg
+    # ...and what to actually do, last.
+    assert msg.rstrip().endswith("'adjust the mount'."), msg
 
 
 async def test_a_smooth_dec_drift_is_the_signal_not_a_wreck(make_rig):
