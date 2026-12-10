@@ -643,6 +643,9 @@ class GuideConfig(BaseModel):
     #: #239 stage A, moved off SequencePlan. Dither distance is a function of
     #: this guide scope's image scale and recovery is standing behaviour; both
     #: are the same on every night this rig ever runs.
+    #: #1443: ``dither_pixels`` is in pixels of the UNBINNED guide frame, a sky
+    #: distance. The native guider divides it by the guide binning, so the same
+    #: setting is the same arcsec at binning 1 and 2.
     dither_pixels: float = Field(3.0, ge=0, le=100)
     recover_guiding: bool = True
     # Guide-camera frame settings (2026-08-07; appended — old configs load

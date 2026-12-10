@@ -104,9 +104,14 @@ def test_the_runaway_gate_noise_follows_the_binned_pixel():
 def test_calibration_steps_are_sized_for_the_binned_pixel():
     cfg2 = _guider(2)._build_engine_config(RATES)
     assert cfg2["image_scale_arcsec"] == 7.7349375
-    assert cfg2["calibration_duration_ms"] == 2148
-    # bin 3 would ask for 3222 ms; the existing step cap holds it at 2500.
-    assert _guider(3)._build_engine_config(RATES)["calibration_duration_ms"] == 2500
+    # #1443: the 25 pixel distance floor is 25 UNBINNED pixels of sky, so it is
+    # 13 binned pixels here (the step was 2148 ms for a leg of twice the sky).
+    assert cfg2["calibration_distance"] == 13.0
+    assert cfg2["calibration_duration_ms"] == 1117
+    # bin 3: a 9 pixel leg, 1160 ms; inside the 300..2500 ms clamp.
+    cfg3 = _guider(3)._build_engine_config(RATES)
+    assert cfg3["calibration_distance"] == 9.0
+    assert cfg3["calibration_duration_ms"] == 1160
 
 
 @pytest.mark.parametrize("binning", [1, 2])

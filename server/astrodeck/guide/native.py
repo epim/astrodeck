@@ -126,6 +126,12 @@ _ENGINE_MAX_DURATION_MS = 2500
 # GN-03: two lock positions this close together are the SAME star coming back
 # after a flicker, not a walk. Guide-camera pixels; the engine's own centroid
 # jitters by a fraction of one.
+#
+# #1443: a SENSOR distance, deliberately left in pixels of the frame actually
+# taken. The centroid's jitter is a fraction of one pixel of that frame whatever
+# the binning, so at binning 2 it is still 1.5 of the (wider) pixels it
+# measures in. Converting it to sky would make the "same star" test tighter than
+# the detector can resolve.
 _RELOCK_SAME_STAR_PX = 1.5
 
 # ...and how many re-lock events the guider keeps for the UI and for the
@@ -140,7 +146,18 @@ _RELOCK_EVENTS_MAX = 50
 # forwards a configured ``search_region`` to the engine, so the host reads the
 # same key and falls back to the same default. A star farther than this is one
 # the engine's local find could not have followed there.
+#
+# #1443: a SENSOR distance, in pixels of the frame actually taken, because the
+# host must read the same number the engine searches with and the engine takes
+# ``search_region`` verbatim in binned pixels. A host that rescaled it by the
+# binning would disagree with the engine about which star is the lock star.
 _ENGINE_SEARCH_REGION_PX = 15.0
+
+# #1443: the calibration leg's distance floor, a SKY distance. It is 25 pixels
+# of the UNBINNED frame (the engine's own floor, chosen at binning 1); a binned
+# pixel is ``binning`` times wider, so the floor in binned pixels is this over
+# the binning (see ``_sky_px_divisor``).
+_CAL_DISTANCE_FLOOR_UNBINNED_PX = 25.0
 
 #: #204: how many consecutive re-lock frames the engine may report guiding
 #: while no star lies within the search radius of the lock before the guider
@@ -1178,6 +1195,16 @@ class NativeGuider(Guider):
         if self._image_scale_known and self._unbinned_scale > 0:
             return self._unbinned_scale * max(1, int(binning))
         return self._unbinned_scale
+
+    def _sky_px_divisor(self) -> int:
+        """How many unbinned guide pixels one pixel of the frame taken spans
+        (#1443). A setting quoted in unbinned pixels (the dither distance, the
+        calibration distance floor) is a sky distance: divide it by this to get
+        the pixels of the frame the engine sees. It follows ``_scale_at``: with
+        no known scale the unit is the 1:1 pixel and nothing is rescaled."""
+        if self._image_scale_known and self._unbinned_scale > 0:
+            return max(1, int(self._binning))
+        return 1
 
     def refresh_guide_scale(self, optics) -> None:
         """Re-derive the image scale from ``optics``, the guide optics that run NOW (#1375).
@@ -3646,6 +3673,17 @@ class NativeGuider(Guider):
             if k in cfg:
                 engine_cfg[k] = cfg[k]
 
+        # #1443: the engine's own floor is 25 binned pixels, a distance that
+        # doubles on the sky at binning 2. When the floor would bind (and the
+        # caller pinned none), say the same sky distance in binned pixels
+        # explicitly. Binning 1 sends nothing, so the engine's default stays.
+        divisor = self._sky_px_divisor()
+        if "calibration_distance" not in engine_cfg and divisor > 1:
+            floor_scale = self._image_scale if self._image_scale > 0 else 1.0
+            engine_cfg["calibration_distance"] = float(max(
+                math.ceil(_CAL_DISTANCE_FLOOR_UNBINNED_PX / divisor),
+                math.ceil(20.0 / floor_scale)))
+
         if "calibration_duration_ms" not in engine_cfg and rates:
             # One duration serves both axes. Size it for the slower axis;
             # otherwise an asymmetric mount spends twice as many Dec pulses.
@@ -3990,8 +4028,12 @@ class NativeGuider(Guider):
             except (TypeError, ValueError):
                 timeout_s = _SETTLE_TIMEOUT_S
         ang = random.uniform(0.0, 2 * math.pi)
-        dx = pixels * math.cos(ang)
-        dy = pixels * math.sin(ang)
+        # #1443: ``pixels`` is an UNBINNED-frame distance (the setting is a
+        # function of the guide scope's scale), so a binned frame moves the lock
+        # by that many binned pixels over the binning, the same arcsec.
+        frame_px = pixels / self._sky_px_divisor()
+        dx = frame_px * math.cos(ang)
+        dy = frame_px * math.sin(ang)
         self._settle_error = None
         self._settle_done.clear()
         # The loop's `_sync_settle_window` flips `_settle_open` from
@@ -4569,20 +4611,30 @@ class NativeGuider(Guider):
         ``_maybe_flip_for_pier`` (called by ``start_guiding`` right after
         this gate, for both the fresh and reused paths) corrects, the same
         way it would for a freshly-measured calibration."""
-        if not cal or not cal.get("is_valid"):
+        def refuse(why: str) -> bool:
+            # One announce-guarded line, in words only: no declination, scale
+            # or pier value goes into the log (#1432). announce=False is the
+            # dry-run call and stays silent.
+            if announce:
+                bus.log("warning",
+                        f"native guider: refusing a persisted calibration "
+                        f"{why} - calibrating afresh", "guide")
             return False
+
+        if not cal or not cal.get("is_valid"):
+            return refuse("that is empty or marked invalid")
         try:
             if int(cal.get("binning", -1)) != self._binning:
-                return False
+                return refuse("walked at a different guide camera binning")
             dec = cal.get("declination")
             if dec is None or float(dec) == _UNKNOWN_DECLINATION:
-                return False
+                return refuse("saved without a known declination")
             old_scale = cal.get("image_scale_arcsec")
             if old_scale is None:
-                return False
+                return refuse("saved without an image scale")
             old_scale = float(old_scale)
             if old_scale <= 0 or self._image_scale <= 0:
-                return False
+                return refuse("with an unusable image scale")
             if abs(1.0 - old_scale / self._image_scale) >= 0.01:
                 if announce:
                     bus.log("warning",
@@ -4591,9 +4643,9 @@ class NativeGuider(Guider):
                             f"{self._image_scale:g} - calibrating afresh", "guide")
                 return False
         except (TypeError, ValueError):
-            return False
+            return refuse("with a field that could not be read")
         if cal.get("pier_side") in (None, "unknown"):
-            return False
+            return refuse("saved without a known pier side")
         # 6. is SQUARE enough to decompose a correction (#111). The engine
         #    raises its own advisory at this angle and nothing read it, so a
         #    calibration 39.83 degrees out of square was reused off disk by a
