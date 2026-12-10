@@ -25,6 +25,8 @@ from astrodeck.config import ConfigStore, GuideConfig, GuideAxisParams
 from astrodeck.devices.base import DeviceError
 from astrodeck.guide import assistant as ga
 
+from _group_harness import wall_budget_s
+
 
 # ------------------------------------------------------------- apply round-trip
 def _apply_recs_to_guide_config(report: dict) -> GuideConfig:
@@ -70,8 +72,12 @@ async def test_assistant_e2e_on_sim(tmp_path, monkeypatch):
                                        "exposure_s": 0.1}, profile_id=None)
     await g.connect()
 
+    # The assistant takes 20 s of the sim's own clock (the sim camera exposes
+    # and drifts at wall-clock rate), so the 60 s it is given is real time that a
+    # loaded runner stretches: it expired on CI and in 5 of 10 loaded runs
+    # (#1119). The budget moves with the measured load; what it bounds does not.
     report = await asyncio.wait_for(
-        g.run_guiding_assistant({"duration_s": 20}), timeout=60.0)
+        g.run_guiding_assistant({"duration_s": 20}), timeout=wall_budget_s(60.0))
 
     # --- plausible report ---
     m = report["measurements"]

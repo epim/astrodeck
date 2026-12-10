@@ -40,6 +40,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _group_harness import contention_factor
 from astrodeck.cloudmap import occlusion as occlusion_mod
 from astrodeck.cloudmap.abi_grid import GridSpec
 from astrodeck.cloudmap.geometry import Site
@@ -1087,6 +1088,7 @@ def test_the_dome_completes_within_its_budget():
     """
     mask = mask_window(0.31)
     height = height_window(math.nan)
+    load = contention_factor()      # before the timing: a reading blocks (#1119)
 
     # CPU time, not wall time: the dome is pure computation on this thread, and
     # wall time on a shared runner also counts the other xdist workers. The CI
@@ -1106,7 +1108,12 @@ def test_the_dome_completes_within_its_budget():
     # and 3.9 s there, both red, on a build that answered every ray. Keep the
     # gate real (the vacuity assert above still holds) but size it for the
     # machine it runs on rather than mark every CI run failed on contention.
-    budget = 6.0 if os.environ.get("CI") else 3.0
+    #
+    # CPU time still stretches on an oversubscribed box (two hardware threads
+    # on one core, a clock that drops under load): 6 of 10 loaded full runs
+    # crossed 3 s for a dome that takes 1.4 s idle (#1119). The budget moves
+    # with the measured load factor; what it bounds does not.
+    budget = (6.0 if os.environ.get("CI") else 3.0) * load
     assert elapsed < budget, f"{elapsed:.2f}s exceeded the {budget:.0f}s budget"
 
 

@@ -160,10 +160,20 @@ def test_pulses_in_a_train_are_one_cadence_apart(rig):
     rig.client.post("/api/mount/pulse-probe")
     assert _wait(lambda: _result_file(rig.tmp) and _idle(rig))
     starts = [t for c, t in rig.link.sent_at if c == "Mw"]
+    stops = [t for c, t in rig.link.sent_at if c == "Qw"]
     # starts[0] is the single pulse; the train is starts[1:4].
     train = starts[1:4]
     assert len(train) == 3
-    assert 0.27 <= train[2] - train[0] <= 0.37, train
+    # No start comes earlier than one cadence after the one before it, on any
+    # box. How much LATER it comes is the load (a fixed 0.37 s ceiling on the
+    # span failed under CPU burners, #1119), so the span has no upper bound.
+    assert train[2] - train[0] >= 0.27, train
+    # Start to start, not end to start (MUTANT 4 waits the cadence after each
+    # pulse's STOP): the next start follows the previous stop by LESS than a
+    # cadence, because the pulse itself counted towards it. A cadence taken
+    # after the stop puts every one of the gaps at a cadence or more.
+    gaps = [train[i + 1] - stops[i + 1] for i in range(2)]
+    assert min(gaps) < 0.15, (gaps, train, stops[1:4])
 
 
 @pytest.mark.parametrize("why", ["running", "recovering", "armed", "guiding",

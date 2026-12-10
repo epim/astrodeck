@@ -56,6 +56,15 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def sha256_file(path: Path, chunk: int = 1024 * 1024) -> str:
+    """The digest of a file read a chunk at a time: an exported image is hundreds of MB (#1155)."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(chunk), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 TEXT_SUFFIXES = {".txt", ".md", ".tsv", ".csv", ".json", ".rst"}
 TEXT_NOTICE_NAME = re.compile(r"(?:license|licence|notice|copying)(?:[-._].*)?", re.I)
 
@@ -536,7 +545,7 @@ def image_main(args) -> int:
     credits_bytes = args.credits.read_bytes()
     findings, report = audit_image(image, json.loads(credits_bytes))
     report.update({
-        "artifact_sha256": sha256(image.read_bytes()), "findings": findings, "cleared": not findings,
+        "artifact_sha256": sha256_file(image), "findings": findings, "cleared": not findings,
         "scope": "Only this image filesystem as exported: installed Python distributions, the native wheel and the "
                  "base-image release. Other apt packages, the base image's own licence texts and anything outside "
                  "a Python distribution require separate evidence.",
@@ -581,7 +590,7 @@ def main(argv=None):
     errors += findings
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps({
-        "artifact_sha256": sha256(archive.read_bytes()), "files": records,
+        "artifact_sha256": sha256_file(archive), "files": records,
         "findings": errors, "cleared": not errors,
         "scope": "Only this local tarball. ASTAP, dependency wheels, native wheels, other executables and containers require separate evidence.",
     }, indent=2) + "\n", encoding="utf-8")
