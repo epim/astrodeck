@@ -120,20 +120,41 @@ def test_connect_rig_unknown_override_backend_is_422(client):
     assert r.status_code == 422, r.text
 
 
-def test_connect_rig_primary_derived_role_is_accepted(client):
+def test_connect_rig_primary_derived_role_is_accepted(client, monkeypatch):
     """A ``nina`` primary that resolves ``switch`` from the primary (NOT an
     explicit override) must NOT be rejected - the reject-rule is explicit-only.
 
     NINA is host-based; the orchestrator degrades a per-role open failure rather
     than raising, so this asserts the request is ACCEPTED (no 422 / 502), not
-    that NINA is reachable in the test environment."""
-    c, _ = client
+    that NINA is reachable in the test environment.
+
+    Hermetic (#1437): the registry is loaded here, the way the app loads it
+    (selected alone the test used to meet an empty one), and the hub's NINA
+    rig builder (the one ``NinaBackend.open`` imports when the request names no
+    builder of its own) is replaced by one that refuses at once, so no connection
+    attempt leaves the process. The refusal is what a closed port gives, with
+    none of the network's time: the test used to take 0.16 s to 134 s by
+    machine and failed at the registry when selected alone."""
+    import astrodeck.devices.backends  # noqa: F401 - registration side-effect
+    import astrodeck.devices.nina as nina_mod
     from astrodeck.devices.backend import get_backend
+    from astrodeck.devices.base import DeviceError
+
+    dialled: list[tuple[str, int]] = []
+
+    async def refuse(host, port, *args, **kwargs):
+        dialled.append((host, port))
+        raise DeviceError("NINA refused (test double: no connection attempted)")
+
+    monkeypatch.setattr(nina_mod, "build_nina_rig", refuse)
+    c, _ = client
     assert "switch" in get_backend("nina").roles  # premise: nina fills switch
     r = c.post("/api/connect/rig", json={"primary": "nina", "roles": {}})
     assert r.status_code == 200, r.text
     body = r.json()
     assert "results" in body and "backend_links" in body
+    assert dialled, "the request never reached the NINA rig builder"
+    assert not any(rr["ok"] for rr in body["results"]), body["results"]
 
 
 # --------------------------------------------------------- GET /discover/{backend}

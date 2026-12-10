@@ -375,6 +375,12 @@ class SimRig:
         # opt-in idiom). ``SimCoverCalibrator.calibrator_on`` sets it; the camera
         # render (below) reads it.
         self.flat_illumination = 0.0
+        # Multiplier on the camera's sky-background term (8 to 22 ADU/s at gain
+        # 0). 1.0 by default, so every existing render is byte-identical. At 1.0
+        # a 30 s exposure (the flat solver's longest) tops out under 800 ADU, so
+        # a twilight-sky flat can never meter to a target of a few thousand; a
+        # test of that path sets it to a twilight-sized value (#1395).
+        self.sky_brightness_scale = 1.0
 
     # ---------------------------------------------- RA drift while not tracking
     #
@@ -801,17 +807,32 @@ class SimCamera(Camera):
             img += self._render_stars(h, w, seconds, gain, binning, rng)
             # gentle sky background gradient
             yy = np.linspace(0, 1, h)[:, None]
-            img += (8.0 + 14.0 * yy) * seconds * (1 + gain / 200.0)
+            # The sky comes through the wheel like the stars do (#1395), so the
+            # blackout carrier (slot 7) renders a black frame, not bias plus sky.
+            img += ((8.0 + 14.0 * yy) * seconds * (1 + gain / 200.0)
+                    * self.rig.sky_brightness_scale * self._filter_throughput())
         # PRO-5 flat panel: a uniform, exposure-linear term so the sim panel
         # is OBSERVABLE (turning it on brightens frames, letting the ADU
         # solver converge end to end). Gated on the opt-in knob so a rig that
         # never touches the panel renders byte-identically to before. The panel
         # is on the scope, so it lights the frame wherever the tube points and
-        # whether or not the mount is parked (#1395).
+        # whether or not the mount is parked (#1395). It reaches the sensor
+        # through the wheel like any light: scaled by the slot's transmission,
+        # so the blackout carrier (slot 7) passes none of it, and by the gain,
+        # as the sky term is (#1395).
         if light and self.rig.flat_illumination > 0:
-            img += self.rig.flat_illumination * seconds
+            img += (self.rig.flat_illumination * seconds * self._filter_throughput()
+                    * (1 + gain / 200.0))
 
         return np.clip(img, 0, 65535).astype(np.uint16)
+
+    def _filter_throughput(self) -> float:
+        """Fraction of the light the wheel's current slot passes. A slot outside
+        the table is a bug worth seeing as a black frame, not a wrap onto
+        luminance (the rule ``_render_stars`` applies)."""
+        _tx = self.rig.filter_transmission
+        _slot = self.rig.filter_slot
+        return _tx[_slot] if 0 <= _slot < len(_tx) else 0.0
 
     def _render_stars(self, h: int, w: int, seconds: float, gain: int,
                       binning: int, rng: np.random.Generator) -> np.ndarray:
@@ -1784,7 +1805,8 @@ class SimFilterWheel(FilterWheel):
         # would make the Capture screen's pulse untestable off hardware.
         self._moving = True
         try:
-            await asyncio.sleep(0.4 * min(moves, len(self.filter_names) - moves or 1))
+            await asyncio.sleep(_sim_delay(
+                0.4 * min(moves, len(self.filter_names) - moves or 1)))
             self.rig.filter_slot = slot
         finally:
             # finally, not a trailing assignment — a cancelled filter change must

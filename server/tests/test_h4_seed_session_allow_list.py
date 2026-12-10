@@ -171,13 +171,29 @@ sys.exit(code)
 '''
 
 
+def _child_prelude() -> str:
+    """Source that gives the child the parent's shifted clock, or "" on the
+    real clock (#1458). The script reads ``time.time()`` for tonight's night
+    and this file stored its run with the parent's ``time.time()``: under
+    ``shift_clock`` the two disagree about the night at any offset that puts
+    them on different sides of a local noon, and the script refuses the run
+    it was just given. The helper is the plugin's own, loaded by path because
+    the plugin is on ``sys.path`` only when a replay asked for it."""
+    spec = importlib.util.spec_from_file_location(
+        "h4_shift_clock", Path(__file__).resolve().parent / "tools" / "shift_clock.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.child_prelude()
+
+
 def _run_seed(tmp_path: Path, install: Path, cfg: Path, cap: Path,
               *extra: str) -> tuple[subprocess.CompletedProcess, list[str]]:
     """seed_session.py under this venv against ``cfg`` and ``cap``, and every
     path under ``install`` it opened."""
     report = tmp_path / "opened.json"
     done = subprocess.run(
-        [sys.executable, "-c", SPY, str(install), str(report), str(SEED_SCRIPT),
+        [sys.executable, "-c", _child_prelude() + SPY, str(install), str(report),
+         str(SEED_SCRIPT),
          "--config-dir", str(cfg), "--capture-dir", str(cap), "--flow", FLOW,
          "--nights-ago", "1", *extra],
         capture_output=True, text=True, timeout=120, cwd=str(tmp_path))

@@ -41,6 +41,14 @@ Remove-Item Env:ASTRODECK_SHIFT_CLOCK_S, Env:PYTHONPATH
   the variable and `-p` reach every worker.
 - A value that is not a finite number (`3h`, `nan`) is a usage error, not a
   silent real-clock run.
+- A child process the test starts (`subprocess.run([sys.executable, "-c", ...])`)
+  is NOT shifted: it loads no plugin and reads the real clock, so a night or a
+  time stored by the test and judged by the child disagrees at any offset that
+  puts the two on different sides of a local noon (#1458). Prepend
+  `shift_clock.child_prelude()` to the child's `-c` source; it is empty when no
+  shift is set, so it can be called unconditionally. See
+  `test_h4_seed_session_allow_list.py::_child_prelude` for how a test that
+  cannot import the plugin by name loads it by path.
 
 ## Reading the result
 
