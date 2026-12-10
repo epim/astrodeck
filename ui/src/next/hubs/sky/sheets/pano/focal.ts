@@ -7,7 +7,7 @@
 // never f <- f x median: that applies the correction again on every ratio and the series runs away from the truth.
 // The lock fires once there are LOCK_MIN_RATIOS ratios whose MAD / median is at most LOCK_MAX_MAD_PCT. It is
 // f_lock = f_true / (1 + s_g), the focal in gyro degrees, and its sd is frozen, floored at LOCK_SD_FLOOR_PCT (S18).
-// The closure then swaps that for the ring's own scale: f_closed = f_lock x Theta_img / (T_true - Theta_gyro), good to
+// While the ring turns the tracker refreshes it (`refocus`) to the same quantity measured over the chain so far. The closure then swaps that for the ring's own scale: f_closed = f_lock x Theta_img / (T_true - Theta_gyro), good to
 // 0.139 % (0.5 degrees over 360).
 //
 // Which pairs are steady (aligned chain keyframes, |dOmega| < 2 deg/s, 0.5 s after the onset) belongs to the
@@ -15,6 +15,8 @@
 import type { FocalLike, FocalSnapshot, FocalSource, FocalState } from './types';
 
 export const LOCK_MIN_RATIOS = 5, LOCK_MAX_MAD_PCT = 3, PRIOR_SD_PCT = 20, MIN_GYRO_YAW_DEG = 6, CLOSED_SD_PCT = 0.139, LOCK_SD_FLOOR_PCT = 0.55;
+/** A refreshed lock is within this factor of the lock it replaces, either way. */
+export const REFOCUS_MAX_FACTOR = 1.25;
 
 /** A normal distribution's sd is 1.4826 x its MAD. */
 const MAD_TO_SD = 1.4826;
@@ -89,6 +91,19 @@ export class FocalEstimator implements FocalLike {
   /** Back to a `snapshot`: the ratios are not part of it, they do not change after the lock. */
   restore(s: FocalSnapshot): void {
     this.measure = s.measure; this.lockedAt = s.lockedAt; this.best = s.best; this.phase = s.phase; this.sd = s.sd;
+  }
+
+  /** The lock refreshed while the ring turns (#1201 stage 2b, #1341): the tracker re-measured the chain's edges at a trial focal until the image
+   *  yaw of the image-led steps equals the gyro's over the same steps, which is the lock's own definition (f_true / (1 + s_g), the focal in gyro
+   *  degrees) formed over a long baseline in place of five spans of ten degrees. It is what the ring's closure then starts from, and `closeLoop`
+   *  works from it, so it replaces the locked value (`lockedAt`) as well as the focal LK runs at. Only a locked focal, and a finite value within
+   *  REFOCUS_MAX_FACTOR of the one it replaces, either way: a larger move is a failed fit, not a refresh. The sd is the lock's, unchanged. */
+  refocus(fNorm: number): void {
+    if (this.phase !== 'locked') throw new RangeError(`refocus in state ${this.phase}`);
+    if (!(Number.isFinite(fNorm) && fNorm > this.measure / REFOCUS_MAX_FACTOR && fNorm < this.measure * REFOCUS_MAX_FACTOR)) {
+      throw new RangeError(`refocus(${fNorm}) is not within a factor of ${REFOCUS_MAX_FACTOR} of the lock`);
+    }
+    this.best = this.measure = this.lockedAt = fNorm;
   }
 
   /** The closure of 4.8. thetaImgDeg is the composed image yaw over the image-led steps (W_yaw >= 0.5) and thetaGyroDeg

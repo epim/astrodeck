@@ -407,10 +407,10 @@ the hosted runners.
 
 {"schema":1,"case_id","input_hash","app_commit","profile",
  "panorama":{"width","height","mode","note"|null},
- "landmarks":{"expected","found","omitted":[ids],"duplicated":[ids],"slivers","spurious","errors_deg":{"median","p95","p99","max"},
+ "landmarks":{"expected","found","omitted":[ids],"duplicated":[ids],"marginal":[ids],"slivers","spurious","errors_deg":{"median","p95","p99","max"},
               "per_landmark":[{"id","observable","truth":{"az","alt"},"measured":{"az","alt"}|null,"error_deg"|null,"expected_px",
-                               "status":"found"|"omitted"|"duplicate"|"sliver"|"not_observable",
-                               "in_footprint","blob_px"|null,"floor_px"|null (the last three on a pan route only)}]},
+                               "status":"found"|"omitted"|"duplicate"|"marginal"|"sliver"|"not_observable",
+                               "in_footprint","blob_px"|null,"floor_px"|null,"marginal" (the last four on a pan route only)}]},
  "horizon":{"truth_bins":3600,"measured_bins","measured_resolution_deg","signed_error_deg":{"median","p95","max"},
             "false_open_sr","false_blocked_sr","unresolved_sr","note",
             "obstacles":[{"id","truth_alt_peak","deficit_median","deficit_p95",
@@ -467,13 +467,13 @@ is near no landmark of its colour is `spurious`.
 - `per_landmark` carries all 52 landmarks in `landmarks.json` order, each with
   its `observable` flag and `expected_px`, the raster cells its disc should
   cover at its own altitude. Its `status` reconciles with the aggregates
-  exactly: `found`, `omitted` and `duplicate` are the observable landmarks and
-  are counted by `found`, `omitted` and `duplicated`; `sliver` is a
+  exactly: `found`, `omitted`, `duplicate` and `marginal` are the observable
+  landmarks and are counted by `found`, `omitted`, `duplicated` and `marginal`; `sliver` is a
   non-observable landmark a blob was matched to and is counted by `slivers`;
   `not_observable` is the rest. `expected`, `found`, `omitted`, `duplicated`
   and `errors_deg` cover only the observable landmarks.
   On a pan route a row also carries `blob_px` and `floor_px` (#1416),
-  reported and gated by nothing (the issue stays open). `blob_px` is the pixel
+  `blob_px` is the pixel
   count of the blob the status rests on: the nearest counted blob when there is
   one; otherwise the nearest blob that was under the size floor and so not
   counted (a landmark scored `omitted` for a blob of 4 pixels against a floor
@@ -486,8 +486,16 @@ is near no landmark of its colour is `spurious`.
   of where the blob sits, not a function of this landmark's own `expected_px`.
   With no blob it is the same floor at the landmark's own altitude, and null
   only when its colour is unknown. A blob under the floor is attributed to the
-  landmark it is nearest and is neither counted, nor `spurious`, nor
-  changes any status. The margin is `blob_px / floor_px`; no ratio is written.
+  landmark it is nearest and is neither counted nor `spurious`. The margin is
+  `blob_px / floor_px`; no ratio is written. A pan-route row also carries
+  `marginal` (#1416, ruled): true for an observable landmark whose `blob_px`
+  is within `MARGINAL_BAND` (0.5) of `floor_px` either way, so the verdict rests on
+  a size the pose moves by a fraction of a degree (the chart yard's RF2 went from 6
+  pixels, 1.49 times a floor of 4.017, to 4, 0.996 times, on a pose change of 0.2
+  degree). A landmark that would be `omitted` and is marginal has status `marginal`
+  and is listed in `landmarks.marginal`, not in `omitted`, so `no_omissions` does
+  not turn on it; one that was counted stays `found`, is graded, and says
+  `marginal: true`. A landmark with under half the floor, or no blob, is `omitted`.
 - A landmark whose centre is occluded can still show a clipped sliver of its
   disc, whose centroid is not its direction. That sliver is neither credited
   nor blamed and it is not `spurious`; `slivers` is how many there were.
@@ -968,7 +976,12 @@ which scanners exist.
 
 - `panorama.png`: unchanged.
 - `horizon.json`: version 1 for `legacy`, version 2 for `pano`:
-  `{"version":2,"interpolation":"linear-wrap","profile_bins":720,"profile":[720],"profile_traced":[720, null where none],"profile_state":[720],"points":[{"az","alt"}],"tau","bins":720,"uncertain_bins":[..]}`.
+  `{"version":2,"interpolation":"linear-wrap","profile_bins":720,"profile":[720],"profile_traced":[720, null where none],"profile_state":[720],"points":[{"az","alt"}],"tau","bins":720,"uncertain_bins":[..],"hedge_deg"}`.
+  `hedge_deg` (#1058) is the strip the scan hedged its Measured edges by, in degrees (0 or absent: none).
+  Within it of a taller Measured edge a bin publishes the taller altitude, and within it of a Tall, Unknown or
+  Low bin a bin is Low, closed at 90 with the traced altitude as the suggestion. The scorer grades a Measured sample
+  against the band from its own truth up to the truth's maximum over the strip (a raise within the strip is the
+  claim, not an error); below the truth, or above the strip's maximum, it is an error as it always was.
   `profile` is the published altitude per bin and `profile_traced` the traced
   one. `profile_state` is the `BinState` of each bin: 0 Measured, 1 Low,
   2 Unknown, 3 Tall, 4 Overhead (reserved), 5 Edited, 6 Kept. `uncertain_bins`
@@ -1331,7 +1344,7 @@ Definitions the gates share:
 | `never_below_profile` | the polyline is at or above `profile` at both ends of every bin and at every vertex inside one (1e-6) | every version 2 horizon |
 | `measured_is_honest` | p99 of the same error is below 2.0, and the same empty rule | every version 2 horizon |
 | `measured_share` | at least 85 % of the expected bins are Measured or Edited | `daylight` and `still_pivot` |
-| `unknown_where_unobservable` | at most 5 % of the not-visible bins are Measured | every case with `visibility.json` |
+| `unknown_where_unobservable` | no not-visible bin farther than 5 bins (2.5 degrees) from a visible one is Measured (`deep` is 0, #1417; the bins within 5 of a visible one are a fringe the strip hedge also covers, and are reported, not counted) | every case with `visibility.json` |
 | `no_unresolved_boundary` | zero Low, Unknown or Tall bins; the legacy rule (zero unresolved solid angle) for a version 1 horizon | `fully_observable` for version 2; every case for version 1 |
 | landmark gates | the legacy gates; a landmark is expected if the legacy `observable` flag says so AND its disc, grown by 1.5 degrees, lies inside the footprint region. The region comes from the route's frusta and the truth poses, never from the scanner's alpha. `per_landmark` rows gain `in_footprint`, and `blob_px` and `floor_px` (the blob the status rests on and the floor it was held to, #1416: reported, gated by nothing) | every case; footprint rule on pan routes |
 | `overlay_moving_p95_lt_1` | after removing one global yaw (the circular mean of reported-minus-truth forward heading over every frame with a basis) and, when the ring closed by image, the closure's own measured scale (`overlay.after_ring_scale`, below), the p95 of the largest of the `forward`, `right` and `up` angular errors over moving frames is below 1.0 | pan routes |
@@ -1357,13 +1370,16 @@ gates is exactly what graded the case. Cost is reported (`cost_ms`, from
 - in `horizon`: `version`, `states` (a count per state name), `visible_bins`,
   `empty_measured`, `error_samples`, `unresolved_bins`, `below_profile_bins`,
   `polyline_points`, `tau`, `measured_share` `{expected, settled, share}`,
-  `unknown_where_unobservable` `{not_visible, measured, share, bins}`, and `p99` in
+  `unknown_where_unobservable` `{not_visible, measured, share, bins, deep}`, and `p99` in
   `signed_error_deg`; `bins` (#1417) is `[{bin, distance_bins}]`, ascending, one
   entry per not-visible bin published Measured, `distance_bins` the circular
   distance in half-degree bins to the nearest visible bin (null when no bin is
-  visible); reported and gated by nothing, `len(bins) == measured`, the gate
-  still reads `share` alone, and a comparison of two runs is a set difference of
-  `bin`; the legacy keys keep their meaning, computed over Measured
+  visible); `len(bins) == measured`, and a comparison of two runs is a set
+  difference of `bin`. `deep` counts the bins whose distance is null or over
+  `UNOBSERVABLE_FRINGE_BINS` (5), and the gate is `deep == 0` (it read `share`
+  at 5 percent until #1417: the chart yard's 16 Measured dark bins were all
+  within 5 bins of a visible one, and a verdict that turned on one of them said
+  nothing about the scanner). `share` is still reported; the legacy keys keep their meaning, computed over Measured
   bins at the truth's own azimuths, and `measured_bins` is 720;
 - in `overlay` on a pan route: `yaw_removed_deg`, `frames_in_window`,
   `frames_with_basis`, `complete_fraction`, and, when the ring closed by image
@@ -1440,7 +1456,8 @@ gate it rules on, each with a mandatory `why`. A row holds exactly one of
 `limit_deg` (a percentile gate, `horizon_p95_lt_1` or `measured_is_honest`,
 passes at that limit instead of its own; with `tau_max_deg` the published
 line's `tau` must also be at most that, so a coarser line is not covered),
-`max_bins` (`no_unresolved_boundary` allows that many unresolved bins), or
+`max_bins` (`no_unresolved_boundary` allows that many unresolved bins),
+`min_share` (`measured_share` passes at that share, 0 to 1, instead of 0.85), or
 `known_failure: true` with the `issue` that owns the failure (the gate must
 still FAIL under its standard rule, and the case passes it for failing). A gate
 that has begun to pass makes its ruling `stale` and fails the case: the ruling
@@ -1455,11 +1472,11 @@ of a ruled gate in `gates` is the ruled verdict; `standard_gate` is what the
 unruled rule said. The HTML report lists the rulings beside the gates table.
 `treeline-pan1-41` rules three gates: `horizon_p95_lt_1` at 2.5 with `tau_max_deg`
 1.5 (the gate's 1.0 plus the 1.5 rung the 180 vertex cap forces on a canopy edge),
-`no_unresolved_boundary` at 36 bins (5 percent), and `measured_is_honest` a known
-failure of #1058: bins 273 to 275 are no longer Measured (a crown 11 degrees tall
-above them), and what is left is two bins whose edge falls inside the bin (591 and
-707), one too high (436) and the 2 to 5 degree error of canopy edges, p99 3.43
-against 2.0.
+`no_unresolved_boundary` at 170 bins and `measured_share` at 0.75 (#1058: the scan
+hedges each Measured bin within 2.5 degrees of an unresolved one to Low, which took
+the case from 30 unresolved bins and 692 Measured to 163 and 557, a share of 0.774
+against 0.85). Its `measured_is_honest` ruling, a known failure of #1058, is gone:
+with the hedge the p99 reads 1.85 against 2.0 and the ruling went stale.
 
 ### Version 2 corruptions
 

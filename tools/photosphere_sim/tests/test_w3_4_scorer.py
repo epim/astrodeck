@@ -140,13 +140,16 @@ class Rulings(unittest.TestCase):
                     score._apply_rulings(standard_gates(h), h, rulings)
 
     def test_the_treeline_case_file_rules_each_failing_gate_with_a_reason(self):
-        """#1059: the three gates that failed with no owner each have a row, with a reason and no site data."""
+        """#1059: the gates that fail on the treeline each have a row, with a reason and no site data. #1058: the scan hedges its edges, so
+        `measured_is_honest` passes and its known-failure ruling is gone (a ruling on a gate that passes is stale), and the cost of the hedge is ruled:
+        `no_unresolved_boundary` at 170 bins and `measured_share` at a floor of 0.75."""
         case = json.loads((ROOT / "cases" / "treeline-pan1-41.json").read_text(encoding="utf-8"))
         rulings = case["rulings"]
-        self.assertEqual(set(rulings), {"horizon_p95_lt_1", "measured_is_honest", "no_unresolved_boundary"})
+        self.assertEqual(set(rulings), {"horizon_p95_lt_1", "measured_share", "no_unresolved_boundary"})
         for name, row in rulings.items():
             self.assertTrue(row["why"].strip(), name)
-        self.assertEqual(rulings["measured_is_honest"]["issue"], 1058)
+        self.assertEqual(rulings["measured_share"]["min_share"], 0.75)
+        self.assertEqual(rulings["no_unresolved_boundary"]["max_bins"], 170)
         self.assertEqual(rulings["horizon_p95_lt_1"]["limit_deg"], 1.0 + rulings["horizon_p95_lt_1"]["tau_max_deg"])
 
     def test_the_scorer_applies_a_case_file_ruling_end_to_end(self):

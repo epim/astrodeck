@@ -5,7 +5,8 @@
 // loop.test.ts. The rig (synth/closureRig.ts) runs the tracker as the scanner does, over a synthetic ring with 2 deg/min
 // drift and a 2 % gyro scale error, frames carrying the simulator's sensor noise (S37).
 //
-// Four rings, each about a second:
+// Four rings, each about a second, all with the lock refresh off (`noRefresh`, #1201 stage 2b: the closure's own correction is what these grade; the
+// production default, which refreshes, is graded by lockRefresh.test.ts):
 //   * `real`, at the ring pitch of 23 degrees with a focal prior 10 % long and the real lock (T27): the whole path, and what the
 //     closure leaves after a lock that is itself good to a percent;
 //   * `level`, at pitch 0 with the focal locked at f_true / (1 + s_g) before the first frame, so that every step is image-led in
@@ -38,7 +39,7 @@ import { axisSeparationDeg, headingDeg, qinv, qmul } from '../rotation';
 import { CLOSURE_MIN_DEG, CLOSURE_RETRY_MAX_DEG } from '../loop';
 import type { Keyframe, Quat } from '../types';
 import { makeSynthScene } from './synth/synth';
-import { NoRefocal, SG, SpyFocal, lockedAt, run, worstYawError, wrap180, yawError } from './synth/closureRig';
+import { NoRefocal, SG, SpyFocal, lockedAt, noRefresh, run, worstYawError, wrap180, yawError } from './synth/closureRig';
 import type { Run } from './synth/closureRig';
 
 // A failing case is reported and the file carries on, so a mutant shows every case it turns red (the pattern of align.test.ts).
@@ -54,16 +55,16 @@ const spyOf = (r: Run) => r.focal as SpyFocal;
 
 /** An exposure that drifts 0.2 to 0.4 % a keyframe, per channel, as an auto-exposure does (T27's). */
 const EXPOSURE = (n: number): [number, number, number] => [1 + 0.004 * n, 1 + 0.003 * n, 1 + 0.002 * n];
-const real = run({ priorScale: 1.1, frameGain: EXPOSURE, makeFocal: p => new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }) });
-const level = run({ priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, makeFocal: p => lockedAt(new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })) });
+const real = run({ priorScale: 1.1, frameGain: EXPOSURE, makeTracker: noRefresh, makeFocal: p => new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }) });
+const level = run({ priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, makeTracker: noRefresh, makeFocal: p => lockedAt(new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })) });
 /** The camera stalls for 35 degrees of the turn, from azimuth 60 to 95: the sensors keep running and the tracker sees the axis jump,
  *  so the keyframes are not evenly spaced and a share by keyframe index differs from a share by angle. */
 const stalled = (_frame: number, q: Quat) => { const h = headingDeg(q); return h > 60 && h < 95; };
-const held = run({ priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, skip: stalled, makeFocal: p => lockedAt(new NoRefocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })) });
+const held = run({ priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, skip: stalled, makeTracker: noRefresh, makeFocal: p => lockedAt(new NoRefocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })) });
 
 /** A 100-degree blank sector in the middle of the ring, where the gyro places the keyframes: about a fifth of the turn is gyro-led. */
 const gapped = run({
-  scene: makeSynthScene({ seed: 3, blankSectors: [[150, 250]] }), priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 },
+  scene: makeSynthScene({ seed: 3, blankSectors: [[150, 250]] }), priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, makeTracker: noRefresh,
   makeFocal: p => lockedAt(new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })),
 });
 

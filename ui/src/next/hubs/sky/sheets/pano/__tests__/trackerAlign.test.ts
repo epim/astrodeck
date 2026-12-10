@@ -332,7 +332,11 @@ test('the lock re-solves, re-fuses and repaints through pump: one clear, every k
   assert.equal(ring.pendingAtLock, ringLock.kf + 1, 'every keyframe so far is pending at the lock');
   assert.ok(ring.pendingAtLock <= 13, `${ring.pendingAtLock} slices to repaint`);
   // WP 16.2: was 2. The closure is applied provisionally at the closing commit and again, settled, a few dozen frames later: a clear for each.
-  assert.equal(ring.clears, 3, 'the raster is cleared once for the lock, once for the provisional closure and once for the settled one');
+  // #1201 stage 2b: and a clear for each lock refresh that was adopted (90, 180 and 270 degrees turned; one that finds the lock already at the
+  // gyro-degree focus writes nothing).
+  const adopted = ring.tracker.lockRefreshes.filter(x => x.why === 'adopted').length;
+  assert.ok(adopted >= 1, `the ring refreshed its lock ${adopted} times`);
+  assert.equal(ring.clears, 3 + adopted, 'the raster is cleared once for the lock, once for each adopted refresh, once for the provisional closure and once for the settled one');
   assert.equal(ring.tracker.pendingSlices, 0, 'drained');
   assert.ok(ring.tracker.coveredDeg >= 300, `${ring.tracker.coveredDeg} degrees painted after the repaint`);
   assert.equal(ring.tracker.log.filter(x => x.detail === 'focal-lock').length, 1);

@@ -142,8 +142,9 @@ class LandmarkFloor(unittest.TestCase):
         before = main["scores"]
         name = self.lowest_found()
         old = rows_by_id(before)[name]
-        count = max(1, int(old["floor_px"]) - 1)
-        self.assertLess(count, old["floor_px"])
+        # Under the band (#1416): a count in the band, between half the floor and the floor, is `marginal`, not `omitted`.
+        count = max(1, int((1 - score.MARGINAL_BAND) * old["floor_px"]) - 1)
+        self.assertLess(count, (1 - score.MARGINAL_BAND) * old["floor_px"])
         scores = self.edited(name, count)
         row = rows_by_id(scores)[name]
         self.assertEqual(row["status"], "omitted")
@@ -305,14 +306,14 @@ class UnobservableBins(unittest.TestCase):
         self.assertEqual(block["measured"], 2)
         self.assertEqual(block["not_visible"], len(dark))
         self.assertAlmostEqual(block["share"], block["measured"] / block["not_visible"], places=9)
-        self.assertTrue(block["share"] <= score.GATE_MEASURED_AT_UNOBSERVABLE)
+        self.assertEqual(block["deep"], 0, "both bins are within the fringe of a visible one (#1417)")
         self.assertIs(scores["gates"]["unknown_where_unobservable"], True)
 
     def test_the_ideal_result_has_an_empty_list_and_the_verdicts_are_the_ideals(self):
-        """The shape of the block is pinned: the three keys it always had, in their order, and `bins` last."""
+        """The shape of the block is pinned: the three keys it always had, in their order, then `bins`, then `deep` (#1417)."""
         scores = sp.shared()["main"]["scores"]
         block = scores["horizon"]["unknown_where_unobservable"]
-        self.assertEqual(list(block), ["not_visible", "measured", "share", "bins"])
+        self.assertEqual(list(block), ["not_visible", "measured", "share", "bins", "deep"])
         self.assertEqual(block["bins"], [])
         self.assertEqual(block["measured"], 0)
         self.assertEqual(list(scores["gates"]), MAIN_GATE_KEYS)

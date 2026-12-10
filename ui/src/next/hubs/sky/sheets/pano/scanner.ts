@@ -23,7 +23,7 @@ import { CameraSource, cameraErrorText } from './cameraSource';
 import { CUE_TEXT, ERROR_TEXT, fill } from './copy';
 import { FocalEstimator, PRIOR_SD_PCT } from './focal';
 import { TRACE, tracer } from './horizon/horizonTrace';
-import { binProfile, mergeKept } from './horizon/profile';
+import { binProfile, hedgeProfile, hedgeStripDeg, mergeKept } from './horizon/profile';
 import { conservativePolyline } from './horizon/simplify';
 import { liveFrameMesh } from './liveFrame';
 import { PoseTrack } from './poseTrack';
@@ -640,6 +640,7 @@ export class PanoramaScanner implements ScannerLike {
         // reported (s_g = T_gyro / T_true - 1, as coarse as the lock). Null on a ring that closed by gyro or not at all.
         closurePct: closure ? (closure.fClosed / closure.fLock - 1) * 100 : null, gyroScale: closure ? closure.gyroScale : null,
         ultraWideSuspected: this.focal.state !== 'prior' && shortFov > 60,
+        lockRefreshes: this.tracker.lockRefreshes.map(x => ({ ...x })),
       },
       loop: copyLoop(this.tracker.loop),
       north: this.result !== null ? this.result.north : this.track.north.estimate(this.corrYawAt),
@@ -912,12 +913,13 @@ export class PanoramaScanner implements ScannerLike {
     // 3-6. The tracer, the bins, the O1 merge, the polyline.
     const columns = tracer.extract(this.pano, { focalSdPct: this.focal.sdPct, axisAltDeg: this.axisAltDeg() });
     guardPartialScan(columns, this.observedColumns());
-    const draft = mergeKept(binProfile(columns), previous);
+    const hedgeDeg = hedgeStripDeg(north ? north.sigmaDeg : null);
+    const draft = mergeKept(hedgeProfile(binProfile(columns), hedgeDeg), previous);
     const line = conservativePolyline(draft.alt, 180, draft.state);
     // 7. The PNG.
     const png = this.pano.toPNG(document.createElement('canvas'));
     return {
-      png, rgba: this.pano.rgba.slice(), draft, points: line.points, tau: line.tau, north, declinationApplied,
+      png, rgba: this.pano.rgba.slice(), draft, points: line.points, tau: line.tau, hedgeDeg, north, declinationApplied,
       focal: { state: this.focal.state, sdPct: this.focal.sdPct, shortFovDeg: shortFovDeg(this.focal.fBest) },
       loop: copyLoop(this.tracker.loop), extractor: 'tracer', partial: !this.tracker.loop.closed, endedBy,
       error: this.errorText(),

@@ -57,8 +57,8 @@ from .scene import load as load_scene
 # both looked right.
 from .score import (PANORAMA_ALT_SPAN, PANORAMA_ALT_TOP, PANORAMA_HEIGHT,
                     PANORAMA_WIDTH, PROFILE_BIN_DEG, STATE_LOW, STATE_MEASURED,
-                    STATE_TALL, first_line_per_frame, global_yaw_deg,
-                    rotate_about_up)
+                    STATE_TALL, UNOBSERVABLE_FRINGE_BINS, first_line_per_frame,
+                    global_yaw_deg, rotate_about_up)
 
 __all__ = ["render"]
 
@@ -604,6 +604,7 @@ def _summary_table(scores: dict) -> str:
     rows = [
         ("landmarks", f'expected {landmarks["expected"]}, found {landmarks["found"]}, '
                       f'omitted {len(landmarks["omitted"])}, '
+                      f'marginal {len(landmarks.get("marginal", []))}, '
                       f'duplicated {len(landmarks["duplicated"])}, '
                       f'slivers {landmarks["slivers"]}, spurious {landmarks["spurious"]}'),
         ("landmark error (deg)",
@@ -690,7 +691,8 @@ def _version2_rows(scores: dict) -> list:
         if dark is not None:
             rows.append(("Measured where nobody could see",
                          f'{dark["measured"]} of {dark["not_visible"]} not-visible bins '
-                         f'({_num(dark["share"], 4)})'))
+                         f'({_num(dark["share"], 4)}), {dark["deep"]} deeper than '
+                         f'{UNOBSERVABLE_FRINGE_BINS} bins from a visible one'))
     if "footprint_fraction_covered" in coverage:
         rows.append(("coverage of the claimed footprint",
                      f'{_num(coverage["footprint_fraction_covered"], 4)}, against '
