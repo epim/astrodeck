@@ -124,14 +124,14 @@ def test_keys_do_not_share_a_baseline():
 
 def test_the_reference_stays_with_the_sky_a_slow_decline_started_from():
     """A median would follow a fall down; the high percentile does not. The
-    window holds the early clear frames, so a frame at 0.58 is still low after
+    window holds the early clear frames, so a frame at 0.52 is still low after
     twenty accepted frames that eased from 1.0 to 0.72 (against their median
-    it would be 0.68, not low)."""
+    it would be 0.61, not low; the bar is 0.60 since the 2026-12-09 replay)."""
     from astrodeck.sequence import transparency as tr
     base = tr.TransparencyBaseline()
     for k in range(20):
         base.add("k", _info(200, 30000.0 * (1.0 - 0.015 * k)))
-    assert base.judge("k", _info(200, 30000.0 * 0.58)).low is True
+    assert base.judge("k", _info(200, 30000.0 * 0.52)).low is True
 
 
 # ------------------------------------------------------- the real frame loop
