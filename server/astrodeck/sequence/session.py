@@ -252,6 +252,17 @@ class Session(BaseModel):
     # build that predates the field ignores the key, and a file without it
     # reads as empty.
     last_stop: dict[str, Any] = Field(default_factory=dict)
+    # A DAWN STOP IS NOT A WINDOW THAT REOPENS BEFORE DUSK (#1482). The clock
+    # time before which ``resume_arm.window_open`` answers closed, written by
+    # the engine's finalize when the run ended because a target's own dawn stop
+    # closed the last window, and cleared by any other ending. A window
+    # recomputed from the clock re-anchors to TOMORROW's dawn the moment the
+    # stop has passed, so by itself it reads a stopped night as open for as
+    # long as the rig's own twilight angle says dark (a target with its own
+    # darker angle stops earlier). This is the one answer the tick, the
+    # wind-down's cooler decision and the pulse probe all read. A clock time
+    # only, never a site value. Additive, SESSION_SCHEMA still 1.
+    window_closed_until: float | None = None
     # SET ASIDE FOR TONIGHT (#189 S2, #208; spec 3.4, 5.1, 6.7). Each record
     # is ``{target_id, step_id | None, reason, night}``: a panel the group
     # driver set aside whole (step_id None) or a step the reject guard set

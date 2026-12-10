@@ -1062,17 +1062,28 @@ GOTO_NOT_ARRIVED_REASON = ("the goto did not arrive, so the tube is not on "
                            "the target")
 
 
-def _goto_missed_line(attempt: int, e: GotoNotArrived) -> str:
+def _goto_missed_line(attempt: int, e: GotoNotArrived, *,
+                      slewing: bool | None = None,
+                      tracking: bool | None = None) -> str:
     """The ONE warning for a centring slew that did not arrive (#860). The
     driver's fixed words and the separation, never a coordinate. It avoids
     "plate" beside "solve", a pair the UI humanizer no longer reads (#961).
-    At most 126 characters."""
+
+    ``slewing`` and ``tracking`` (#1483) are what the mount said the moment
+    the goto was judged finished, as yes or no and nothing else, so a goto
+    that stopped short can be told from one judged finished while it was
+    still moving. None (the mount could not be asked) leaves the clause out.
+    At most 160 characters."""
     r = e.residual_deg
     fig = (f", {r:.2f} deg off"
            if isinstance(r, (int, float)) and not isinstance(r, bool)
            and math.isfinite(r) else "")
+    state = "".join(
+        f"; {what} {'yes' if flag else 'no'}"
+        for what, flag in (("slewing", slewing), ("tracking", tracking))
+        if flag is not None)
     return (f"centering attempt {attempt}: the goto did not arrive "
-            f"({e.reason}{fig}); solving where it stopped")
+            f"({e.reason}{fig}{state}); solving where it stopped")
 
 
 def _sync_reply_words(code: str) -> str:
@@ -9767,6 +9778,19 @@ class Hub:
         self._pointing_reason = "the mount has moved since the last plate solve"
         self._solved_pointing = None
 
+    @staticmethod
+    async def _ask_flag(ask) -> bool | None:
+        """One yes/no question of the mount, or None when it cannot be asked
+        (a link that failed, an answer that is not a bool). Only for a log
+        clause: it never raises and never moves anything."""
+        try:
+            answer = await ask()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - evidence for a log line only
+            return None
+        return answer if isinstance(answer, bool) else None
+
     async def _retrack_after_missed_goto(self, tel: Telescope,
                                          where: str) -> None:
         """Turn tracking back on after a goto that did not arrive (#860).
@@ -10165,7 +10189,13 @@ class Hub:
                     return {"centered": False,
                             "error_arcmin": (last_err or 0) * 60 if last_err else None,
                             "attempts": attempt, "aborted": True} | _rot_keys | arrival_keys
-                bus.log("warning", _goto_missed_line(attempt, missed), "mount")
+                # What the mount says NOW, before the re-track below changes
+                # it: yes or no, best effort, never a position (#1483).
+                slewing_now = await self._ask_flag(tel.is_slewing)
+                tracking_now = await self._ask_flag(tel.get_tracking)
+                bus.log("warning",
+                        _goto_missed_line(attempt, missed, slewing=slewing_now,
+                                          tracking=tracking_now), "mount")
                 await self._retrack_after_missed_goto(
                     tel, f"centering attempt {attempt}")
             # A plate-solve failure or timeout must DEGRADE to a raw GoTo, not
