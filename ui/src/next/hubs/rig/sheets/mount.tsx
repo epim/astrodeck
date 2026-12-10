@@ -335,6 +335,15 @@ export function MountSheet(_props: SheetProps): JSX.Element {
 
   const [sunRefusal, setSunRefusal] = useState<string | null>(null);
 
+  /** STOP THE MOUNT (#1474): `POST /api/mount/stop`, which cancels a goto or
+   *  solve in flight and zeroes both axes. The access floor is its only gate:
+   *  not the lane, not a request in flight, because its whole job is to be
+   *  pressable while the mount is moving. */
+  const stopMount = async (): Promise<void> => {
+    try { await api.post("/api/mount/stop"); }
+    catch (e) { showToast("error", (e as Error).message, { verbatim: true }); }
+  };
+
   /** Fire one of the three motions that share the `goto` lane. `arm()` runs
    *  only AFTER the server accepts: arming on a refusal would leave every mount
    *  control dead for the latch's six seconds over a request the rig never
@@ -951,6 +960,16 @@ export function MountSheet(_props: SheetProps): JSX.Element {
           than running them off the panel's right edge, which is how SOLVE +
           SYNC used to lose half its label. */}
       <div className="nx-btn-row" data-testid="mount-actions">
+        <span>
+          <ActionButton
+            kind="danger" full
+            lockedReason={base.lockedReason} onExplain={explain}
+            onPress={() => void stopMount()}
+            data-testid="mount-stop"
+          >
+            STOP MOUNT
+          </ActionButton>
+        </span>
         <span
           title={parking ? PARKING_TITLE : foreignMotion ? FOREIGN_MOTION_TITLE : undefined}
         >

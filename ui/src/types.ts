@@ -1954,6 +1954,18 @@ export interface UpdateConfig {
   last_check_ts?: number | null;
 }
 
+/** `native_engine.engine_report`: the native engine installed beside the server
+ *  against the one this release needs (#1470). `match` is null when no engine
+ *  is installed (it is optional). */
+export interface EngineReport {
+  expected: number;
+  installed: number | null;
+  status: "match" | "behind" | "ahead" | "absent";
+  match: boolean | null;
+  wheel_version: string | null;
+  message: string;
+}
+
 export interface UpdateStatus {
   current: string;
   latest: string | null;
@@ -1969,6 +1981,8 @@ export interface UpdateStatus {
   supervised?: boolean;
   can_apply?: boolean;
   apply_blocked_reason?: string;
+  /** On /api/version and /api/update/status, and on every `update` frame. */
+  engine?: EngineReport | null;
 }
 
 // ============================================================================

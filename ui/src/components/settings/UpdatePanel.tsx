@@ -31,6 +31,7 @@ import { confirmDialog } from "../ConfirmDialog";
 import { Panel, Field, Toggle } from "../ui";
 import { Segmented } from "../Segmented";
 import { Icon } from "../icons";
+import { engineLine } from "../../lib/engineBehind";
 
 const PHASE_LABEL: Record<string, string> = {
   checking: "Checking…",
@@ -278,6 +279,11 @@ export default function UpdatePanel(): JSX.Element {
           <div className="min-w-0 text-xs text-dim">
             Last checked: <span className="text-ink">{fmtTime(status?.last_check_ts)}</span>
             {status?.channel ? ` · ${status.channel}` : ""}
+            {engineLine(status?.engine) && (
+              <span className="block text-warn mt-1" data-testid="update-engine-behind">
+                {engineLine(status?.engine)}
+              </span>
+            )}
             {supervised === false && (
               <span className="block text-warn mt-1">
                 Not running under the supervisor — you can check for updates, but
