@@ -681,22 +681,21 @@ async def test_a_flat_set_keeps_its_metering_across_a_heal(
 # ------------------------------------------------------------------ day darks
 
 
-async def test_an_unhealable_drop_in_a_day_dark_ends_the_run_as_one_between_day_darks_does(
+async def test_an_unhealable_drop_in_a_day_dark_ends_the_day_darks_and_not_the_night(
         sim_hub, resume_on, monkeypatch):
     """Day darks through a real run, with the scheduler stubbed so that no light
     is shot and the night ends at once. The camera drops in the exposure of the
     second day dark and cannot be reopened.
 
-    THIS RECORDS THE ENDING AS IT IS TODAY. The heal runs wherever
-    `_run_calibration` runs, so the gate's SafetyAbort leaves `_day_darks`
-    (which re-raises it) instead of the old "day darks stopped" and the warm
-    ramp: the run ends `aborted` / `unsafe`, the same end a drop between two
-    day darks already has, and the abort's own wind-down (`on_unsafe` defaults
-    to "pause") asks for no warm ramp although the plan said
-    `warm_cooler_when_done`. Issue 1440 reports that a SafetyAbort out of the
-    day darks re-ends a night whose first wind-down had finished, and issue
-    1441 that the published state is left at running after day darks; whoever
-    corrects them changes this test with it."""
+    The heal runs wherever `_run_calibration` runs, so the gate's SafetyAbort
+    leaves `_day_darks` (which re-raises it) as the same end a drop between two
+    day darks has. That ends the DAY DARKS, not the night (#1440): the plan's
+    warm ramp is asked for first, as the plan said, and the ending the night
+    published and stored (complete, with the scheduler's own end_reason) is not
+    turned into aborted / unsafe. The abort arm still runs its own rig-safing
+    wind-down afterwards, which asks for no warm ramp (`on_unsafe` defaults to
+    "pause"). The published state is left at the night's ending (#1441).
+    """
     cam = sim_hub.devices["camera"]
     _Strand(cam, fail_calls=frozenset({2}), sticky=True)
     _cannot_reconnect(cam)
@@ -726,7 +725,7 @@ async def test_an_unhealable_drop_in_a_day_dark_ends_the_run_as_one_between_day_
     await asyncio.wait_for(eng._task, 30)
 
     assert eng._calibration_frames_done == 1, "premise: one day dark was banked"
-    assert eng.state.get("state") == "aborted", eng.state
-    assert eng.state.get("end_reason") == "unsafe"
-    assert warm_calls == [False], (
-        f"the wind-down asked for the warm ramp as {warm_calls}")
+    assert eng.state.get("state") == "complete", eng.state
+    assert eng.state.get("end_reason") == "incomplete", eng.state
+    assert warm_calls[:1] == [True], (
+        f"the plan's warm ramp was not asked for first: {warm_calls}")
