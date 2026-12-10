@@ -28,7 +28,9 @@ import { Panel, Stat } from "../ui";
 import { Icon } from "../icons";
 import { confirmDialog } from "../ConfirmDialog";
 import { BASE } from "../../lib/base";
-import { parsePlanFile, planExportFilename } from "../../lib/planFile";
+import {
+  NINA_FILE_POINTER, isNinaSequence, parsePlanFile, planExportFilename,
+} from "../../lib/planFile";
 import {
   planRowSummary, planSavedCue, planUnreadableReason, unreadablePlanDeleteBody,
 } from "../../lib/planLibrary";
@@ -242,6 +244,10 @@ export default function PlanLibraryPanel() {
   const importFile = async (file: File) => {
     try {
       const raw = parsePlanFile(await file.text());
+      if (isNinaSequence(raw)) {
+        showToast("info", NINA_FILE_POINTER);
+        return;
+      }
       await api.post("/api/plans/import", raw);
       showToast("info", "Plan imported");
       await refresh();

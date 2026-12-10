@@ -249,7 +249,8 @@ def autofocus_when(label: object) -> str:
 #: The two flow settings the quick sheet's chips write (#820, WP 4.1a): flat
 #: scalars in ``FlowGraph.settings``, outside ``FLOW_SETTINGS`` (they are no
 #: choice the editor offers) and kept by every round trip because unknown
-#: settings are. ``wizard.quick`` is the only writer. ``quickAutofocus`` False
+#: settings are. ``wizard.quick`` and the NINA sequence importer (#766,
+#: ``nina_import``, ruling 2026-12-10) are the only writers. ``quickAutofocus`` False
 #: means no sweep at each target's start; ``quickDitherEvery`` is the plan's
 #: dither cadence in frames, 0 for none. Absent, the plan is what it always was.
 QUICK_AUTOFOCUS = "quickAutofocus"

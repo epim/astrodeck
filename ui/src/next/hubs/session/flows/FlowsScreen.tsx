@@ -42,7 +42,7 @@
 // FLOWS CANVAS keeps the reason, because that control really does mean the
 // pannable surface, and a phone really cannot draw it.
 
-import { useCallback, useEffect, useMemo, useState, type JSX } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 
 import { cardMeta, cardStatus } from "../../../../components/flows/FlowLibraryCard";
 import { runBlockedReason, useFlowRunControls } from "../../../../components/flows/flowRunControls";
@@ -64,6 +64,8 @@ import {
 } from "../../../ui";
 import { useSessionCampaign } from "../crossHub";
 import { PLAN_EDITOR_PHONE_REASON } from "../sheets/planEditor";
+import { NINA_IMPORT_LABEL, useNinaImport } from "../../../../lib/ninaImport";
+import { NinaImportReview } from "./create/NinaImportReview";
 import { FlowRow, type FlowVerb } from "./FlowRow";
 import { FlowsCanvasHost } from "./FlowsCanvasHost";
 import {
@@ -186,6 +188,10 @@ export function FlowsScreen(): JSX.Element {
     if (!useStore.getState().flows.libraryLoading) void loadLibrary();
   }, [loadLibrary]);
 
+  // IMPORT NINA SEQUENCE (#766): the classic library's own logic and review
+  // sheet, so the two entries cannot drift. A draft is reviewed, then saved.
+  const nina = useNinaImport();
+  const ninaInput = useRef<HTMLInputElement>(null);
   const createReason = canCreate ? null : `Creating a flow needs ${accessPhrase("control.capture")}.`;
 
   // The hook's own `reason` narrows on whether a run is LIVE, because its button
@@ -482,7 +488,27 @@ export function FlowsScreen(): JSX.Element {
         >
           QUICK FLOW
         </Chip>
+        <Chip
+          data-testid="flows-nina"
+          lockedReason={nina.importReason}
+          onExplain={explainLock}
+          onClick={() => ninaInput.current?.click()}
+        >
+          {NINA_IMPORT_LABEL}
+        </Chip>
+        <input ref={ninaInput} type="file" accept=".json,application/json" hidden
+          tabIndex={-1} aria-label="NINA sequence file to import" data-nina-file
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void nina.pick(file);
+          }} />
       </div>
+      {nina.result && (
+        <NinaImportReview result={nina.result} fileName={nina.fileName} saving={nina.saving}
+          saveReason={nina.saveReason} onSave={() => { void nina.save(); }}
+          onCancel={nina.cancel} onExplain={nina.explain} />
+      )}
 
       <div
         role="group"
