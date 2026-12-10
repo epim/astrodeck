@@ -10807,6 +10807,20 @@ def create_app(*, bind_host: str | None = None,
             raise _err(e)
         return _spawn("rotate_to_pa", hub.sync_rotator_to_sky(body.exposure_s))
 
+    @app.post("/api/rotator-watch/acknowledge",
+              dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
+    @declare(CAP_CONTROL_CAPTURE)
+    async def rotator_watch_acknowledge():
+        """Acknowledge a latched camera-turn stop (#1387, the owner's ruling of
+        2026-12-10): the way out for a rig with no rotator, which has no Sync
+        rotator to sky. Clears the watch's latch and anchor, so the next solve
+        is taken as the angle the camera is meant to hold. MOVES NOTHING, so
+        unlike a sync it is allowed while a run is live. 409 when no stop is
+        latched."""
+        if not hub.acknowledge_camera_turn():
+            raise HTTPException(409, "no camera-turn stop is latched")
+        return {"acknowledged": True}
+
     @app.post("/api/rotator/preflight",
               dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
     @declare(CAP_CONTROL_CAPTURE)

@@ -7991,7 +7991,10 @@ class Hub:
         try:
             rot = self.devices.get("rotator")
             ra_deg = None if ra_hours is None else float(ra_hours) * 15.0
+            # A RIG WITH NO ROTATOR IS WATCHED TOO (#1387): the mechanical
+            # angle is a constant there and the solved angle alone is judged.
             obs = _rotator_watch.Observation(
+                no_rotator=rot is None,
                 exposed_at=rec["exposed_at"], pa_deg=rec["pa_deg"],
                 mechanical_deg=rec.get("mechanical_deg"),
                 pier_side=rec.get("pier_side"),
@@ -8020,9 +8023,32 @@ class Hub:
                 bus.log("warning", _rotator_watch.warn_words(v), "rotator")
             elif v.changed and v.kind == "stop":
                 bus.log("error", _rotator_watch.stop_words(v), "rotator")
+            elif v.cleared:
+                bus.log("info", _rotator_watch.CLEARED_WORDS, "rotator")
         except Exception as e:           # noqa: BLE001 - never reaches a solve
             self.say_swallowed("the camera-turn watch could not take a solve",
                                e)
+
+    def camera_turn_latched(self) -> bool:
+        """Is a camera-turn stop latched for tonight (`rotator_watch`)?"""
+        try:
+            return self.rotator_watch.verdict(
+                self._observing_night()).kind == "stop"
+        except Exception:                # noqa: BLE001 - a status read never raises
+            return False
+
+    def acknowledge_camera_turn(self) -> bool:
+        """The operator's acknowledgement of a latched camera-turn stop (#1387,
+        the owner's ruling 2026-12-10): the way out for a rig with no rotator,
+        which has no Sync rotator to sky. Clears the watch's latch and anchor,
+        so the next solve is taken as the angle the camera is meant to hold.
+        True when a stop was latched. Moves nothing."""
+        had = self.rotator_watch.acknowledge()
+        if had:
+            bus.log("info", "the operator acknowledged the camera-turn stop: "
+                            "the camera's angle is watched afresh from the "
+                            "next solve", "rotator")
+        return had
 
     def _rotator_sync_anchor(self, rot, mech_now: float) -> tuple[float, float]:
         """The ``(mechanical, offset)`` pair a SIGNED sky<->mechanical
@@ -11154,6 +11180,10 @@ class Hub:
         # it is read through the offset that calibration sets; this says WHEN
         # the sky last confirmed it, and why it did not when it did not.
         out["sky_angle"] = getattr(self, "last_sky_angle", None)
+        # Whether a camera-turn STOP is latched (#1333, #1387): a boolean, so
+        # the UI can offer "Acknowledge camera turn" only while there is
+        # something to acknowledge. Nothing site-derived.
+        out["camera_turn"] = {"latched": self.camera_turn_latched()}
         out["busy"] = self.busy_label                  # reliability: busy-aware stale
         # The SAME set busy_label collapses into one word, published unreduced.
         #

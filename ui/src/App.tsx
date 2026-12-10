@@ -17,6 +17,7 @@ import { Icon, type IconName } from "./components/icons";
 import { Led } from "./components/ui";
 import ConnectionBanner from "./components/ConnectionBanner";
 import SunWatchBanner from "./components/SunWatchBanner";
+import CameraTurnBanner from "./components/CameraTurnBanner";
 import { getResumeArm } from "./api/sessions";
 import HealthLeds from "./components/HealthLeds";
 import RoleBadge from "./components/RoleBadge";
@@ -755,6 +756,9 @@ export default function App() {
         {/* The sun watch is blind or standing down (#894): the tube has no
             protection from the Sun and nothing else on screen said so. */}
         <SunWatchBanner />
+        {/* The camera turned with no rotator command and imaging is stopped
+            for the night (#1387): the one action is to acknowledge it. */}
+        <CameraTurnBanner />
 
         {/* ARMED-AND-WAITING banner. Same shape and same slot as the run
             banner below - an armed run is the other half of "something is

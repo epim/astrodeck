@@ -63,9 +63,19 @@ turn from geometry, and that observation is NOT WATCHED.
 NOT WATCHED. A guard that rides a measurement stops with it. Each state with
 no measurement, and what is said:
 
-* no rotator connected or its mechanical angle unread at the exposure: the
-  observation is skipped (``unwatched``), the anchor is untouched. The engine
-  says once per run that the camera's angle is not watched.
+* a rotator connected whose mechanical angle was unread at the exposure: the
+  observation is skipped (``unwatched``), the anchor is untouched.
+* NO ROTATOR at all (#1387): WATCHED, on the solved angle alone.
+  ``Observation.no_rotator`` takes the mechanical angle as a constant (0), so
+  the offset the solve implies moves exactly as the solved angle does. A camera
+  fixed to a focuser can unscrew or be dragged by a cable as one on a rotator
+  can. Everything above holds unchanged (anchor, pier side, polar allowance,
+  warn then stop, latch). What clears a latched stop there is no "Sync rotator
+  to sky": a later solve that agrees with the angle the watch held before the
+  turn (within ``WARN_CLEAR_DEG`` plus the polar allowance) clears it and
+  re-anchors, or the operator's acknowledgement (``acknowledge``). A rotator
+  connected or removed between two solves is a different ``rotator_id``: a
+  re-anchor.
 * saved-frame solving off: only the centring, re-centre and rotate solves
   observe. The engine says so once per run.
 * a solve that failed, was skipped, or was dropped: nothing arrives. The
@@ -250,6 +260,9 @@ class Observation:
     command_at: float | None = None
     #: The observing night key (a latched stop expires when it changes).
     night: str = ""
+    #: True when the rig has NO rotator (#1387): the mechanical angle is a
+    #: constant and ``mechanical_deg`` is not read.
+    no_rotator: bool = False
 
 
 def polar_allowance_deg(anchor: Observation, obs: Observation, *,
@@ -329,6 +342,12 @@ class Verdict:
     last_exposed_at: float | None = None
     #: The observing night the verdict was reached on.
     night: str = ""
+    #: True when the watch ran on a rig with no rotator (the words change:
+    #: there is no Sync rotator to sky to press).
+    no_rotator: bool = False
+    #: True on the observation that cleared a latched stop because the solve
+    #: agrees with the angle held before the turn (no-rotator rigs only).
+    cleared: bool = False
 
 
 def _polar_clause(v: Verdict) -> str:
@@ -352,11 +371,23 @@ def warn_words(v: Verdict) -> str:
 
 
 def stop_words(v: Verdict) -> str:
+    if v.no_rotator:
+        return (f"the camera turned {v.drift_deg:.1f} deg in "
+                f"{_span(v.minutes)}: its sky angle went PA "
+                f"{v.from_pa:.1f} -> {v.to_pa:.1f} and this rig has no "
+                f"rotator to explain it.{_polar_clause(v)} Imaging is "
+                f"stopped for tonight and the mount's tracking is stopped; a "
+                f"joint in the train may be unscrewing or a cable dragging. "
+                f"Check the camera, its coupling and the cable, then put the "
+                f"camera back at its angle and take a solve (one that "
+                f"agrees with the angle it held clears the stop), or "
+                f"acknowledge the stop.")
     return (f"the camera turned {v.drift_deg:.1f} deg in {_span(v.minutes)} "
             f"with no rotator command: its sky angle went PA "
             f"{v.from_pa:.1f} -> {v.to_pa:.1f} while the rotator held its "
             f"angle (offset {v.from_offset:.1f} -> {v.to_offset:.1f})."
-            f"{_polar_clause(v)} Imaging is stopped for tonight; a joint in "
+            f"{_polar_clause(v)} Imaging is stopped for tonight and the "
+            f"mount's tracking is stopped; a joint in "
             f"the train may be unscrewing or a cable dragging. Check the "
             f"camera, its coupling to the rotator and the cable, then press "
             f"Sync rotator to sky.")
@@ -370,6 +401,9 @@ def uncommanded_words(v: Verdict) -> str:
 
 PIER_UNREAD_WORDS = ("the camera's angle watch started again because the "
                      "mount's pier side could not be read")
+
+CLEARED_WORDS = ("the camera's sky angle is back at the angle it held before "
+                 "the stop: imaging may go on")
 
 NEAR_POLE_WORDS = ("the camera's angle is not watched for turning on this "
                    "field: it is too close to the pole, or the last "
@@ -404,6 +438,23 @@ class RotatorWatch:
         self._episode = 0
         self._standing: Verdict | None = None
         self._latched: Verdict | None = None
+
+    def acknowledge(self) -> bool:
+        """The operator's acknowledgement of a latched stop (#1387; the one
+        action a rig with no rotator has, where a rotator rig has Sync
+        rotator to sky): clear the latch, the warning and the anchor, so the
+        next solve is taken as the angle the camera is meant to hold. True
+        when a stop was latched."""
+        had = self._latched is not None
+        self._latched = None
+        self._warned = False
+        self._streak = 0
+        self._clear_streak = 0
+        self._standing = None
+        self._anchor = None
+        self._last = None
+        self._last_step = None
+        return had
 
     def _take_anchor(self, obs: Observation) -> None:
         self._anchor = obs
@@ -466,6 +517,11 @@ class RotatorWatch:
 
     def observe(self, obs: Observation) -> Verdict:
         pa = _finite(obs.pa_deg)
+        # NO ROTATOR (#1387): the mechanical angle is a constant, so the
+        # solved angle alone is watched. The observation is taken with that
+        # constant in it (the anchor reads ``obs.mechanical_deg``).
+        if obs.no_rotator:
+            obs = replace(obs, mechanical_deg=0.0)
         mech = _finite(obs.mechanical_deg)
         at = _finite(obs.exposed_at)
         if at is None or pa is None:
@@ -509,9 +565,19 @@ class RotatorWatch:
             return self._anchored(
                 obs, "the polar allowance reaches the stop limit",
                 near_pole=True, changed=True)
+        if (self._latched is not None and obs.no_rotator
+                and drift < WARN_CLEAR_DEG + allowance):
+            # A SOLVE THAT AGREES WITH THE ANGLE HELD BEFORE THE TURN clears a
+            # no-rotator rig's stop (#1387, the owner's ruling 2026-12-10):
+            # there is no Sync rotator to sky there. Re-anchored on it.
+            self._latched = None
+            return replace(self._anchored(obs, "a solve agrees with the angle "
+                                               "held before the stop"),
+                           cleared=True, no_rotator=True)
         step = self._remember(obs, implied)
         self._last_drift = drift
         base = dict(drift_deg=drift, allowance_deg=allowance, step_deg=step,
+                    no_rotator=obs.no_rotator,
                     minutes=(at - anchor.exposed_at) / 60.0,
                     episode=self._episode, night=obs.night,
                     from_pa=anchor.pa_deg, to_pa=pa,
