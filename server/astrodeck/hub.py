@@ -377,6 +377,15 @@ CENTERING_STUCK_ARCMIN = 0.5
 #: tolerance a mount legitimately hovers (mechanics are ~arcmin), so the guard
 #: stays quiet unless the remaining error is at least this many tolerances.
 CENTERING_STUCK_MIN_ERR_FACTOR = 5.0
+#: A FIRST centring error beyond this is not a pointing error any centring
+#: tolerance accepts (#1448): 30 arcmin is the largest
+#: ``Target.center_tolerance_arcmin`` a plan may ask for (``le=30``), and the
+#: default is 1.2. A mount aligned on the pole lands well inside it after a
+#: slew; one that lands beyond it, as the 157.7 arcmin of the 2026-12-07
+#: resume, is far off the pole. ``goto_and_center`` reports it as
+#: ``first_error_far_off`` (a flag, never the figure) on every return after
+#: the first attempt, and only when true.
+CENTERING_FAR_OFF_ARCMIN = 30.0
 
 #: How much a rotate attempt must IMPROVE the position-angle error to earn
 #: another attempt. ``rotate_to_pa`` is a solve→move→solve loop with no damping,
@@ -9996,6 +10005,9 @@ class Hub:
                             f"the target, within tolerance", "solve")
                     solved = {"ra_hours": e.solved[0], "dec_deg": e.solved[1]}
                 else:
+                    if (attempt == 1 and refused_err is not None
+                            and refused_err * 60.0 > CENTERING_FAR_OFF_ARCMIN):
+                        _rot_keys["first_error_far_off"] = True
                     # STOP HERE. A refused sync: the correction slew below
                     # would command the same target through the same
                     # uncorrected model and land in the same place (on
@@ -10092,6 +10104,9 @@ class Hub:
                 return {"centered": False, "error_arcmin": None,
                         "attempts": attempt, "solve_failed": True} | _rot_keys | arrival_keys
             bus.log("info", f"centering attempt {attempt}: {err * 60:.1f}' off target", "solve")
+            if attempt == 1 and err * 60.0 > CENTERING_FAR_OFF_ARCMIN:
+                # Carried by every return that follows through ``_rot_keys``.
+                _rot_keys["first_error_far_off"] = True
             if err <= tolerance_deg:
                 bus.publish("mount", action="centered", error_arcmin=err * 60)
                 # GN-07: record the SOLVE's own coordinates, not the goto target

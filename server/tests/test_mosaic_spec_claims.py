@@ -5686,8 +5686,11 @@ def test_6_3_says_a_group_is_refused_only_when_every_panel_is_down():
         kept = stale in row
         assert not kept, f"6.3 still says {stale!r}"
     pre = _app_def("_start_preflight")
-    refusal = "'code': 'below_horizon'" in ast.unparse(pre) and \
-        "'panels':" in ast.unparse(pre)
+    # The group refusal moved into ``_horizon_verdict`` (#1465), which the
+    # start and the pre-flight route both ask; ``entry`` stayed.
+    verdict = _app_def("_horizon_verdict")
+    refusal = "'code': 'below_horizon'" in ast.unparse(verdict) and \
+        "'panels':" in ast.unparse(verdict)
     entry = [n for n in ast.walk(pre) if isinstance(n, ast.FunctionDef)
              and n.name == "entry"]
     keys = sorted(k.value for e in entry for n in ast.walk(e)

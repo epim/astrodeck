@@ -5072,7 +5072,92 @@ def create_app(*, bind_host: str | None = None,
             return {"detail": str(e), "code": "sun_exclusion"}
         return None
 
-    async def _start_preflight(plan: SequencePlan, *, force: bool) -> list[dict]:
+    def _advances_past_the_horizon(t: Target) -> bool:
+        """Does ``t``'s own plan say to set it aside and go on when it is not
+        up (``Schedule.on_floor == "advance"`` with a floor, #1465)? Asked of
+        the engine's own reading of the rule (``SequenceEngine._own_floor``,
+        None for "keep" and for no floor), which is for a target that sinks
+        mid-run; at a start the same word is the operator's answer to "and if
+        it is down when this begins?"."""
+        return SequenceEngine._own_floor(t) is not None
+
+    def _horizon_verdict(plan: SequencePlan, *, force: bool) -> dict:
+        """The horizon half of the start gate, in one place so the pre-flight
+        route and ``_start_preflight`` cannot disagree (#1465).
+
+        Returns ``sky`` (the plan's non-calibration targets with a position),
+        ``group_of``, ``below`` (id of each target the horizon check blocks
+        now -> its 409 detail), ``deferred`` (blocked ungrouped targets whose
+        own ``on_floor`` is "advance": set aside, the plan starts on one that
+        is up) and ``refusal``, the first 409 detail the start raises, or
+        None.
+
+        A BLOCKED TARGET WITH ``on_floor = "advance"`` DOES NOT REFUSE THE
+        PLAN while some target can be reached now. The plan itself says what to
+        do when that target is down, and during a run the engine does exactly
+        that; refusing at the door made a late restart need a hand-edited
+        plan. The start refuses only when EVERY sky target is blocked, and
+        then in the words of the plan's first target. A blocked target that
+        keeps (``on_floor`` "keep", the default) refuses as before, and so
+        does a mosaic group with every panel blocked. ``force`` is unchanged:
+        it waives all of this, as it always did."""
+        groups = {g.id: g for g in plan.groups}
+        sky = [t for t in plan.targets if not t.calibration
+               and getattr(t, "ra_hours", None) is not None
+               and getattr(t, "dec_deg", None) is not None]
+
+        def group_of(t) -> TargetGroup | None:
+            gid = getattr(t, "mosaic_group", None)
+            return groups.get(gid) if gid is not None else None
+
+        below: dict[int, dict] = {}
+        for t in sky:
+            if force and group_of(t) is None:
+                continue            # forced, as before: not looked at
+            blocked = _horizon_block(t.ra_hours, t.dec_deg)
+            if blocked is not None:
+                below[id(t)] = blocked
+        deferred: list[Target] = []
+        refusal: dict | None = None
+        if not force:
+            for t in sky:
+                if id(t) not in below:
+                    continue
+                g = group_of(t)
+                if g is None:
+                    if _advances_past_the_horizon(t):
+                        deferred.append(t)
+                        continue
+                    refusal = {**below[id(t)], "target": t.name}
+                    break
+                members = [m for m in sky if group_of(m) is g]
+                if all(id(m) in below for m in members):
+                    labels = ", ".join(SequenceEngine._panel_name(m)
+                                       for m in members)
+                    what = ("candidate of pool" if g.kind == "pool"
+                            else "panel of mosaic")
+                    refusal = {
+                        "detail": f"every {what} '{g.name or g.id}' is "
+                                  f"below the horizon now: {labels}",
+                        "code": "below_horizon", "group": g.id,
+                        "mosaic": g.name or g.id,
+                        "panels": [{"panel": SequenceEngine._panel_name(m),
+                                    "target": m.name} for m in members]}
+                    break
+            if deferred and all(id(t) in below for t in sky):
+                # NOTHING CAN BE REACHED: refuse in the words of the first
+                # target of the plan (#1465), or of the first set-aside one
+                # when the plan opens on a mosaic group. A group's own
+                # refusal, already raised, stands.
+                lead = sky[0] if group_of(sky[0]) is None else deferred[0]
+                if refusal is None or lead is sky[0]:
+                    refusal = {**below[id(lead)], "target": lead.name}
+        return {"sky": sky, "group_of": group_of, "below": below,
+                "deferred": deferred, "refusal": refusal}
+
+    async def _start_preflight(plan: SequencePlan, *, force: bool,
+                               deferred: list[str] | None = None
+                               ) -> list[dict]:
         """The horizon, ceiling, pier and Sun pre-flight of the HTTP start
         paths, ``/api/sequence/start`` and ``/api/flows/{id}/run``, and of the
         two that resume a stored session, ``/api/sessions/{id}/resume`` and
@@ -5140,55 +5225,28 @@ def create_app(*, bind_host: str | None = None,
         none on the rig (``Hub.solver_refusal``) the start is a 409
         ``solver_missing`` before any sky check, because the night would end
         its first target as a fault. Not waived by ``force``, which waives a
-        lost night and not a missing capability."""
+        lost night and not a missing capability.
+
+        A TARGET THAT IS DOWN AND SAYS ``on_floor = "advance"`` IS SET ASIDE,
+        NOT REFUSED (#1465), while another target can be reached now
+        (``_horizon_verdict``). ``deferred``, when given, receives the names
+        of the targets set aside so the caller can say so once the run is
+        going."""
         why = hub.solver_refusal(plan)
         if why is not None:
             raise HTTPException(409, detail={"detail": why,
                                              "code": "solver_missing"})
-        groups = {g.id: g for g in plan.groups}
-        sky = [t for t in plan.targets if not t.calibration
-               and getattr(t, "ra_hours", None) is not None
-               and getattr(t, "dec_deg", None) is not None]
-
-        def group_of(t) -> TargetGroup | None:
-            gid = getattr(t, "mosaic_group", None)
-            return groups.get(gid) if gid is not None else None
-
-        def mosaic(g: TargetGroup) -> str:
-            return g.name or g.id               # as the engine's lines name it
+        verdict = _horizon_verdict(plan, force=force)
+        sky, group_of, below = verdict["sky"], verdict["group_of"], verdict["below"]
+        if verdict["refusal"] is not None:
+            raise HTTPException(409, detail=verdict["refusal"])
+        if deferred is not None:
+            deferred.extend(t.name for t in verdict["deferred"])
 
         def entry(t, g: TargetGroup) -> dict:
-            return {"group": g.id, "mosaic": mosaic(g), "target": t.name,
+            return {"group": g.id, "mosaic": g.name or g.id, "target": t.name,
                     "panel": SequenceEngine._panel_name(t)}
 
-        below: dict[int, dict] = {}
-        for t in sky:
-            if force and group_of(t) is None:
-                continue            # forced, as before: not looked at
-            blocked = _horizon_block(t.ra_hours, t.dec_deg)
-            if blocked is not None:
-                below[id(t)] = blocked
-        if not force:
-            for t in sky:
-                if id(t) not in below:
-                    continue
-                g = group_of(t)
-                if g is None:
-                    raise HTTPException(409, detail={**below[id(t)],
-                                                     "target": t.name})
-                members = [m for m in sky if group_of(m) is g]
-                if all(id(m) in below for m in members):
-                    labels = ", ".join(SequenceEngine._panel_name(m)
-                                       for m in members)
-                    what = ("candidate of pool" if g.kind == "pool"
-                            else "panel of mosaic")
-                    raise HTTPException(409, detail={
-                        "detail": f"every {what} '{mosaic(g)}' is "
-                                  f"below the horizon now: {labels}",
-                        "code": "below_horizon", "group": g.id,
-                        "mosaic": mosaic(g),
-                        "panels": [{"panel": e["panel"], "target": e["target"]}
-                                   for e in (entry(m, g) for m in members)]})
         # Ceiling and pier (#619 a): per-target hazards, never waived by
         # ``force`` and never given the group's "some panels are up"
         # leniency (see the docstring) -- asked over every sky target, in
@@ -5207,6 +5265,21 @@ def create_app(*, bind_host: str | None = None,
                 raise HTTPException(409, detail={**solar, "target": t.name})
         return [entry(t, group_of(t)) for t in sky
                 if id(t) in below and group_of(t) is not None]
+
+    def _name_set_aside(names: list[str]) -> None:
+        """One log line for the targets ``_start_preflight`` set aside
+        because they were down and their plan says to go on without them
+        (#1465), on a start that went ahead. WORDS ONLY: names, no altitude
+        (#140). Called only once the engine is going, like
+        ``_name_panels_below``."""
+        if not names:
+            return
+        many = len(names) > 1
+        bus.log("info",
+                f"{', '.join(names)} {'are' if many else 'is'} below the "
+                f"horizon now and the plan says to go on without "
+                f"{'them' if many else 'it'} (on floor: advance); the run "
+                f"starts on the first target that is up", "sequence")
 
     def _name_panels_below(plan: SequencePlan, blocked: list[dict]) -> None:
         """One log line per group for the panels ``_start_preflight`` found
@@ -8032,7 +8105,9 @@ def create_app(*, bind_host: str | None = None,
         # helper /api/sequence/start calls (spec 6.3): a mosaic group refuses
         # only when every panel is below the horizon, and the ones that are
         # below on a start that goes ahead are named once it has started.
-        below_horizon = await _start_preflight(plan, force=body.force)
+        set_aside: list[str] = []                   # down, and "advance" (#1465)
+        below_horizon = await _start_preflight(plan, force=body.force,
+                                               deferred=set_aside)
         if hub.looping:
             # Awaited, not fired: the preview loop must have released the camera
             # before the engine's first exposure.
@@ -8161,6 +8236,7 @@ def create_app(*, bind_host: str | None = None,
                 + (f" — {len(real)} graph feature(s) are not honoured by "
                    f"this run" if real else ""), "flow")
         _name_panels_below(plan, below_horizon)
+        _name_set_aside(set_aside)
         out = {"started": True, "flow_id": flow_id,
                "frames": plan.total_frames(), "unmapped": unmapped,
                "session": session_out}
@@ -8168,6 +8244,8 @@ def create_app(*, bind_host: str | None = None,
             # Absent when none is: every answer without a blocked panel is
             # byte-identical to before (spec 6.3).
             out["below_horizon"] = below_horizon
+        if set_aside:
+            out["set_aside"] = set_aside        # absent when none is (#1465)
         if disarmed:
             # #595, D-04: same field, same place, whichever branch started
             # the run (fresh or CONTINUE).
@@ -11301,7 +11379,13 @@ def create_app(*, bind_host: str | None = None,
         # forced run bypasses only the visible-horizon 409, never sun avoidance.
         # Disarming requires a solar session (config.solar_override), which makes
         # _check_solar inert. One helper, shared with /api/flows/{id}/run.
-        below_horizon = await _start_preflight(plan, force=force)
+        #
+        # A TARGET THAT IS DOWN WITH ``on_floor = "advance"`` IS SET ASIDE
+        # (#1465), the plan's own answer, so a late restart does not need the
+        # plan hand-edited; ``set_aside`` collects the names, said below.
+        set_aside: list[str] = []
+        below_horizon = await _start_preflight(plan, force=force,
+                                               deferred=set_aside)
         # Auto-stop the live preview loop before the run owns the camera (the
         # natural ASIAIR-style flow: frame with the loop, then hit Start Plan).
         # Awaited so the loop's in-flight expose fully releases the camera +
@@ -11318,10 +11402,14 @@ def create_app(*, bind_host: str | None = None,
         except DeviceError as e:
             raise _err(e)
         _name_panels_below(plan, below_horizon)
+        _name_set_aside(set_aside)
         out = {"started": True, "frames": plan.total_frames()}
         if below_horizon:
             # Absent when none is, so every other answer is unchanged.
             out["below_horizon"] = below_horizon
+        if set_aside:
+            # Absent when none is, as above.
+            out["set_aside"] = set_aside
         if disarmed:
             # #595, D-04: named here instead of silent, same as every other
             # start route. Absent when nothing was armed.
@@ -11816,6 +11904,39 @@ def create_app(*, bind_host: str | None = None,
                     "kind": "never_rises",
                     "message": message,
                 })
+        # --- the start's own horizon verdict (#1465). The start route refused
+        # a plan whose first target was down although its plan said to go on
+        # without it, while this route said nothing: the answer here was not
+        # the start's. Both now ask ``_horizon_verdict``. WORDS ONLY: names,
+        # no altitude (#140). NOT ``blocking``, because ``force`` waives
+        # exactly this refusal at the start, and a block here would take that
+        # choice away from an operator who means to wait for a target to rise.
+        verdict = _horizon_verdict(plan, force=False)
+        refusal = verdict["refusal"]
+        deferred_names = {t.name for t in verdict["deferred"]}
+        if refusal is not None:
+            who = refusal.get("target") or refusal.get("mosaic") or ""
+            if refusal.get("group"):
+                message = (f"{refusal['detail']}; the start refuses this "
+                           f"plan unless it is forced")
+            elif who in deferred_names:
+                message = (f"no target in this plan is up now ({who} is "
+                           f"first, and its plan says to go on without it); "
+                           f"the start refuses this plan unless it is forced")
+            else:
+                message = (f"{who} is below the horizon now and its plan "
+                           f"keeps it (on floor: keep), so the start refuses "
+                           f"this plan unless it is forced")
+            warnings.append({"target": who, "kind": "below_horizon",
+                             "message": message})
+        else:
+            for t in verdict["deferred"]:
+                warnings.append({
+                    "target": t.name, "kind": "below_horizon",
+                    "message": (f"{t.name} is below the horizon now; its plan "
+                                f"says to go on without it (on floor: "
+                                f"advance), so the run starts on the first "
+                                f"target that is up")})
         # --- calibration coverage (PRO-1) — folded into this same non-blocking
         # surface (NOT a separate preflight route). ``coverage`` returns [] when
         # no masters exist, so a user who never built a library is never nagged;
