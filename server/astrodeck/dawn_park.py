@@ -133,9 +133,10 @@ HANDS_OFF_LANES = frozenset({"goto", "dome", "polar"})
 #: goes to the MODEL's home), aimed from the position in doubt, so tracking
 #: is stopped instead.
 POSITION_UNKNOWN_LINE = (
-    "dawn park skipped, position unknown: tube at home, Trust position; "
-    "else bring it home by eye with a pad key, then Trust it. Tracking is "
-    "stopped instead, since a park is aimed from the position in doubt")
+    "dawn park skipped, position unknown: press Home; if that fails, tube "
+    "at home, Trust position; else bring it home by eye with a pad key, "
+    "then Trust it. Tracking is stopped instead, since a park is aimed "
+    "from the position in doubt")
 #: ``_fail``'s reason when that stop of tracking is not confirmed: fixed
 #: words, so a streak of them coalesces like any other failure.
 POSITION_UNKNOWN_STOP_FAILED = (

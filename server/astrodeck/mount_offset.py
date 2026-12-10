@@ -49,7 +49,8 @@ _ARCMIN_PER_RA_HOUR = 900.0
 POSITION_UNKNOWN_CODE = "position_unknown"
 POSITION_UNKNOWN_DETAIL = (
     "mount position is not known (just reset, or never synced) - a nudge "
-    "cannot compute where that lands; use the rate-move pad to drive by eye"
+    "cannot compute where that lands; press Home, or use the rate-move pad "
+    "to drive by eye"
 )
 
 #: The 409 detail of ``POST /api/mount/goto`` and ``/park`` while the
@@ -58,21 +59,24 @@ POSITION_UNKNOWN_DETAIL = (
 #: (``SequenceEngine._POSITION_UNKNOWN_ACTION``). Each of those moves is
 #: aimed from the believed position: on the AM5, Park is a goto to the
 #: MODEL's home, so it does not recover the position. The safe order, and
-#: nothing aimed: Trust position if the tube really is at home, otherwise a
-#: pad key by eye (the jog computes no destination), then Trust position.
-#: 131 characters, inside the UI's old 137-character cut (400 since #792); no
-#: "goto", "slew" or
-#: "go to" in it.
+#: nothing aimed: press Home first (the AM5 finds home with its own sensor,
+#: so Home is not aimed from the believed position, and a home that ends on
+#: that sensor clears the unknown position, #1464); if that fails, Trust
+#: position if the tube really is at home, otherwise a pad key by eye (the
+#: jog computes no destination), then Trust position. The words say "press
+#: Home", never "go home" or "slew". Inside the UI's 400-character budget
+#: (#792); no "goto", "slew" or "go to" in it.
 POSITION_UNKNOWN_MOTION_DETAIL = (
-    "Mount position is unknown. Tube really at home: Trust position. If "
-    "not, hold a pad key to bring it home by eye, then Trust position.")
+    "Mount position is unknown. Press Home to find home. If that fails, "
+    "tube really at home: Trust position. If not, hold a pad key to bring "
+    "it home by eye, then Trust position.")
 
 #: The same safe order in the short form, for a line whose cause must come
-#: first (86 characters): the engine's position-unknown lines, the roof left
-#: open over an unparked tube, and the TPPA refusal (#888). One copy.
+#: first: the engine's position-unknown lines, the roof left open over an
+#: unparked tube, and the TPPA refusal (#888). One copy. Home first (#1464).
 POSITION_UNKNOWN_SAFE_ORDER = (
-    "tube at home, Trust position; else bring it home by eye with a pad key, "
-    "then Trust it.")
+    "press Home; if that fails, tube at home, Trust position; else bring it "
+    "home by eye with a pad key, then Trust it.")
 
 #: An RA offset is never taken further than half a turn. Past 12 hours the
 #: "shorter way round" is the other direction, so a bigger number is not a

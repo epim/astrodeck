@@ -194,6 +194,8 @@ await test("image, position unknown: no Point button, the attestation sits in it
 });
 await test("image, position unknown: the page says what to do for a tube that is not at home, using controls Pro has", () => {
   assert(/If the telescope is at its home or park position now, press TRUST POSITION/.test(text()), `no home case: ${text()}`);
+  assert(/switch to Pro, open Mount and press Home\. The mount finds its own home sensor/.test(text()), `no Home step (#1464): ${text()}`);
+  assert(text().indexOf("press Home") < text().indexOf("pad key"), `Home must come before the pad key: ${text()}`);
   assert(/switch to Pro, open Mount and hold a pad key to bring it home by eye/.test(text()), `no by-eye case: ${text()}`);
 });
 await test("image, position unknown: the page advises no goto, slew or move to a target", () => {
@@ -354,6 +356,46 @@ await test("focus: a goto that raced the status and was refused shows the attest
   assert(posts.includes("/api/mount/goto"), "the fixture never sent the goto");
   assert(trustBtn(), "a refused goto left no way to act on its advice");
   assert(alertText() === "" && !text().includes(SERVER_REFUSAL), `the refusal reached an error line: ${alertText()}`);
+});
+
+// ============================================== HOME from the panel (#1464)
+//   guided_home_dead -- in guided/GuidedTrustPosition.tsx replace
+//                       `await api.post("/api/mount/home");` with `void 0;`.
+//                       The Home button is on the panel and posts nothing.
+const homePosts = () => posts.filter(p => p === "/api/mount/home").length;
+
+seed({ position_known: false, can_find_home: true });
+await openImage();
+await test("image, position unknown, a mount with a go-home: the panel has a Home control that posts the Mount tool's route", async () => {
+  const home = button("Home");
+  assert(home, `no Home control on the panel: ${text()}`);
+  assert(/press Home below/.test(text()), `the text does not point at the control: ${text()}`);
+  assert(!/switch to Pro, open Mount and press Home/.test(text()), `the text still sends the operator to Pro for Home: ${text()}`);
+  assert(text().indexOf("press Home below") < text().indexOf("pad key"), "Home must come before the pad key");
+  posts.length = 0;
+  await click(home);
+  await settle();
+  eq(homePosts(), 1, "pressing Home never reached /api/mount/home (or reached it twice)");
+  assert(((useStore.getState() as any).toasts as any[]).some(t => t.title === "Going home"), "no toast says the mount is on its way");
+  assert(trustBtn() && !button(POINT_IMAGE), "the page let go on a press, before the rig said the position is known");
+  patchStatus({}, { position_known: true });
+  await settle();
+  eq(button("Home"), undefined, "the Home control outlived the latch");
+});
+seed({ position_known: false, can_find_home: true }, { principal: VIEWER });
+await openImage();
+await test("image, position unknown: a viewer's Home is disabled and says why", async () => {
+  assert(button("Home"), "Home is hidden from a viewer");
+  eq(button("Home").disabled, true, "Home is live for a viewer");
+  posts.length = 0;
+  await click(button("Home"));
+  eq(homePosts(), 0, "a viewer's press posted");
+});
+seed({ position_known: false });
+await openImage();
+await test("image, position unknown, a mount with no go-home: no Home control, the text sends the operator to Pro as before", () => {
+  eq(button("Home"), undefined, "Home is offered by a mount that cannot find home");
+  assert(/switch to Pro, open Mount and press Home/.test(text()), `no Pro route: ${text()}`);
 });
 
 if (root) await act(async () => root!.unmount());
