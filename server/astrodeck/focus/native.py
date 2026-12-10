@@ -1493,6 +1493,11 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 # beside σ, so it gets the same voter count σ was computed from.
                 sweep.add_measurement(pos, float(hfr), sigma, n)
                 points.append((pos, float(hfr), sigma))
+                # A MEASUREMENT ENDS THE ROW OF DROPS (#1472). "N tries in a
+                # row" is said of unmeasured tries with nothing measured
+                # between them, so a position dropped, measured and dropped
+                # again starts its count at one.
+                drops_here, drop_pos = 0, None
                 counts.append(found)
                 # The count on a GOOD point is the margin: a sweep that works
                 # with 9 stars and one that works with 90 look identical in a

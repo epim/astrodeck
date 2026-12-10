@@ -9804,6 +9804,10 @@ class Hub:
         There is no ``solve_failed`` key for it."""
         if solve_exposure_s is None:
             solve_exposure_s = float(frames_payload()["solve"]["exposure_s"])
+        # THE LAST SOLVE OF THIS FIELD, if the last solve was of it (#1448):
+        # what the first attempt's error is a drift measurement against. Read
+        # before the slew, which sets the pointing unverified and drops it.
+        prior_solve = self._solved_pointing
         tel: Telescope = self.require("telescope")
         # Sun-exclusion cone (W1.10) at the MOTION boundary, so every re-slew
         # path -- /api/mount/goto?center, each sequence per-target slew, and
@@ -9985,6 +9989,24 @@ class Hub:
                          "solve_transient": True}
                         if rotation_solve_transient else {})}
         last_err = None
+        def _note_first_error_far_off(sep_deg: float) -> None:
+            """The first attempt's error is beyond any tolerance (#1448):
+            flag it, and carry the separation (arcmin) and the seconds since
+            this field was last solved when that is known, for a coarse
+            polar-error estimate (``align.polar_drift``). Both are a
+            separation and an interval, never a coordinate."""
+            _rot_keys["first_error_far_off"] = True
+            _rot_keys["first_error_arcmin"] = sep_deg * 60.0
+            try:
+                if prior_solve is not None:
+                    from .catalog.coords import angular_sep_deg as _sep0
+                    if (_sep0(prior_solve[0], prior_solve[1], ra_hours,
+                              dec_deg) <= tolerance_deg):
+                        _rot_keys["seconds_since_field_solved"] = max(
+                            0.0, time.time() - float(prior_solve[2]))
+            except (TypeError, ValueError, IndexError):
+                pass
+
         # What became of the LATEST centring slew (#860): empty when it
         # arrived, else ``goto_not_arrived`` and the driver's words. Merged
         # into every not-centred return from here on.
@@ -10111,7 +10133,7 @@ class Hub:
                 else:
                     if (attempt == 1 and refused_err is not None
                             and refused_err * 60.0 > CENTERING_FAR_OFF_ARCMIN):
-                        _rot_keys["first_error_far_off"] = True
+                        _note_first_error_far_off(refused_err)
                     # STOP HERE. A refused sync: the correction slew below
                     # would command the same target through the same
                     # uncorrected model and land in the same place (on
@@ -10210,7 +10232,7 @@ class Hub:
             bus.log("info", f"centering attempt {attempt}: {err * 60:.1f}' off target", "solve")
             if attempt == 1 and err * 60.0 > CENTERING_FAR_OFF_ARCMIN:
                 # Carried by every return that follows through ``_rot_keys``.
-                _rot_keys["first_error_far_off"] = True
+                _note_first_error_far_off(err)
             if err <= tolerance_deg:
                 bus.publish("mount", action="centered", error_arcmin=err * 60)
                 # GN-07: record the SOLVE's own coordinates, not the goto target

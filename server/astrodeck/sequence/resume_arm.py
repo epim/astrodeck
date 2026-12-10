@@ -702,6 +702,15 @@ NOTHING_TONIGHT_UNMETERED = (
     "check the lamp, the cover and the sky. It tries again next night, or "
     "CONTINUE it by hand once fixed")
 
+#: The hold when every target the resume could run has set but a panel set
+#: aside for a failed centring is due back when that set-aside ends (#1434).
+#: Words only, no time and no figure: the hold's ``retry_at`` is the time. The
+#: attempts do not end; the next retry after the set-aside's expiry sees the
+#: panel as a candidate again.
+PANEL_RETURNS_WORDS = ("the remaining targets have set below their floors, but "
+                       "a panel set aside for a failed centring comes back "
+                       "when its set-aside ends, so auto-resume waits for it")
+
 #: The gating states the run drops a target for without shooting it
 #: (``_run_scheduled``), and so the re-centre leaves out (#283).
 _DROPPED_STATES = ("window_closed", "never_rises")
@@ -1386,8 +1395,9 @@ def spent_tonight(session: Session, site, twilight_deg: float,
     ``ResumeArm._recover`` ends the night on, so the two cannot drift, EXCEPT
     in one shape: a light target that still owes frames and is left out only
     by a centring set-aside that has not expired
-    (``_a_centring_set_aside_holds_a_panel``). The arm ends the night there
-    (#1434); ``spent_tonight`` keeps the answer it always gave, False, so the
+    (``_a_centring_set_aside_holds_a_panel``). The arm does not end the night
+    there either (#1434): it holds on the ordinary retry
+    (``PANEL_RETURNS_WORDS``) and ``spent_tonight`` answers False, so the
     cooler is held for a panel that is due back."""
     night = night_key(now)
 
@@ -1876,6 +1886,23 @@ class ResumeArm:
             return not self._recovering
         done, _ = await asyncio.wait({left}, timeout=LADDER_STOP_WAIT_S)
         return left in done
+
+    def _tell_the_guider_the_pole(self, far_off: bool, centred: bool) -> None:
+        """Hand the guider the re-centre's verdict on the pole (#1448): True
+        after a first centring error no tolerance accepts, False only after a
+        re-centre that centred with no such error (a failed or refused one says
+        nothing good about the pole, so it leaves a standing True alone). A
+        guider with no such method (PHD2) is not asked; one that raises is
+        logged and the ladder goes on."""
+        guider = getattr(self.hub, "guider", None)
+        note = getattr(guider, "note_far_off_pole", None)
+        if not callable(note) or not (far_off or centred):
+            return
+        try:
+            note(bool(far_off))
+        except Exception as e:  # noqa: BLE001
+            bus.log("warning", f"auto-resume: could not tell the guider about "
+                               f"the pole: {type(e).__name__}", "sequence")
 
     def _operator_halted_since(self, fence) -> bool:
         """Whether an operator STOP or the manual-move deadman moved the
@@ -3101,6 +3128,18 @@ class ResumeArm:
         twilight = cfg.safety.twilight_deg if cfg else -12.0
         if every_candidate_has_set(candidates, getattr(self.hub, "site", None),
                                    twilight, now):
+            # A PANEL THAT IS ONLY WAITING OUT ITS CENTRING SET-ASIDE IS NOT
+            # SET (#1434). ``recentre_candidates`` leaves it out until its 45
+            # minutes pass, so the candidates above are only the set ones and
+            # the answer would end the night for a panel that is due back. A
+            # hold on the ordinary ten minute retry, with no latch, is how the
+            # panel is seen as a candidate again after the expiry (a time rule,
+            # no ephemeris: ``standing_set_asides``).
+            if _a_centring_set_aside_holds_a_panel(
+                    session, getattr(self.hub, "site", None), twilight,
+                    night_key(now), now):
+                self._ladder_nothing_tonight = True
+                return PANEL_RETURNS_WORDS
             self._ladder_set_tonight = True
             return set_for_tonight_words(candidates, all(
                 has_set_for_tonight(c, getattr(self.hub, "site", None),
@@ -3826,17 +3865,33 @@ class ResumeArm:
             # added to the two holds below, whose own words name the sync.
             far_off = (isinstance(centring, dict)
                        and bool(centring.get("first_error_far_off")))
+            far_words = FAR_OFF_POLE_WORDS
             if far_off:
-                bus.log("warning", f"auto-resume: {FAR_OFF_POLE_WORDS}",
-                        "sequence")
+                # A COARSE ESTIMATE WHEN THE HUB MEASURED ONE (#1448): the
+                # first error is how far the field moved since it was last
+                # solved, and ``polar_error_words`` turns that and the time
+                # into a lower bound on the polar error, in words.
+                from ..align.polar_drift import polar_error_words
+                estimate = polar_error_words(
+                    centring.get("first_error_arcmin"),
+                    centring.get("seconds_since_field_solved"))
+                if estimate is not None:
+                    far_words = f"{FAR_OFF_POLE_WORDS}; {estimate}"
+                bus.log("warning", f"auto-resume: {far_words}", "sequence")
+            # THE GUIDER IS TOLD, so a calibration taken tonight is not kept
+            # for a night the mount may be aligned (#1448). Cleared by a
+            # re-centre that centred with no far-off first error.
+            self._tell_the_guider_the_pole(
+                far_off, isinstance(centring, dict)
+                and bool(centring.get("centered")))
             if isinstance(centring, dict) and centring.get("sync_refused"):
                 return await self._recentre_hold(
                     REFUSED_SYNC_RECENTRE_WORDS
-                    + (f"; {FAR_OFF_POLE_WORDS}" if far_off else ""), repark)
+                    + (f"; {far_words}" if far_off else ""), repark)
             if isinstance(centring, dict) and centring.get("sync_unverified"):
                 return await self._recentre_hold(
                     REFUSED_SYNC_UNVERIFIED_RECENTRE_WORDS
-                    + (f"; {FAR_OFF_POLE_WORDS}" if far_off else ""), repark)
+                    + (f"; {far_words}" if far_off else ""), repark)
             # THE SWEEP THAT WAITED FOR THE MOUNT TO TRACK (#1361), taken
             # here and not earlier: every step-3 hold has returned above, so
             # a ladder that holds at the target never reaches it and never

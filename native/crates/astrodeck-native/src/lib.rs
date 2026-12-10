@@ -1769,7 +1769,12 @@ impl GuideEngine {
 /// baseline move, not only an extension position (#1433). The host sets it on
 /// every sweep, so a level 1 engine repeats an unmeasured validation move
 /// for ever where a level 2 engine fails `no_measurement`.
-const ENGINE_API: u32 = 2;
+///
+/// Level 3: the guide engine's primary-star selection skips a candidate on a
+/// satellite or aircraft trail (`astro_guide::select::trail_mask`, #1473), so
+/// a frame of a trail alone has no primary where a level 2 engine locks the
+/// trail's head. The host filters the same way before its own picks.
+const ENGINE_API: u32 = 3;
 
 /// Python module entry point (`import astrodeck_native`).
 #[pymodule]
