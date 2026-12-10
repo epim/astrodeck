@@ -27,7 +27,7 @@ from types import ModuleType
 from typing import Any, Callable
 
 #: The engine API level this tree needs. See the module docstring.
-EXPECTED_ENGINE_API = 2
+EXPECTED_ENGINE_API = 3
 
 #: ``status`` values of :func:`engine_report`.
 STATUS_MATCH = "match"

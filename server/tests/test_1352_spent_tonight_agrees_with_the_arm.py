@@ -14,12 +14,11 @@ THE FIX. ``spent_tonight`` asks the arm's own question, the module-level
 ``every_candidate_has_set``. The first test drives ``spent_tonight`` and
 ``ResumeArm.tick`` on one session and one clock and asserts they agree.
 
-THE ONE SHAPE WHERE THEY DO NOT AGREE ON PURPOSE is a set target beside a
-panel that is only waiting out a centring set-aside: the arm ends the night
-(its all-set latch reads ``recentre_candidates``, which leaves the waiting
-panel out; that is #1434), while ``spent_tonight`` keeps the cooler for a
-panel that is due back. It is therefore NOT among the shapes of the agreement
-test; its own case below pins ``spent_tonight`` at today's answer, False.
+A set target beside a panel that is only waiting out a centring set-aside
+used to end the arm's night while ``spent_tonight`` kept the cooler (#1434):
+the arm now holds on the ordinary retry too (see
+``test_w20_4_resume_panel_returns.py``). Its own case below pins
+``spent_tonight`` at False.
 
 THE CLOCKS. The agreement test searches a pinned clock (``_find``) and ticks
 the arm at it; the pure cases use the middle of the night of 2026-06-15 at a
@@ -74,8 +73,8 @@ def _mid() -> float:
 async def test_spent_tonight_and_the_tick_agree(rig, shape, ends):
     """The same session at the same clock: ``spent_tonight`` is True exactly
     when the tick says the night is over. The shape "a set target beside a
-    panel waiting out a centring set-aside" is deliberately not here: the arm
-    ends the night for it and ``spent_tonight`` holds the cooler (#1434)."""
+    panel waiting out a centring set-aside" is not here: it has its own case
+    below and in ``test_w20_4_resume_panel_returns.py`` (#1434)."""
     site = rig.hub.site
 
     def want(t):

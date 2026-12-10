@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from ..aio import reap
 from ..devices.base import Camera, DeviceError, Telescope
 from .. import tracking_probe
-from ..events import bus
+from ..events import bus, night_key
 from ..providers import NATIVE_AVAILABLE
 from .base import GUIDE_TRACE_S, Guider, GuideStats
 from .flight_recorder import FlightRecorder
@@ -721,6 +721,40 @@ def _folded_ortho_deg(cal: dict) -> float:
     return abs(math.degrees(folded))
 
 
+def _night_now() -> str:
+    """The night key of now: the one place the guider reads the clock for the
+    far-off-pole latch (a test pins it)."""
+    return night_key(time.time())
+
+
+def stars_without_trails(stars):
+    """``stars`` (``guide_star_find``'s dicts, brightest first) minus every
+    detection on a satellite or aircraft trail (#1473), by the same rule that
+    keeps a trail out of registration (``imaging.registration.without_trails``,
+    #1450). A trail's peaks each pass the find and are as bright as stars, so
+    the brightest-first list the host picks the calibration star from, and
+    checks "is there a star at all" against, could be filled by them: a frame
+    holding only a trail read as a frame with a guide star. The order of the
+    survivors is kept; a frame with no such line comes back as it came in.
+
+    The host's selections go through this. The engine's own acquisition
+    (``select_primary`` in the Rust wheel) reads the raw frame and is not
+    changed here."""
+    if not stars:
+        return stars
+    from ..imaging.registration import without_trails
+    from ..imaging.stars import Star
+    proxies = [Star(x=float(s["x"]), y=float(s["y"]),
+                    flux=float(s.get("mass") or 0.0),
+                    hfr=float(s.get("hfd") or 0.0),
+                    peak=float(s.get("peak") or 0.0)) for s in stars]
+    kept = without_trails(proxies)
+    if len(kept) == len(proxies):
+        return stars
+    keep = {id(p) for p in kept}
+    return [s for s, p in zip(stars, proxies) if id(p) in keep]
+
+
 def _nearest_within(stars: list[tuple[float, float]],
                     origin: tuple[float, float],
                     radius: float) -> tuple[float, float] | None:
@@ -1098,6 +1132,14 @@ class NativeGuider(Guider):
         # threw away. Cleared only by a calibration this session actually
         # established — a fresh walk, or a persisted cal genuinely reused.
         self._cal_discarded = False
+        # #1448: the night the mount was last judged FAR OFF THE POLE (the
+        # resume ladder's first centring error beyond any tolerance), or None.
+        # While it is tonight's key, ``_persist_calibration`` writes nothing: a
+        # calibration measured on a mount 7 degrees off the pole describes a
+        # geometry the next night will not have, and was saved and offered for
+        # reuse on the 2026-12-07 resume. In memory only: a restart forgets it,
+        # and so does the night.
+        self._far_off_pole_night: str | None = None
 
         # #848: the calibration on probation (None when nothing is being
         # checked), and how many times the calibration has been discarded,
@@ -1560,6 +1602,7 @@ class NativeGuider(Guider):
                             bus.publish("guide", **self.stats().__dict__)
                             frame = await self._expose()
                             stars, _meta = _native.guide_star_find(frame.data)
+                            stars = stars_without_trails(stars)
                             if not stars:
                                 raise DeviceError(
                                     "native guider: no guide star found — cannot "
@@ -1800,6 +1843,7 @@ class NativeGuider(Guider):
             bus.publish("guide", **self.stats().__dict__)
             frame = await self._expose()
             stars, _meta = _native.guide_star_find(frame.data)
+            stars = stars_without_trails(stars)
             if not stars:
                 raise DeviceError(
                     "native guider: no guide star found — cannot calibrate")
@@ -3224,7 +3268,8 @@ class NativeGuider(Guider):
             return None
         try:
             stars, _meta = _native.guide_star_find(frame.data)
-            return [(float(s["x"]), float(s["y"])) for s in (stars or [])]
+            return [(float(s["x"]), float(s["y"]))
+                    for s in stars_without_trails(stars or [])]
         except Exception:  # pragma: no cover - defensive; a miss is not fatal
             return None
 
@@ -3883,6 +3928,7 @@ class NativeGuider(Guider):
                 raise DeviceError("native guider: Guiding Assistant cancelled")
             frame = await self._expose()
             stars, _meta = _native.guide_star_find(frame.data)
+            stars = stars_without_trails(stars)
             if not stars:
                 no_star_streak += 1
                 if no_star_streak >= _REACQUIRE_BUDGET:
@@ -3930,6 +3976,7 @@ class NativeGuider(Guider):
                           _PHASE_B_MSG)
                 frame = await self._expose()
                 stars, _meta = _native.guide_star_find(frame.data)
+                stars = stars_without_trails(stars)
                 if not stars:
                     # A dropped star mid-walk: treat as out-of-data, stop the
                     # walk and estimate from what we have.
@@ -4285,6 +4332,14 @@ class NativeGuider(Guider):
         stop's PPEC save alongside it)."""
         if not self.profile_id:
             return
+        if (self._far_off_pole_night is not None
+                and self._far_off_pole_night == _night_now()):
+            bus.log("warning",
+                    "native guider: not saving the calibration: the mount was "
+                    "judged far off the pole tonight, so it was measured on a "
+                    "geometry that will not hold; check polar alignment, and "
+                    "the next start calibrates fresh", "guide")
+            return
         if self._cal_discarded:
             bus.log("debug",
                     "native guider: not saving the calibration — it was "
@@ -4313,6 +4368,15 @@ class NativeGuider(Guider):
         except Exception as e:  # pragma: no cover - best effort
             bus.log("warning",
                     f"native guider: could not persist calibration: {e}", "guide")
+
+    def note_far_off_pole(self, far_off: bool) -> None:
+        """Record that the mount is, or is no longer, judged far off the pole
+        tonight (#1448). The resume ladder says so after a re-centre whose
+        first error no tolerance accepts (``hub.CENTERING_FAR_OFF_ARCMIN``),
+        and again, False, after one that centred clean. While it stands,
+        ``_persist_calibration`` refuses to save, so a calibration taken
+        there is used for the run and not kept for the next night."""
+        self._far_off_pole_night = _night_now() if far_off else None
 
     def clear_calibration(self) -> bool:
         """Delete this profile's persisted calibration AND its persisted PPEC

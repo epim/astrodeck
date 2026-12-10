@@ -91,6 +91,18 @@ const CONFLICT_EXTRA: i32 = 5;
 const SIGNIFICANCE_THRESH: f64 = 0.1;
 /// Downsample factor. Fixed at 1 — see the module doc's scope note.
 const DOWNSAMPLE: i32 = 1;
+/// Fewest candidates on one straight line for the line to be a trail (a
+/// satellite, an aircraft, a bleed column) and not a constellation (#1473;
+/// the same rule as `imaging.registration.without_trails` on the host).
+const TRAIL_MIN_RUN: usize = 6;
+/// Perpendicular distance (px) within which a candidate is on a trail's line.
+const TRAIL_LINE_TOL_PX: f64 = 1.5;
+/// A pair defines a candidate line only if this far apart (px).
+const TRAIL_MIN_PAIR_PX: f64 = 10.0;
+/// How many of the brightest (by mass) candidates are searched for lines.
+const TRAIL_POOL: usize = 48;
+/// Most separate trails removed from one frame.
+const TRAIL_MAX_LINES: usize = 3;
 
 /// One auto-found, `star_find`-measured star candidate (dossier §2.6/§2.7
 /// fields subset — this task's frozen interface, plus the additive
@@ -754,10 +766,101 @@ pub fn saturation_threshold(
     thresh.min(65535) as u16
 }
 
+/// Which of `cands` lie on a satellite or aircraft trail (#1473): a straight
+/// line holding at least [`TRAIL_MIN_RUN`] of the [`TRAIL_POOL`] brightest
+/// (by mass) candidates within [`TRAIL_LINE_TOL_PX`], the line's own stretch
+/// extended by that tolerance. Up to [`TRAIL_MAX_LINES`] lines. The same rule
+/// as the host's `imaging.registration.without_trails`, so a trail is a
+/// trail on both sides of the binding. Parallel to `cands`.
+pub fn trail_mask(cands: &[Candidate]) -> Vec<bool> {
+    let mut mask = vec![false; cands.len()];
+    if cands.len() < TRAIL_MIN_RUN {
+        return mask;
+    }
+    for _ in 0..TRAIL_MAX_LINES {
+        let mut pool: Vec<usize> = (0..cands.len()).filter(|&i| !mask[i]).collect();
+        // Stable, mass descending: ties keep the list's own order.
+        pool.sort_by(|&a, &b| {
+            cands[b]
+                .mass
+                .partial_cmp(&cands[a].mass)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        pool.truncate(TRAIL_POOL);
+        if pool.len() < TRAIL_MIN_RUN {
+            break;
+        }
+        let mut best_count = 0usize;
+        // (x0, y0, ux, uy, members as pool positions)
+        let mut best: Option<(f64, f64, f64, f64, Vec<usize>)> = None;
+        for i in 0..pool.len() - 1 {
+            let (xi, yi) = (cands[pool[i]].x, cands[pool[i]].y);
+            for j in (i + 1)..pool.len() {
+                let dx = cands[pool[j]].x - xi;
+                let dy = cands[pool[j]].y - yi;
+                let length = dx.hypot(dy);
+                if length < TRAIL_MIN_PAIR_PX {
+                    continue;
+                }
+                let (ux, uy) = (dx / length, dy / length);
+                let members: Vec<usize> = (0..pool.len())
+                    .filter(|&k| {
+                        let c = &cands[pool[k]];
+                        (-(c.x - xi) * uy + (c.y - yi) * ux).abs() <= TRAIL_LINE_TOL_PX
+                    })
+                    .collect();
+                if members.len() > best_count {
+                    best_count = members.len();
+                    best = Some((xi, yi, ux, uy, members));
+                }
+            }
+        }
+        let Some((x0, y0, ux, uy, members)) = best else {
+            break;
+        };
+        if best_count < TRAIL_MIN_RUN {
+            break;
+        }
+        let along = |c: &Candidate| (c.x - x0) * ux + (c.y - y0) * uy;
+        let t_lo = members
+            .iter()
+            .map(|&k| along(&cands[pool[k]]))
+            .fold(f64::INFINITY, f64::min)
+            - TRAIL_LINE_TOL_PX;
+        let t_hi = members
+            .iter()
+            .map(|&k| along(&cands[pool[k]]))
+            .fold(f64::NEG_INFINITY, f64::max)
+            + TRAIL_LINE_TOL_PX;
+        let mut marked = false;
+        for (i, c) in cands.iter().enumerate() {
+            if mask[i] {
+                continue;
+            }
+            let d = (-(c.x - x0) * uy + (c.y - y0) * ux).abs();
+            let t = along(c);
+            if d <= TRAIL_LINE_TOL_PX && t >= t_lo && t <= t_hi {
+                mask[i] = true;
+                marked = true;
+            }
+        }
+        if !marked {
+            break;
+        }
+    }
+    mask
+}
+
 /// Three-pass primary-star selection (dossier §2.7; `star.cpp:1059-1150`).
 /// `cands` should be brightest-first (as returned by [`auto_find`]); each
 /// pass scans in the given order and the first candidate to satisfy that
 /// pass's test wins, returning its index. `None` if `cands` is empty.
+///
+/// A CANDIDATE ON A TRAIL IS NEVER THE PRIMARY (#1473, [`trail_mask`]): a
+/// satellite's peaks are each as bright as a star and sit at the head of a
+/// brightest-first list. A frame whose candidates are all on a trail has no
+/// primary (`None`), in every pass including the last resort. The returned
+/// index is still into `cands`.
 ///
 /// Pass semantics match upstream exactly (fix round 1 restored the hard-
 /// saturation checks via [`Candidate::saturated`]):
@@ -778,26 +881,25 @@ pub fn saturation_threshold(
 /// Citations: dossier §2.7; `star.cpp:1059-1150` (`AutoFind`'s three-pass
 /// loop).
 pub fn select_primary(cands: &[Candidate], sat_thresh: u16, af_min_snr: f64) -> Option<usize> {
+    let trail = trail_mask(cands);
+    let eligible = |i: usize| !trail[i];
     // pass 1: near-saturation cutoff AND hard-saturation AND snr gates.
-    if let Some(i) = cands
-        .iter()
-        .position(|c| c.peak_val <= sat_thresh && !c.saturated && c.snr >= af_min_snr)
-    {
+    if let Some(i) = cands.iter().enumerate().position(|(i, c)| {
+        eligible(i) && c.peak_val <= sat_thresh && !c.saturated && c.snr >= af_min_snr
+    }) {
         return Some(i);
     }
     // pass 2: hard-saturation and snr gates only (near-saturated
     // peak_val values now eligible).
     if let Some(i) = cands
         .iter()
-        .position(|c| !c.saturated && c.snr >= af_min_snr)
+        .enumerate()
+        .position(|(i, c)| eligible(i) && !c.saturated && c.snr >= af_min_snr)
     {
         return Some(i);
     }
     // pass 3: any candidate at all (brightest, i.e. first in the list).
-    if !cands.is_empty() {
-        return Some(0);
-    }
-    None
+    (0..cands.len()).find(|&i| eligible(i))
 }
 
 #[cfg(test)]
@@ -978,6 +1080,66 @@ mod tests {
         );
         assert_eq!((secondaries[0].x, secondaries[0].y), (1.0, 0.0));
         assert_eq!((secondaries[1].x, secondaries[1].y), (2.0, 0.0));
+    }
+
+    // Provenance: #1473. A trail's peaks head a brightest-first list and
+    // must not be chosen as the primary star.
+
+    fn trail_cand(x: f64, y: f64, mass: f64) -> Candidate {
+        Candidate {
+            mass,
+            ..cand(x, y, 40.0)
+        }
+    }
+
+    /// Eight bright candidates on one row, then three real stars off it.
+    fn trail_then_stars() -> Vec<Candidate> {
+        let mut v: Vec<Candidate> = (0..8)
+            .map(|i| trail_cand(100.0 + 12.0 * i as f64, 200.0, 9000.0 - 10.0 * i as f64))
+            .collect();
+        v.push(trail_cand(40.0, 300.0, 800.0));
+        v.push(trail_cand(250.0, 40.0, 600.0));
+        v.push(trail_cand(300.0, 280.0, 500.0));
+        v
+    }
+
+    #[test]
+    fn trail_mask_marks_the_row_and_only_the_row() {
+        let mask = trail_mask(&trail_then_stars());
+        assert_eq!(
+            mask,
+            vec![true, true, true, true, true, true, true, true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn select_primary_skips_a_trail_in_every_pass() {
+        let cands = trail_then_stars();
+        assert_eq!(select_primary(&cands, 50000, 6.0), Some(8));
+        // pass 1 empty (all near-saturated): pass 2 still skips the trail.
+        assert_eq!(select_primary(&cands, 100, 6.0), Some(8));
+        // every real star fails the SNR gate: pass 3 takes the first real
+        // star, not the trail's head.
+        let mut weak = cands.clone();
+        for c in weak.iter_mut().skip(8) {
+            c.snr = 1.0;
+        }
+        assert_eq!(select_primary(&weak, 50000, 6.0), Some(8));
+    }
+
+    #[test]
+    fn select_primary_finds_nothing_on_a_trail_alone() {
+        let cands: Vec<Candidate> = trail_then_stars().into_iter().take(8).collect();
+        assert_eq!(select_primary(&cands, 50000, 6.0), None);
+    }
+
+    #[test]
+    fn five_in_a_row_is_not_a_trail() {
+        let cands: Vec<Candidate> = (0..5)
+            .map(|i| trail_cand(100.0 + 12.0 * i as f64, 200.0, 9000.0))
+            .collect();
+        assert_eq!(trail_mask(&cands), vec![false; 5]);
+        assert_eq!(select_primary(&cands, 50000, 6.0), Some(0));
     }
 
     #[test]
