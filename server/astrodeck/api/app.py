@@ -574,6 +574,14 @@ async def _lifespan(app: "FastAPI"):
             _us.start_poller()
     except Exception as e:  # noqa: BLE001 - degrade, never crash boot
         bus.log("error", f"update service init failed: {e}", "update")
+    # Which native engine the venv holds against which this release expects
+    # (#1470): a self-update replaces the Python tree and not the wheel. A
+    # mismatch is a warning, never a refusal to start.
+    try:
+        from ..native_engine import log_engine_identity
+        log_engine_identity(bus.log)
+    except Exception as e:  # noqa: BLE001 - a log line must never crash boot
+        bus.log("error", f"native engine identity check failed: {e}", "update")
     # First-boot survey-pack seed (UX-07): copy the release's bundled baseline pack
     # into the persistent captures dir if absent, so a naive/self-updated box has
     # sky imagery immediately instead of a black Atlas. Cheap sync file copy; a
