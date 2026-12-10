@@ -29,6 +29,8 @@ import threading
 
 import pytest
 
+from _deadline import wait_until
+
 import astrodeck.config as config_mod
 import astrodeck.hub as hub_module
 import astrodeck.sequence.engine as engine_mod
@@ -102,9 +104,22 @@ class _BlockedOpen:
         self.cam.disconnect = self._real_disconnect
 
 
-def _lines_since(mark: int, fragment: str) -> list[str]:
-    return [e["data"]["message"] for e in list(bus.log_history)[mark:]
-            if e.get("type") == "log" and fragment in e["data"]["message"]]
+@pytest.fixture
+def bus_lines(monkeypatch):
+    """Every log line the bus delivers while the test runs, from a list of this
+    test's own. The 200-entry ring is not a place to look: once it is full its
+    length stops growing, so an index taken from ``len(bus.log_history)`` points
+    past every later line, and under load the ring is full."""
+    lines: list[str] = []
+    real_deliver = bus._deliver
+
+    def deliver(ev):
+        if ev.type == "log":
+            lines.append(ev.data.get("message", ""))
+        return real_deliver(ev)
+
+    monkeypatch.setattr(bus, "_deliver", deliver)
+    return lines
 
 
 def _gate_engine(hub, *, retries: int) -> SequenceEngine:
@@ -124,11 +139,8 @@ def _gate_engine(hub, *, retries: int) -> SequenceEngine:
 
 
 async def _settle(predicate, what: str) -> None:
-    for _ in range(200):
-        if predicate():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(what)
+    if not await wait_until(predicate, timeout_s=10.0):
+        raise AssertionError(what)
 
 
 async def test_the_gate_never_re_enters_an_open_that_is_still_blocked(sim_hub):
@@ -150,16 +162,17 @@ async def test_the_gate_never_re_enters_an_open_that_is_still_blocked(sim_hub):
                       "the released open did not end")
 
 
-async def test_a_later_attempt_answers_at_once_with_its_own_words(sim_hub):
+async def test_a_later_attempt_answers_at_once_with_its_own_words(
+        sim_hub, bus_lines):
     cam = sim_hub.devices["camera"]
     blocked = _BlockedOpen(cam)
     try:
         assert await asyncio.wait_for(
             sim_hub.reconnect_role("camera"), CEILING_S) is False
-        mark = len(bus.log_history)
+        mark = len(bus_lines)
         ok = await asyncio.wait_for(sim_hub.reconnect_role("camera"), 0.1)
         assert ok is False
-        assert _lines_since(mark, "still inside the driver"), (
+        assert [m for m in bus_lines[mark:] if "still inside the driver" in m], (
             "the refusal has no words of its own in the log")
         assert "camera" not in sim_hub._reconnecting, (
             "the refused attempt took the status hold")
