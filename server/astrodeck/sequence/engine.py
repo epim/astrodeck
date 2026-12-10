@@ -81,6 +81,7 @@ from ..solve import light as _light
 from ..imaging.processing import to_jpeg
 from . import schedule
 from .cloudstate import CloudState, verdict_from_info
+from .transparency import TransparencyBaseline, TransparencyVerdict
 from .instructions import (
     FireRecord, FiredAction, TriggerContext, evaluate_instructions,
 )
@@ -1108,10 +1109,12 @@ REJECT_STARS = "stars"
 REJECT_GUIDER_STOPPED = "guider_stopped"
 REJECT_GUIDE_RMS = "guide_rms"
 REJECT_ECCENTRICITY = "eccentricity"
-_REJECT_CLOUDLIKE = frozenset({REJECT_HFR, REJECT_STARS})
+REJECT_TRANSPARENCY = "transparency"
+_REJECT_CLOUDLIKE = frozenset({REJECT_HFR, REJECT_STARS, REJECT_TRANSPARENCY})
 _REJECT_WORDS = {
     REJECT_HFR: "with a poor HFR",
     REJECT_STARS: "below the star floor",
+    REJECT_TRANSPARENCY: "far under the run's own earlier frames in star light",
     REJECT_GUIDER_STOPPED: "shot with the guider stopped",
     REJECT_GUIDE_RMS: "over the guide RMS ceiling",
     REJECT_ECCENTRICITY: "over the eccentricity ceiling",
@@ -2031,6 +2034,13 @@ class SequenceEngine:
         #: accepted frame re-seeds it.
         self._focus_baseline_hfr: float | None = None
         self._recent_hfr: list[float] = []
+        #: #1467: the run's accepted lights' star flux and count, per target,
+        #: filter and exposure, which a new light is judged against
+        #: (`sequence/transparency.py`), and the verdict the last graded light
+        #: got (None: not judged), read by `_observe_clouds`.
+        self._transparency = TransparencyBaseline()
+        self._last_transparency: TransparencyVerdict | None = None
+        self._frame_transparency_key: tuple | None = None
         #: one line per cooling excursion, not one per frame
         self._cooling_reasserted = False
         self._warned_no_cooler = False
@@ -2860,6 +2870,8 @@ class SequenceEngine:
             self._last_focus_temp = focus_sweep.temp_c
         self._focus_baseline_hfr = None
         self._recent_hfr = []
+        self._transparency = TransparencyBaseline()
+        self._last_transparency = None
         self._cooling_reasserted = False
         self._warned_no_cooler = False
         self._warned_no_temperature = False
@@ -14046,6 +14058,8 @@ class SequenceEngine:
             self._frames_since_focus += 1
             # quality-before-record (§1.9-D, C2-8): decide accept BEFORE _done
             # advances. EVERY frame goes in the report.
+            self._frame_transparency_key = self._transparency_key(
+                target, step, info)
             accepted = self._check_quality(info)
             reject_reason = None if accepted else self._reject_reason
             # A sweep owed since two sparse-field failures falls due at the
@@ -14071,7 +14085,8 @@ class SequenceEngine:
             # Reading it here costs nothing and makes the sky verdict exactly as
             # fresh as the last frame. A frame with NO verdict (a stretched one)
             # feeds nothing rather than counting as clear.
-            self._observe_clouds(info)
+            self._observe_clouds(info, self._last_transparency)
+            self._frame_transparency_key = None
             # PRO-3: per-frame instruction eval (accepted + info["hfr"] known).
             # Guarded so an empty instruction list makes this path dead —
             # byte-identical to the pre-PRO-3 loop. The context is read HERE,
@@ -14439,8 +14454,13 @@ class SequenceEngine:
             # Since #995 the HFR median gate leaves a calibration frame out
             # too, so nothing real refuses one now and a calibration retake
             # is reached only by a gate that someday does.
-            accepted = self._check_quality(new_info,
-                                           calibration=target.calibration)
+            self._frame_transparency_key = self._transparency_key(
+                target, step, new_info)
+            try:
+                accepted = self._check_quality(
+                    new_info, calibration=target.calibration)
+            finally:
+                self._frame_transparency_key = None
             self._reporter_record(target, step, new_info, accepted=accepted)
             if accepted:
                 self._record_frame(key, i, target, step, new_info,
@@ -15884,7 +15904,8 @@ class SequenceEngine:
 
     # ------------------------------------------------- sky / rig conditions
 
-    def _observe_clouds(self, info: dict) -> None:
+    def _observe_clouds(self, info: dict,
+                        transparency: TransparencyVerdict | None = None) -> None:
         """Feed one frame's cloud verdict into the debounced state.
 
         A frame that carries NO verdict feeds nothing. That happens for a
@@ -15892,11 +15913,19 @@ class SequenceEngine:
         distinction matters: "nobody judged this frame" must not decay into "the
         sky was clear", or a rig whose preview path changed would shoot happily
         through an overcast while the state quietly aged out.
+
+        ``transparency`` is the frame's verdict against the run's own earlier
+        lights (#1467). A LOW one makes the frame cloudy whatever the absolute
+        score says, because the absolute score is blind to a sky thickening
+        under a field that reads 200 stars: the debounce is unchanged, so two
+        such frames in a row open the hold. It never makes a frame clear.
         """
         got = verdict_from_info(info if isinstance(info, dict) else {})
         if got is None:
             return
         cloudy, score, reason = got
+        if transparency is not None and transparency.low and not cloudy:
+            cloudy, reason = True, f"cloudy: {transparency.reason}"
         now = time.time()
         before = self._clouds.cloudy(now)
         after = self._clouds.observe(cloudy, now, score=score, reason=reason)
@@ -23628,6 +23657,17 @@ class SequenceEngine:
                 return
             await self._hold_watch_ticks(target, min(HOLD_WATCH_S, left))
 
+    def _transparency_key(self, target, step, info: dict) -> tuple | None:
+        """What a light is compared with: its own target, filter, exposure,
+        gain and binning (#1467). None for a calibration frame or a step that
+        is not a light, which have no stars to compare."""
+        if (target is None or getattr(target, "calibration", False)
+                or str(getattr(step, "frame_type", "")).lower() != "light"):
+            return None
+        return (getattr(target, "id", None), self._effective_filter(step, info),
+                getattr(step, "exposure_s", None), getattr(step, "gain", None),
+                getattr(step, "binning", None))
+
     def _check_quality(self, info: dict, *, record: bool = True,
                        calibration: bool = False) -> bool:
         """Return whether a frame is ACCEPTED per the auto gate (spec §3): the
@@ -23641,12 +23681,25 @@ class SequenceEngine:
         Preserves the legacy HFR logic exactly: gate against the median of the
         ACCEPTED window only, fold this frame's HFR in only when accepted and
         ``record`` (a rejected/cloudy HFR must never drift the median).
-        ``record=False`` is a pure read-only check."""
+        ``record=False`` is a pure read-only check.
+
+        ``_frame_transparency_key`` (the frame loop sets it, as it sets
+        ``_frame_guided``; a direct call leaves it None) adds a gate against
+        the run's OWN earlier lights of the same target, filter and exposure
+        (#1467, `sequence/transparency.py`): a light far under them in star
+        light is rejected as sky, and the verdict is kept in
+        ``_last_transparency`` for the cloud state. Nothing existing is
+        loosened: it only ever adds a reason to refuse."""
         plan = self.plan
         factor = self._policy.hfr_reject_factor
         hfr = info.get("hfr") if isinstance(info, dict) else None
         accepted = True
         self._reject_reason = None
+        self._last_transparency = None
+        transparency_key = self._frame_transparency_key
+        if transparency_key is not None and not calibration:
+            self._last_transparency = self._transparency.judge(
+                transparency_key, info)
         # A CALIBRATION FRAME IS NOT A SAMPLE OF THE LIGHTS' SEEING (#995).
         # The window is the HFR of accepted LIGHT frames, and this gate asks
         # whether a frame is poor against it. A flat can carry an HFR (the
@@ -23674,6 +23727,13 @@ class SequenceEngine:
                                    f"{self._policy.min_stars}", "sequence")
                 accepted = False
                 self._reject_reason = REJECT_STARS
+        if (accepted and self._last_transparency is not None
+                and self._last_transparency.low):
+            self._rejected += 1
+            bus.log("warning",
+                    f"Rejected: {self._last_transparency.reason}", "sequence")
+            accepted = False
+            self._reject_reason = REJECT_TRANSPARENCY
         if accepted and not calibration and self._policy.max_guide_rms > 0:
             # #142 / D-06: a frame shot while guiding had actually stopped
             # carries no REAL rms -- the native guider reports a flat 0.00
@@ -23773,6 +23833,10 @@ class SequenceEngine:
         if accepted and record and not calibration and factor and hfr is not None:
             self._recent_hfr.append(float(hfr))
             self._recent_hfr = self._recent_hfr[-12:]
+        if accepted and record and not calibration:
+            # Only an ACCEPTED frame joins the reference: a refused one must
+            # never drag it down to the sky it was refused for.
+            self._transparency.add(transparency_key, info)
         return accepted
 
     async def _capture_focus_temp(self) -> None:
