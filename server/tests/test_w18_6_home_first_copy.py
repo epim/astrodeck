@@ -16,7 +16,7 @@ Two kinds of test, because the lines live in about twenty places:
 
 - the named constants, each checked for the order Home, Trust position, pad key
   (the conftest-free, import-only half);
-- an AST scan of every string literal in ``astrodeck`` that mentions a pad key
+- a token scan of every string literal in ``astrodeck`` that mentions a pad key
   and is not a docstring: each must say "Home" earlier, or be on the short
   allow-list of fragments that are themselves the by-eye fallback AFTER a home
   that did not confirm. A new line that sends the operator to the pad without
@@ -33,7 +33,9 @@ both tests (the scan also catches a line nobody has put on the named list).
 from __future__ import annotations
 
 import ast
+import io
 import pathlib
+import tokenize
 
 import pytest
 
@@ -42,6 +44,10 @@ from astrodeck import dawn_park, mount_offset, sun_watch
 from astrodeck.devices.backends import zwo_am5 as am5
 from astrodeck.polar import native as polar_native
 from astrodeck.sequence import engine, resume_arm
+
+FSTRING_START = tokenize.FSTRING_START
+FSTRING_MIDDLE = tokenize.FSTRING_MIDDLE
+FSTRING_END = tokenize.FSTRING_END
 
 #: The words an operator is sent to, in the order they must come.
 _HOME = "Home"
@@ -105,33 +111,53 @@ _FALLBACK_AFTER_A_HOME = (
 )
 
 
-def _string_pieces(tree: ast.AST):
-    """Each non-docstring string literal as (lineno, text). An f-string is
-    taken as its literal parts joined, so a line built around ``{self.name}``
-    reads as the sentence the operator sees."""
-    docstrings: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
-                             ast.AsyncFunctionDef)):
-            body = getattr(node, "body", [])
-            if (body and isinstance(body[0], ast.Expr)
-                    and isinstance(body[0].value, ast.Constant)
-                    and isinstance(body[0].value.value, str)):
-                docstrings.add(id(body[0].value))
-    inside_fstring: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            for part in node.values:
-                inside_fstring.add(id(part))
-            text = "".join(p.value for p in node.values
-                           if isinstance(p, ast.Constant)
-                           and isinstance(p.value, str))
-            yield node.lineno, text
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in docstrings
-                and id(node) not in inside_fstring):
-            yield node.lineno, node.value
+def _string_pieces(source: str):
+    """Each non-docstring string literal as (lineno, text), read from the token
+    stream (no syntax tree). Adjacent literals (implicit concatenation, across
+    lines) are one sentence. An f-string is taken as its literal parts joined,
+    so a line built around ``{self.name}`` reads as the sentence the operator
+    sees. A literal that is a statement on its own is a docstring or a bare
+    note, never an operator line, and is skipped."""
+    skip = (tokenize.NL, tokenize.COMMENT)
+    toks = [t for t in tokenize.generate_tokens(io.StringIO(source).readline)
+            if t.type not in skip]
+    starts = (tokenize.STRING, FSTRING_START)
+    i = 0
+    prev_type = tokenize.NEWLINE
+    while i < len(toks):
+        tok = toks[i]
+        if tok.type not in starts:
+            prev_type = tok.type
+            i += 1
+            continue
+        first = tok.start[0]
+        parts: list[str] = []
+        depth = 0
+        while i < len(toks):
+            t = toks[i]
+            if t.type == tokenize.STRING and depth == 0:
+                value = ast.literal_eval(t.string)
+                if isinstance(value, str):
+                    parts.append(value)
+            elif t.type == FSTRING_START:
+                depth += 1
+            elif t.type == FSTRING_END:
+                depth -= 1
+            elif t.type == FSTRING_MIDDLE and depth == 1:
+                parts.append(t.string)
+            elif depth == 0:
+                break
+            i += 1
+        after = toks[i].type if i < len(toks) else tokenize.ENDMARKER
+        statement = (prev_type in _STATEMENT_START
+                     and after in (tokenize.NEWLINE, tokenize.ENDMARKER))
+        if not statement:
+            yield first, "".join(parts)
+        prev_type = tokenize.STRING
+
+
+#: Token types after which a string is the first thing on a logical line.
+_STATEMENT_START = (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
 
 
 def test_no_string_in_astrodeck_sends_the_operator_to_the_pad_without_home():
@@ -143,8 +169,7 @@ def test_no_string_in_astrodeck_sends_the_operator_to_the_pad_without_home():
     root = pathlib.Path(astrodeck.__file__).parent
     offenders: list[str] = []
     for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for lineno, text in _string_pieces(tree):
+        for lineno, text in _string_pieces(path.read_text(encoding="utf-8")):
             if _PAD not in text:
                 continue
             if any(frag in text for frag in _FALLBACK_AFTER_A_HOME):

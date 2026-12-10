@@ -963,23 +963,21 @@ async def _capture_and_solve(hub: Any, solver: Any, session: Any = None):
         # is overwritten by the very next solve, so a failed frame was gone
         # before anyone could read it (#1456).
         await _keep_failed_polar_frame(tmp)
+        # Judged against this session's own earlier frames (#1456): "no
+        # solution" in the solver's words, when the frame holds a fraction of
+        # the stars the same settings gave minutes ago, is not about the
+        # solver. The words lead the failure's line, ahead of the solver's.
+        prefix = "polar plate solve failed"
+        words = await _much_less_light_than_before(session, frame, settings_key)
+        if words:
+            bus.log("warning", f"native TPPA: {words}", "polar")
+            prefix = f"{prefix}: {words.rstrip('.')}"
         # Judged for light (#251): a capped optic says "not enough stars" in
         # the words a cloud does, and ``_solve_until_it_works`` would tell the
         # operator to wait for the sky. The verdict is still a DeviceError, so
         # that retry loop is unchanged; its line now says which it is.
-        err = await _light.failed_solve_error(
-            frame, result, prefix="polar plate solve failed", hub=hub)
-        if not isinstance(err, _light.NoLightError):
-            # ...and against this session's own earlier frames (#1456): "no
-            # solution" in the solver's words, when the frame holds a fraction
-            # of the stars the same settings gave minutes ago, is not about the
-            # solver.
-            words = await _much_less_light_than_before(session, frame,
-                                                       settings_key)
-            if words:
-                bus.log("warning", f"native TPPA: {words}", "polar")
-                raise DeviceError(f"polar plate solve failed: {words}") from err
-        raise err
+        raise await _light.failed_solve_error(frame, result, prefix=prefix,
+                                              hub=hub)
     _light.clear_no_light(hub)
     await _remember_polar_frame_light(session, frame, settings_key)
     await _sky_angle.note_solved_rotation(hub, result, source="polar alignment",

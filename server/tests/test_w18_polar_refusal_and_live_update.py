@@ -31,6 +31,7 @@ import time
 import numpy as np
 import pytest
 
+from _deadline import wait_until
 from _simhub import sim_hub  # noqa: F401 (fixture import)
 
 from astrodeck import events
@@ -631,7 +632,10 @@ async def test_failed_polar_frames_are_kept_three_deep_newest_replacing_oldest(
         with pytest.raises(DeviceError):
             await nat._capture_and_solve(sim_hub, _SpySolver(success=False),
                                          session)
-        await asyncio.sleep(0.02)            # distinct mtimes for "oldest"
+        # distinct mtimes, so "oldest" is decided by time and not by a tie
+        newest = max(p.stat().st_mtime for p in folder.iterdir())
+        assert await wait_until(lambda: time.time() - newest >= 0.03,
+                                timeout_s=2.0)
     kept = sorted(p.name for p in folder.iterdir())
     assert kept == ["failed-polar-0.fits", "failed-polar-1.fits",
                     "failed-polar-2.fits", "latest-polar.fits"], kept
