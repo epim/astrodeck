@@ -47,7 +47,24 @@ def suite(target=None):
     return subprocess.run([sys.executable, "-B", "-m", "unittest", "test_docs_checks" + ("." + target if target else "")], cwd=HERE, env=env, capture_output=True, text=True)
 
 
-def main():
+USAGE = "usage: mutation_check.py [--record]  (--record rewrites the tracked tools/docs/mutation-evidence.md)"
+
+
+def report_path(record):
+    """The tracked evidence file only on --record; otherwise untracked .probe/ (#1427, the #802 shape)."""
+    if record:
+        return HERE / "mutation-evidence.md"
+    return ROOT / ".probe" / "docs-mutation-evidence.md"
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if any(arg in ("-h", "--help") for arg in argv):
+        print(USAGE)
+        return 0
+    if any(arg != "--record" for arg in argv):
+        raise SystemExit(USAGE)
+    record = "--record" in argv
     baseline = suite()
     if baseline.returncode:
         raise RuntimeError("Unmutated docs suite must pass before mutation")
@@ -75,7 +92,10 @@ def main():
     if restored.returncode:
         raise RuntimeError("Restored docs suite failed")
     report += ["## Restored suite", "", "```text", restored.stderr.strip(), "```", "", "Workflow action majors were checked against the official [checkout releases](https://github.com/actions/checkout/releases) and [setup-python releases](https://github.com/actions/setup-python/releases). The workflow uses read-only contents permission, does not retain checkout credentials, and reports a privacy skip when the external secret is unavailable.", ""]
-    (HERE / "mutation-evidence.md").write_text("\n".join(report), encoding="utf-8")
+    destination = report_path(record)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text("\n".join(report), encoding="utf-8")
+    print("report written to " + str(destination))
     print(restored.stderr, end="")
     return 0
 

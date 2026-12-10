@@ -18,9 +18,10 @@ services:
     # The image carries the native engine (native guiding and autofocus) or the
     # build stops with the reason: REQUIRE_NATIVE=1 refuses a build that was given
     # no astrodeck_native wheel for this architecture, instead of producing a
-    # development image. Put the release's wheel for this architecture in
-    # native-wheels/ (or point ASTRODECK_NATIVE_DIR at another directory); see
-    # docs/guide/install-docker.md. Or skip the build and pull the published image.
+    # development image. Put a native wheel for this architecture in native-wheels/
+    # (or point ASTRODECK_NATIVE_DIR elsewhere). No release carries a wheel or an
+    # image yet: build the wheel with packaging/build_native.py --out native-wheels.
+    # See docs/guide/install-docker.md.
     build:
       context: .
       additional_contexts:

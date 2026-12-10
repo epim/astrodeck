@@ -8,7 +8,10 @@ Run from the repository root:
 python tools/docs/check_docs.py --require-privacy
 python -m unittest discover -s tools/docs -p "test_*.py"
 python tools/docs/mutation_check.py
+python tools/docs/mutation_check.py --record
 ~~~
+
+A plain `mutation_check.py` run proves the guards kill their mutants and writes its report to the untracked `.probe/docs-mutation-evidence.md`. Only `--record` rewrites the tracked [mutation evidence](mutation-evidence.md); run it when the mutant list or the checker changes, not to look at the tool (#1427).
 
 The checker reads Markdown without executing examples or fetching links. It verifies local targets and anchors, the old guide URL/anchor inventory, quoted UI labels, claim-source references, UTF-8, house style (including a ban on money metaphors for things that do not involve money, such as "earned" hours or a time "budget") and the existing external privacy scanner. A source citation establishes traceability, not independent proof of behavior. Reviews and simulator evidence cover that distinction.
 

@@ -128,9 +128,9 @@ RUN --mount=type=bind,from=native,target=/native \
     if [ ! -e "$1" ]; then \
         if [ "${REQUIRE_NATIVE}" = 1 ]; then \
             say "ERROR: REQUIRE_NATIVE=1 but the native build context holds no astrodeck_native wheel for $(uname -m)." \
-                "Supply the release wheel for this architecture as --build-context native=<dir>." \
-                "docker compose reads it from native-wheels/ (or ASTRODECK_NATIVE_DIR); the" \
-                "published image ghcr.io/epim/astrodeck already carries the engine." \
+                "Supply a wheel for this architecture as --build-context native=<dir>. No release" \
+                "carries one yet: build it with packaging/build_native.py --out native-wheels." \
+                "docker compose reads it from native-wheels/ (or ASTRODECK_NATIVE_DIR)." \
                 "See docs/guide/install-docker.md."; \
             exit 1; \
         fi; \
