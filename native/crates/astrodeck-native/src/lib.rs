@@ -1751,10 +1751,26 @@ impl GuideEngine {
 // module init
 // --------------------------------------------------------------------------
 
+/// The engine's API level (#1470). `__version__` is the crate version and is
+/// 0.1.0 on every build, so it cannot say which engine a venv holds. This
+/// integer is what the host compares: bump it whenever the Python side starts
+/// to depend on something a previous build lacks (a method, an option, a
+/// changed result). The host keeps the level it expects as
+/// `EXPECTED_ENGINE_API` in `server/astrodeck/native_engine.py`;
+/// `server/tests/test_native_engine_identity.py` fails when the two differ,
+/// and when this tree changes without both being looked at.
+///
+/// Level 1: `FocusSweep.geometry` and the `max_outer_caps` / `min_step` /
+/// `spread_extensions` options (#1306, #1370). An engine built before this
+/// constant existed exports no `ENGINE_API` at all, and the host reads that
+/// as "older than level 1".
+const ENGINE_API: u32 = 1;
+
 /// Python module entry point (`import astrodeck_native`).
 #[pymodule]
 fn astrodeck_native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add("ENGINE_API", ENGINE_API)?;
     m.add_function(wrap_pyfunction!(detect_and_measure, m)?)?;
     m.add_function(wrap_pyfunction!(fit_focus_curve, m)?)?;
     m.add_function(wrap_pyfunction!(guide_star_find, m)?)?;
