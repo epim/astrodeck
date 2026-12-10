@@ -297,6 +297,61 @@ def link_in_doubt(dev) -> bool:
     return getattr(dev, "link_lost", False) is True
 
 
+#: How long a camera may go without ANY answer before it counts as dropped
+#: (#1385, owner ruling for wave 20): ``max(60 s, 2 x the exposure in flight +
+#: 30 s)``. A failed call is not an answer, so a failure inside this bound
+#: only raises; the camera's ``connected`` goes false when the failures have
+#: run on past it. The bound grows with the exposure because a long sub is the
+#: one time a healthy box may say nothing for minutes.
+LINK_SILENCE_FLOOR_S = 60.0
+LINK_SILENCE_EXPOSURE_FACTOR = 2.0
+LINK_SILENCE_MARGIN_S = 30.0
+
+
+def link_clock() -> float:
+    """The clock the silence bound is read on. One seam, so a test drives
+    time without sleeping."""
+    return time.monotonic()
+
+
+def camera_silence_bound_s(exposure_s: float = 0.0) -> float:
+    """The silence bound for a camera with ``exposure_s`` seconds in flight
+    (0 when idle). See ``LINK_SILENCE_FLOOR_S``."""
+    try:
+        exp = max(0.0, float(exposure_s or 0.0))
+    except (TypeError, ValueError):
+        exp = 0.0
+    return max(LINK_SILENCE_FLOOR_S,
+               LINK_SILENCE_EXPOSURE_FACTOR * exp + LINK_SILENCE_MARGIN_S)
+
+
+class LinkSilence:
+    """Mixin: how long a device's link has gone without an answer (#1385).
+
+    ``_heard()`` is called on every answer, a refusal included (an answered
+    refusal is the device's word and proof it is there). A transport failure
+    asks ``_silence_bound_passed()`` whether the silence has now lasted the
+    bound for the exposure in flight (``exposure_in_flight_s``, set by the
+    camera's ``expose``). A device that was never heard from starts its
+    silence at its first failure, so a bound is always measured, never
+    assumed. Class-level defaults, so an object built without ``__init__``
+    still works."""
+
+    _last_answer_at: float | None = None
+    exposure_in_flight_s: float = 0.0
+
+    def _heard(self) -> None:
+        self._last_answer_at = link_clock()
+
+    def _silence_bound_passed(self) -> bool:
+        now = link_clock()
+        if self._last_answer_at is None:
+            self._last_answer_at = now
+            return False
+        return (now - self._last_answer_at
+                >= camera_silence_bound_s(self.exposure_in_flight_s))
+
+
 def is_present(dev) -> bool:
     """Connected, or in doubt (`link_in_doubt`): the device a caller should
     still TRY, and treat a failure of as a failure.

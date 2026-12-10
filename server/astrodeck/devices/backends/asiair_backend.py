@@ -98,6 +98,7 @@ from ..base import (
     CameraFrame,
     DeviceError,
     Focuser,
+    LinkSilence,
     PierSide,
     Switch,
     SwitchPort,
@@ -337,7 +338,7 @@ class AsiairCallError(DeviceError):
 
 # ------------------------------------------------------------------- the link
 
-class _Link:
+class _Link(LinkSilence):
     """The single shared ASIAIR client, plus the async/contention discipline.
 
     Owns ONE ``asyncio.Lock``. Every RPC in this module goes through ``call``
@@ -392,6 +393,7 @@ class _Link:
         self.connected = True
         self.transport_down = False
         self.last_ok = time.time()
+        self._heard()
         await self._connect_abort_client()
 
     async def _connect_abort_client(self) -> None:
@@ -535,6 +537,7 @@ class _Link:
         self.last_ok = time.time()
         if not stop_lane:
             self.transport_down = False
+            self._heard()
         return value
 
     async def download(self, fn, *args, what: str):
@@ -559,17 +562,26 @@ class _Link:
             raise failure from None
         self.last_ok = time.time()
         self.transport_down = False
+        self._heard()
         return value
 
     def _failure(self, exc: Exception, what: str,
                  mark: bool = True) -> AsiairCallError:
         """The one ``DeviceError`` a failed libasi call becomes. A transport
         failure (``mark``, which the stop lane turns off) marks the link
-        ``transport_down``; a busy box and an answered refusal never do."""
+        ``transport_down`` once the box has been SILENT for the bound
+        (``base.camera_silence_bound_s``, #1385); a busy box and an answered
+        refusal never do, and each is an answer that restarts the silence."""
         if _is_busy(exc):
+            if mark:
+                self._heard()
             return AsiairCallError(self._busy_message(exc, what), exc)
-        if mark and _cause_kind(exc) == "link":
-            self.transport_down = True
+        if mark:
+            if _cause_kind(exc) == "link":
+                if self._silence_bound_passed():
+                    self.transport_down = True
+            else:
+                self._heard()
         shown = _shown_failure(exc)
         self.last_error = f"{what}: {shown}"[:200]
         return AsiairCallError(
@@ -1536,6 +1548,18 @@ class AsiairCamera(_AsiairDevice, Camera):
     async def expose(self, seconds: float, gain: int, offset: int,
                      binning: int = 1, light: bool = True, save: bool = False,
                      target: str = "") -> CameraFrame:
+        """One exposure. The link's silence bound grows with it for as long
+        as it runs (``base.camera_silence_bound_s``, #1385)."""
+        self._link.exposure_in_flight_s = max(0.0, float(seconds or 0.0))
+        try:
+            return await self._expose(seconds, gain, offset, binning, light,
+                                      save, target)
+        finally:
+            self._link.exposure_in_flight_s = 0.0
+
+    async def _expose(self, seconds: float, gain: int, offset: int,
+                      binning: int, light: bool, save: bool,
+                      target: str) -> CameraFrame:
         cam = self._link.client.camera
         images = self._link.client.images
         frame_type = "light" if light else "dark"
