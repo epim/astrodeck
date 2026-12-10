@@ -295,6 +295,13 @@ RECONNECT_STATUS_HOLD_S = 30.0
 #: healthy open, short against a night.
 RECONNECT_ATTEMPT_TIMEOUT_S = 30.0
 
+
+def _consume_task_outcome(task: "asyncio.Future") -> None:
+    """Done callback for a reopen left running after its timeout (#1453): read
+    the outcome so a late failure is not reported as never retrieved."""
+    if not task.cancelled():
+        task.exception()
+
 #: Bound on each filter-wheel command the plate solve's borrow and return send
 #: (#815): the move itself and the reads that follow a move that failed. Also
 #: the read that names the filter a solve frame goes through (#935). The
@@ -2547,18 +2554,58 @@ class Hub:
         One attempt is bounded by ``RECONNECT_ATTEMPT_TIMEOUT_S`` (#1412): a
         device that does not answer its reopen in time is a failed attempt, so
         the caller's own count of attempts ends the wait.
+
+        The bound is on the WAIT, not on the work (#1453): a device's open runs
+        in a worker thread, which cannot be cancelled, so after a timeout the
+        vendor call is still inside the driver. The attempt is therefore left
+        running, not cancelled, and remembered. Until it finishes (or the
+        role's device object is replaced by a new activation) a later
+        ``reconnect_role`` for the role answers False at once with its own
+        words, instead of closing and opening the same handle over the open
+        that is still in flight, and holding a second pair of executor threads
+        for each retry.
         """
+        if self._reopen_still_in_driver(role):
+            bus.log("warning",
+                    f"reconnect {role} refused: its previous reopen timed out "
+                    f"and is still inside the driver; not opening the same "
+                    f"device over it, counted as a failed attempt", "hub")
+            return False
         async with self._holding_status_reads_off(role):
+            attempt = asyncio.ensure_future(self._replay_role_connection(role))
             try:
-                return await asyncio.wait_for(
-                    self._replay_role_connection(role),
-                    RECONNECT_ATTEMPT_TIMEOUT_S)
-            except asyncio.TimeoutError:
-                bus.log("warning",
-                        f"reconnect {role} timed out after "
-                        f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
-                        f"answer its reopen; counted as a failed attempt", "hub")
-                return False
+                done, _pending = await asyncio.wait(
+                    {attempt}, timeout=RECONNECT_ATTEMPT_TIMEOUT_S)
+            except asyncio.CancelledError:
+                # A stop of the caller: end the attempt with it, as before.
+                attempt.cancel()
+                raise
+            if attempt in done:
+                return attempt.result()
+            attempt.add_done_callback(_consume_task_outcome)
+            abandoned = getattr(self, "_abandoned_reopens", None)
+            if abandoned is None:
+                abandoned = self._abandoned_reopens = {}
+            abandoned[role] = (attempt, self.devices.get(role))
+            bus.log("warning",
+                    f"reconnect {role} timed out after "
+                    f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
+                    f"answer its reopen; counted as a failed attempt", "hub")
+            return False
+
+    def _reopen_still_in_driver(self, role: str) -> bool:
+        """True while a reopen of ``role`` that timed out is still running
+        (#1453). Forgotten once it ends, or once the role holds another device
+        object than the one that was left open (a profile activation)."""
+        abandoned = getattr(self, "_abandoned_reopens", None)
+        entry = abandoned.get(role) if abandoned else None
+        if entry is None:
+            return False
+        attempt, device = entry
+        if attempt.done() or self.devices.get(role) is not device:
+            del abandoned[role]
+            return False
+        return True
 
     async def _replay_role_connection(self, role: str) -> bool:
         """The two replay shapes of ``reconnect_role``."""
