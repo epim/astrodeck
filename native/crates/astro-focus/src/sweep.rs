@@ -68,9 +68,9 @@ pub enum FailReason {
     HfrWorseThanStart,
     /// The required fit could not be produced (too few usable points).
     FitUnavailable,
-    /// A position the extension stage asked for was handed out
-    /// `max_unmeasured_tries` times without a measurement (host extension, off
-    /// by default).
+    /// The baseline move, an extension position or the validation move was
+    /// handed out `max_unmeasured_tries` times without a measurement (host
+    /// extension, off by default).
     NoMeasurement,
 }
 
@@ -276,7 +276,7 @@ impl FocusSweep {
     pub fn next(&mut self) -> Step {
         if self.last_measurement.is_some() {
             self.unmeasured_tries = 0;
-        } else if self.stage == Stage::Extending && self.pending == PendingKind::Point {
+        } else if self.awaiting_a_measurement() {
             // The position handed out last time came back unmeasured.
             self.unmeasured_tries += 1;
         }
@@ -296,6 +296,34 @@ impl FocusSweep {
         }
         self.pending = PendingKind::None;
         self.decide()
+    }
+
+    /// Whether the move last handed out is one the machine cannot go past
+    /// without a measurement: the baseline at the start, an extension position,
+    /// or the validation move. These three hand the same move out again for as
+    /// long as the host asks without one ([`FocusConfig::max_unmeasured_tries`]
+    /// bounds them). The initial pass is not here: it skips or shrinks.
+    fn awaiting_a_measurement(&self) -> bool {
+        matches!(
+            (self.stage, self.pending),
+            (Stage::Init, PendingKind::Baseline)
+                | (Stage::Extending, PendingKind::Point)
+                | (Stage::AwaitValidation, PendingKind::Validation)
+        )
+    }
+
+    /// Fail `NoMeasurement` at `position` when the move just handed out has
+    /// come back unmeasured `max_unmeasured_tries` times (0 is off). Returns
+    /// whether it did, with the stage already set to the restore.
+    fn give_up_unmeasured(&mut self, position: i32) -> bool {
+        let tries = self.cfg.max_unmeasured_tries;
+        if tries == 0 || self.unmeasured_tries < tries {
+            return false;
+        }
+        self.stuck = Some((position, self.unmeasured_tries));
+        self.fail_reason = Some(FailReason::NoMeasurement);
+        self.stage = Stage::RestoreFail;
+        true
     }
 
     fn record_point(&mut self, m: Meas) {
@@ -361,6 +389,9 @@ impl FocusSweep {
         match self.stage {
             Stage::Init => {
                 if self.cfg.baseline_needed() && !self.baseline_done {
+                    if self.give_up_unmeasured(self.start) {
+                        return self.decide();
+                    }
                     self.pending = PendingKind::Baseline;
                     return Step::MoveTo(self.start);
                 }
@@ -384,7 +415,11 @@ impl FocusSweep {
             Stage::Validate => self.decide_validate(),
             Stage::AwaitValidation => {
                 // Reached only if the host calls next() without add_measurement
-                // after a validation move; re-emit the validation move.
+                // after a validation move; re-emit the validation move, up to
+                // `max_unmeasured_tries` times.
+                if self.give_up_unmeasured(self.final_move) {
+                    return self.decide();
+                }
                 self.pending = PendingKind::Validation;
                 Step::MoveTo(self.final_move)
             }
@@ -426,11 +461,7 @@ impl FocusSweep {
         // A position handed out `max_unmeasured_tries` times without a
         // measurement coming back ends the sweep, before anything below can
         // hand it out again (host extension, off by default).
-        let tries = self.cfg.max_unmeasured_tries;
-        if tries > 0 && self.unmeasured_tries >= tries {
-            self.stuck = Some((self.last_extension_target, self.unmeasured_tries));
-            self.fail_reason = Some(FailReason::NoMeasurement);
-            self.stage = Stage::RestoreFail;
+        if self.give_up_unmeasured(self.last_extension_target) {
             return self.decide();
         }
 
@@ -1265,6 +1296,157 @@ mod tests {
         }
         assert_eq!(end, Some(FailReason::NotEnoughSpread));
         assert_eq!(sweep.stuck(), None);
+    }
+
+    // ---- a validation or baseline move that never measures (#1433) ----
+
+    /// Measure everything the machine asks for until it hands out the
+    /// validation move, and return that move.
+    fn reach_the_validation(sweep: &mut FocusSweep, start: i32) -> i32 {
+        let curve = hyperbola(start);
+        for _ in 0..100 {
+            let pos = move_of(sweep.next());
+            if sweep.pending_kind() == PendingKind::Validation {
+                return pos;
+            }
+            let (hfr, sd, n) = curve(pos);
+            sweep.add_measurement(pos, hfr, sd, n);
+        }
+        panic!("the machine never asked for the validation");
+    }
+
+    /// Call `next()` with no measurement until the run ends; return the moves
+    /// handed out, the failure and how many calls it took.
+    fn drive_unmeasured(
+        sweep: &mut FocusSweep,
+        limit: usize,
+    ) -> (Vec<i32>, Option<FailReason>, usize) {
+        let mut emitted = Vec::new();
+        for calls in 1..=limit {
+            match sweep.next() {
+                Step::MoveTo(pos) => emitted.push(pos),
+                Step::Failed(reason) => return (emitted, Some(reason), calls),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        (emitted, None, limit)
+    }
+
+    #[test]
+    fn a_validation_move_that_never_measures_fails_after_k_tries() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let v = reach_the_validation(&mut sweep, start);
+
+        let (emitted, end, calls) = drive_unmeasured(&mut sweep, 100);
+        assert_eq!(
+            emitted,
+            [v, v, start],
+            "the first hand-out was returned above; two more, then the restore"
+        );
+        assert_eq!(end, Some(FailReason::NoMeasurement));
+        assert_eq!(calls, 4, "three unmeasured returns and the failure");
+        assert_eq!(sweep.stuck(), Some((v, 3)));
+        assert_eq!(sweep.pending_kind(), PendingKind::None);
+    }
+
+    #[test]
+    fn a_validation_measured_on_the_last_try_still_finishes() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let v = reach_the_validation(&mut sweep, start);
+        assert_eq!(move_of(sweep.next()), v);
+        assert_eq!(move_of(sweep.next()), v);
+        let (hfr, sd, n) = hyperbola(start)(v);
+        sweep.add_measurement(v, hfr, sd, n);
+        assert!(matches!(sweep.next(), Step::Done(_)));
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    #[test]
+    fn a_validation_gets_all_its_tries_after_an_unmeasured_extension() {
+        // One unmeasured extension return, then the extension measures and the
+        // sweep reaches validation: the validation still gets all K tries (the
+        // measurement restarted the count).
+        let start = 12_000;
+        let curve = hyperbola(start);
+        let mut sweep = FocusSweep::new(tries_cfg(3), start);
+        let p = reach_the_extension(&mut sweep, start);
+        assert_eq!(move_of(sweep.next()), p);
+        let mut pos = p;
+        for _ in 0..100 {
+            let (hfr, sd, n) = curve(pos);
+            sweep.add_measurement(pos, hfr, sd, n);
+            pos = move_of(sweep.next());
+            if sweep.pending_kind() == PendingKind::Validation {
+                break;
+            }
+        }
+        assert_eq!(sweep.pending_kind(), PendingKind::Validation);
+        assert_eq!(move_of(sweep.next()), pos);
+        assert_eq!(
+            move_of(sweep.next()),
+            pos,
+            "the third hand-out, not a failure"
+        );
+    }
+
+    #[test]
+    fn with_the_option_off_the_validation_repeats_as_today() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(cfg(), start);
+        let v = reach_the_validation(&mut sweep, start);
+        for _ in 0..50 {
+            assert_eq!(move_of(sweep.next()), v);
+        }
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    fn baseline_cfg(max_unmeasured_tries: u32) -> FocusConfig {
+        FocusConfig {
+            r_squared_threshold: 0.0,
+            max_unmeasured_tries,
+            ..cfg()
+        }
+    }
+
+    #[test]
+    fn a_baseline_that_never_measures_fails_after_k_tries() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(baseline_cfg(3), start);
+        assert_eq!(move_of(sweep.next()), start);
+        assert_eq!(sweep.pending_kind(), PendingKind::Baseline);
+
+        let (emitted, end, calls) = drive_unmeasured(&mut sweep, 100);
+        assert_eq!(
+            emitted, [start; 3],
+            "two more hand-outs, then the restore (also to the start)"
+        );
+        assert_eq!(end, Some(FailReason::NoMeasurement));
+        assert_eq!(calls, 4);
+        assert_eq!(sweep.stuck(), Some((start, 3)));
+    }
+
+    #[test]
+    fn a_baseline_that_never_measures_repeats_with_the_option_off() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(baseline_cfg(0), start);
+        for _ in 0..50 {
+            assert_eq!(move_of(sweep.next()), start);
+        }
+        assert_eq!(sweep.stuck(), None);
+    }
+
+    #[test]
+    fn a_measured_baseline_goes_on_to_the_sweep() {
+        let start = 12_000;
+        let mut sweep = FocusSweep::new(baseline_cfg(3), start);
+        assert_eq!(move_of(sweep.next()), start);
+        assert_eq!(move_of(sweep.next()), start);
+        sweep.add_measurement(start, 2.5, 0.1, 30);
+        let first = move_of(sweep.next());
+        assert_ne!(first, start, "the initial pass began");
+        assert_eq!(sweep.pending_kind(), PendingKind::Point);
     }
 
     // ---- a pass that lost its outer points tries further positions (#1370) ----

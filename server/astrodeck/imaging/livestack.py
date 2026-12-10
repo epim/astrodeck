@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .registration import Registration, register
+from .registration import Registration, register, without_trails
 from .stars import Star
 
 #: Reject a sub whose measured drift exceeds this fraction of the short frame
@@ -276,8 +276,10 @@ class LiveStacker:
             # than the old behaviour; it is just no longer the FIRST choice, and
             # the outcome says so, so the UI can tell the user the alignment is
             # only as good as one star.
-            ref_c = brightest_centroid(self._ref_stars)
-            cur_c = brightest_centroid(stars)
+            # A trail's peaks are not a star to anchor on (#1450): the single
+            # brightest of the frame's real stars, not of a satellite's row.
+            ref_c = brightest_centroid(without_trails(self._ref_stars))
+            cur_c = brightest_centroid(without_trails(stars))
             if ref_c is None or cur_c is None:
                 self._rejected += 1
                 self._consec += 1
