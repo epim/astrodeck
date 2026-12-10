@@ -54,8 +54,14 @@ def _subpixel_peak(profile):
 
 def _spike_angles(strength, angles_rad, *, n=3, min_sep_rad=np.deg2rad(5.0)):
     """Indices of the ``n`` strongest, ``>= min_sep_rad``-separated local maxima of
-    ``strength`` (greedy by descending strength, circular angle separation)."""
-    order = np.argsort(strength)[::-1]
+    ``strength`` (greedy by descending strength, circular angle separation).
+
+    Exact ties are common (integer pixels bin identically at neighbouring
+    angles), so the order among them is fixed here rather than left to the sort
+    implementation, which differs between numpy builds and CPUs: a stable sort
+    of the negated strength puts the lowest angle index first on every machine
+    (#1435)."""
+    order = np.argsort(-np.asarray(strength, dtype=np.float64), kind="stable")
     picked: list[int] = []
     for k in order:
         phi = angles_rad[k]

@@ -151,6 +151,11 @@ SETTING_SCAN_S = 12 * 3600.0
 # that has not stopped yet.
 _TERMINAL_STATES = frozenset({"complete", "aborted", "error"})
 
+# What a night's ending publishes, which a phase of its wind-down may publish
+# over and `_restate_the_ending` puts back (#1441).
+_ENDING_KEYS = ("state", "end_reason", "end_cause", "detail", "target",
+                "target_index")
+
 # --- safety/scheduling constants (Batch 4b §1.9) ---------------------------
 SAFETY_PAUSE_POLL_S = 5.0       # re-read cadence while paused-for-safety
 
@@ -2520,6 +2525,12 @@ class SequenceEngine:
         #: the run has ended, so a cloudy verdict there defers no hold and
         #: publishes nothing (#221).
         self._day_darks_gate = False
+        #: The panel a hop's focus sweep sent the mount to, or None while it
+        #: has been sent nowhere (`_autofocus_for_hop`, read once by
+        #: `_setup_target`, #1442).
+        self._hop_slewed_to: Target | None = None
+        #: The camera's dropped state was said in this cloud hold (#1430).
+        self._hold_dropped_said = False
         # The step a cloud probe borrows its filter/gain/binning from. Set on
         # every frame so a hold entered mid-step probes the sky through the SAME
         # optics the science frames used - a probe through a different filter
@@ -3802,6 +3813,17 @@ class SequenceEngine:
         # re-publishes it and the dispatcher fires "Run started" on every frame).
         # Pop it before merging and add it ONLY to this single publish payload.
         first_running = kw.pop("_first_running", False)
+        # ``_not_an_ending`` is a one-shot flag the same way: this publish
+        # carries a terminal state it does not announce (#1441). Either it is
+        # the one that puts a night's ending back after a phase of its
+        # wind-down published over it, or it names no state at all while the
+        # run's is already terminal (the wind-down's detail lines, a day
+        # dark's frame): the payload always carries the merged state word, and
+        # the alert dispatcher, which never dedupes a terminal state, read each
+        # as the run ending again. It never rests in the state.
+        not_an_ending = (kw.pop("_not_an_ending", False)
+                         or ("state" not in kw
+                             and self.state.get("state") in _TERMINAL_STATES))
         # ``site_derived`` is a one-shot flag the same way (#1020): a caller
         # whose publish is made AT a computed moment that no meridian wait
         # spans (the flip's own) names it, and it rides this publish only.
@@ -3858,6 +3880,8 @@ class SequenceEngine:
         flip_span = bool(payload.pop("_flip_site_derived", None))
         if first_running:
             payload["_first_running"] = True
+        if not_an_ending:
+            payload["_not_an_ending"] = True
         if timed_here or flip_span or self._site_timed():
             # ON THIS PUBLISH ONLY, never merged into ``self.state``: a key
             # kept there would ride every later publish of the night (the
@@ -4463,8 +4487,16 @@ class SequenceEngine:
             # before cancellation takes effect").
             bus.log("error", f"sequence stopped (unsafe): {e}", "sequence")
             words, window = self._ending_cause("unsafe", exc=e)
-            self._set_state(state="aborted", detail=str(e), end_reason="unsafe",
-                            schedule=None, session=None, **_state_cause(words))
+            if not self._report_finalized:
+                self._set_state(state="aborted", detail=str(e),
+                                end_reason="unsafe", schedule=None,
+                                session=None, **_state_cause(words))
+            # ELSE THE NIGHT HAD ALREADY ENDED (#1440): a SafetyAbort that
+            # reaches this arm with the report final came out of the
+            # wind-down's day darks (`_wind_down` holds it until the warm ramp
+            # has run). It ends the day darks, not the night, so the ending
+            # that was published, and stored, stands; what is left of this arm
+            # is the rig safing below.
             # Before the finalize, which disarms the session's auto-resume on
             # it: a ResumeArm restart would aim its ladder, and the next
             # setup's goto, from the position this stop says nobody knows.
@@ -12679,12 +12711,15 @@ class SequenceEngine:
             # drifts about 15"/min unguided. See `_recentre_after_unguided_focus`.
             guided_before = await self._guiding_active_now()
             _af_t0 = time.monotonic()
-            # Asked with no await before the hop, so it is the answer the hop
-            # sees: a sweep a veto declines never takes the mount to ``site``.
-            travels = (site is not target
-                       and self._sweep_veto(None, site) is None)
+            # DECIDED ONCE, BY WHAT HAPPENED (#1442): the hop says whether the
+            # mount went to ``site``, at the moment it sends it. A second read
+            # of the veto here could differ from the one the hop acted on, and
+            # the mount would then be left on the focus panel.
+            self._hop_slewed_to = None
             if not await self._autofocus_for_hop(target, site, member):
                 self._give_back_first_acquisition(target, first_here)
+            travels = self._hop_slewed_to is site and site is not target
+            self._hop_slewed_to = None
             af_s = time.monotonic() - _af_t0
             sweep_s = af_s
             guided_through = guided_before and await self._guiding_active_now()
@@ -14766,8 +14801,17 @@ class SequenceEngine:
         self._restart_frame_clock()
         return bool(getattr(self.hub.devices.get("camera"), "connected", False))
 
-    async def _reconnect_gate(self) -> None:
+    async def _reconnect_gate(self, *, check_silence: bool = True) -> bool:
         """Heal a device that has dropped out, before the next exposure needs it.
+
+        Answers whether it tried to reopen anything (True), so a caller that
+        owes the clock or its detail line a reset after a reopen can tell a
+        no-op pass from one that was not (#1430).
+
+        ``check_silence=False`` leaves the silent-camera rule out: a caller
+        whose own wait took no frame on purpose (the cloud hold) has not
+        measured a silence, and a healthy camera must not be reopened for it.
+        What `connected` measures is still read.
 
         ``escalation.reconnect_resume`` and ``reconnect_retries`` were stored,
         echoed by the API, rendered as a working Settings toggle — and read by
@@ -14789,7 +14833,8 @@ class SequenceEngine:
         anyone who has not asked for this."""
         cfg = self._cfg
         if cfg is None or not cfg.escalation.reconnect_resume:
-            return
+            return False
+        acted = False
         plan = self.plan
         needed = ["camera"]
         if plan is not None:
@@ -14824,7 +14869,8 @@ class SequenceEngine:
             # ONLY: the silent rule reads the imaging frame clock, which the
             # guide camera never ticks.
             if getattr(dev, "connected", False) and not (
-                    role == "camera" and self._camera_is_silent()):
+                    role == "camera" and check_silence
+                    and self._camera_is_silent()):
                 if role == "guide_camera":
                     # It is back (reopened here, or by a profile activate),
                     # so an earlier give-up is over: a fresh outage is
@@ -14864,6 +14910,7 @@ class SequenceEngine:
                                f"(up to {tries} attempt{'s' if tries > 1 else ''})",
                     "sequence")
             self._set_state(detail=f"reconnecting {role}")
+            acted = True
             for attempt in range(1, tries + 1):
                 await self._checkpoint()
                 bus.publish("reconnect", role=role, attempt=attempt)
@@ -14915,6 +14962,7 @@ class SequenceEngine:
                 raise DeviceLinkStop(
                     f"{role} dropped out and did not come back after {tries} "
                     f"reconnect attempt{'s' if tries > 1 else ''}")
+        return acted
 
     def _warn_if_nothing_can_report_a_failure(self) -> None:
         """Say, at run start, when a failure tonight would reach nobody.
@@ -16171,6 +16219,7 @@ class SequenceEngine:
         self._hold_repoint_said = False
         self._hold_darks_want = None
         self._hold_darks_taken = 0
+        self._hold_dropped_said = False
         detail = (f"held for cloud - {reason}. Checking at the science "
                   f"exposure, with up to {CLOUD_PROBE_EVERY_S / 60:.0f} min "
                   f"between checks; parks after {max_hold_s / 60:.0f} min")
@@ -16252,6 +16301,30 @@ class SequenceEngine:
                     # and finalises the report rather than merely stopping.
                     raise CloudHoldExceeded(
                         f"cloud hold exceeded {max_hold_s / 60:.0f} min - parking")
+
+                # A CAMERA THAT DROPPED IN THE HOLD IS REOPENED HERE (#1430).
+                # The hold's only eye on the sky is the camera: its probe and
+                # its darks both turn a failure into "unknown" and go on, so
+                # without this a dropped camera failed every probe until the
+                # bound parked the mount, under a sky that may have cleared
+                # long before. The same gate every other boundary of the run
+                # runs; a no-op with `reconnect_resume` off and while every
+                # role needed reads connected, so a healthy hold pays one poll
+                # a pass. When it cannot reopen the camera its own SafetyAbort
+                # leaves here, as it does from the frame loop. WITHOUT the
+                # silent-camera rule: this wait takes no frame on purpose, so
+                # its silence is no evidence (test_w14_2_holds_keep_the_frame_
+                # clock.py); only a measured drop is.
+                before = self.state.get("detail")
+                if await self._reconnect_gate(check_silence=False):
+                    # The gate acted: it names what it is reopening, and this
+                    # pass is not that any more, so the hold's own words are
+                    # put back. And the reopen was time nobody asked the camera
+                    # for a frame (the heal's rule), so the frame clock starts
+                    # again.
+                    self._set_state(detail=before)
+                    self._restart_frame_clock()
+                    self._hold_dropped_said = False
 
                 # SPEND THE DEAD TIME, if the plan asked for it. A hold is a
                 # cooled sensor under a closed sky, which is the condition darks
@@ -17646,6 +17719,18 @@ class SequenceEngine:
             # It is a measurement, not another science frame in the library.
             info = await self._capture(step, target, save=False)
         except Exception as e:                    # noqa: BLE001 - reported
+            cam = self.hub.devices.get("camera")
+            if cam is not None and not getattr(cam, "connected", True):
+                # A DROPPED CAMERA FAILS EVERY PROBE (#1430): said once per
+                # hold, in words that name the cause, not once a pass for the
+                # whole of the bound. The reconnect gate is what reopens it.
+                if not getattr(self, "_hold_dropped_said", False):
+                    self._hold_dropped_said = True
+                    bus.log("warning",
+                            f"cloud probe failed ({e}) - the camera reads "
+                            f"dropped, so no probe can be taken until it is "
+                            f"reopened; still holding", "sequence")
+                return None
             bus.log("warning", f"cloud probe failed ({e}) - still holding",
                     "sequence")
             return None
@@ -24502,6 +24587,8 @@ class SequenceEngine:
                     f"most stars, and the mount goes back after it",
                     "sequence")
             self._set_state(detail=f"slewing to {site.name} to focus")
+            # THE ONE FACT `_setup_target` acts on (#1442): the mount was sent.
+            self._hop_slewed_to = site
             res = await self._centre_once(site, None)
             if not (isinstance(res, dict) and res.get("centered")):
                 bus.log("warning",
@@ -25265,8 +25352,34 @@ class SequenceEngine:
         # never be asked for again. The design called this "hold cold for day
         # darks"; holding cold is not a separate setting, it is simply where in
         # the wind-down the frames are taken.
+        day_dark_stop: SafetyAbort | None = None
         if day_darks:
-            await self._day_darks()
+            # THE NIGHT HAS ENDED BY NOW: its terminal state is published and
+            # its report is final. The day darks are a phase of this wind-down,
+            # so neither of their failures may re-end the night.
+            #
+            # (#1441) Each day dark publishes ``state="running"`` for its
+            # frame, over that terminal state, and nothing published it again.
+            # The ending is saved and put back, whichever way the phase ends.
+            #
+            # (#1440) A SafetyAbort out of a day dark ends the day darks, not
+            # the night: it used to leave `_wind_down` before the warm ramp
+            # the plan asked for, and `_run`'s abort arm then published
+            # aborted / unsafe over a night whose report said complete. It is
+            # held here, the warm ramp runs, and it is raised again below for
+            # the abort arm's own rig-safing wind-down (which no longer
+            # republishes the ending, `_run`).
+            ending = {k: self.state[k] for k in _ENDING_KEYS if k in self.state}
+            try:
+                await self._day_darks()
+            except SafetyAbort as e:
+                day_dark_stop = e
+                bus.log("warning",
+                        f"the day darks were stopped ({e}); the night had "
+                        f"already ended, so the warm ramp still runs",
+                        "sequence")
+            finally:
+                self._restate_the_ending(ending)
         await self._wind_down_warm(warm)
         # #668: THE REPORT IS FINAL BY NOW, BUT ITS LAST EVENT MAY NOT BE ON
         # DISK YET. `_wind_down_park_and_close` (above, inside
@@ -25282,6 +25395,20 @@ class SequenceEngine:
         # of `_wind_down` at once rather than each terminal path separately.
         if self.reporter is not None:
             await self.reporter.flush()
+        if day_dark_stop is not None:
+            raise day_dark_stop
+
+    def _restate_the_ending(self, ending: Mapping[str, Any]) -> None:
+        """Publish the terminal state a phase of the wind-down published over
+        (#1441): the same state word, ``end_reason``, cause, detail and target
+        the night ended with. Quiet to the alert dispatcher, which would read
+        a second terminal state as a second run ending (`_set_state`,
+        ``_not_an_ending``). A no-op while the state still is the ending's own, and
+        when the night had no terminal state to put back."""
+        if (ending.get("state") not in _TERMINAL_STATES
+                or all(self.state.get(k) == v for k, v in ending.items())):
+            return
+        self._set_state(_not_an_ending=True, **ending)
 
     async def _stop_guiding_quietly(self) -> None:
         """The wind-down's guider stop, and the auto-reopen roof close's

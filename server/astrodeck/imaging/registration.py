@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from .stars import Star
 
 #: How many of the brightest stars take part in the vote. The cost is O(K^2)
@@ -37,6 +39,24 @@ DEFAULT_TOLERANCE_PX = 2.5
 #: Fewest supporting pairs for a translation to be believed. Two points can be
 #: coincidence; three agreeing across the field is a pattern.
 DEFAULT_MIN_SUPPORT = 3
+#: Fewest detections on one straight line for the line to be a trail and not a
+#: constellation. A satellite, an aircraft or a bleed column produces a peak
+#: every suppression radius along its length; six stars of a field that agree
+#: on one line to within `TRAIL_LINE_TOL_PX` are not a field.
+TRAIL_MIN_RUN = 6
+#: How far (px, perpendicular) a detection may sit from a trail's line and
+#: still be one of its peaks. Trail peaks sit within a pixel of the row; a
+#: bent or noisy trail is looser than a ruler.
+TRAIL_LINE_TOL_PX = 1.5
+#: A pair of detections defines a candidate line only if they are at least this
+#: far apart (px): closer, and the line through them is set by centroid noise.
+TRAIL_MIN_PAIR_PX = 10.0
+#: How many of the brightest detections (by flux) are searched for lines. A
+#: trail that crowds the K brightest is in this pool by definition; the search
+#: is O(pool^3) in numpy, so it is bounded.
+TRAIL_POOL = 48
+#: Most separate trails removed from one frame.
+TRAIL_MAX_LINES = 3
 
 
 @dataclass(frozen=True)
@@ -64,6 +84,73 @@ def brightest(stars: list[Star], n: int = DEFAULT_MAX_STARS) -> list[Star]:
     return sorted(stars, key=lambda s: s.flux, reverse=True)[:max(0, int(n))]
 
 
+def without_trails(stars: list[Star]) -> list[Star]:
+    """``stars`` minus every detection that lies on a trail (#1450).
+
+    A trail (satellite, aircraft, bleed column) is found as a straight line
+    holding at least ``TRAIL_MIN_RUN`` of the ``TRAIL_POOL`` brightest
+    detections. Everything within ``TRAIL_LINE_TOL_PX`` of that line, along the
+    stretch the line's own peaks cover, is dropped, so a row of peaks never
+    fills the K brightest and the field's real stars are what registration
+    sees. The input order of the survivors is kept. A frame with no such line
+    comes back as it came in."""
+    if len(stars) < TRAIL_MIN_RUN:
+        return stars
+    keep = list(stars)
+    for _ in range(TRAIL_MAX_LINES):
+        pool = brightest(keep, TRAIL_POOL)
+        if len(pool) < TRAIL_MIN_RUN:
+            break
+        found = _densest_line(pool)
+        if found is None:
+            break
+        (x0, y0, ux, uy), t_lo, t_hi = found
+        survivors = []
+        for s in keep:
+            t = (s.x - x0) * ux + (s.y - y0) * uy
+            d = abs(-(s.x - x0) * uy + (s.y - y0) * ux)
+            if d <= TRAIL_LINE_TOL_PX and t_lo <= t <= t_hi:
+                continue
+            survivors.append(s)
+        if len(survivors) == len(keep):
+            break
+        keep = survivors
+    if len(keep) == len(stars):
+        return stars
+    return keep
+
+
+def _densest_line(pool: list[Star]):
+    """The straight line through the most of ``pool`` (within
+    ``TRAIL_LINE_TOL_PX``), as ``((x0, y0, ux, uy), t_lo, t_hi)`` with the
+    stretch of the line its members cover, or None when no line holds
+    ``TRAIL_MIN_RUN`` of them. Ties go to the pair met first in ``pool``'s
+    (flux, descending) order, so the answer is a function of the data."""
+    xs = np.array([s.x for s in pool], dtype=np.float64)
+    ys = np.array([s.y for s in pool], dtype=np.float64)
+    n = len(pool)
+    best_count = 0
+    best = None
+    for i in range(n - 1):
+        dx = xs[i + 1:] - xs[i]
+        dy = ys[i + 1:] - ys[i]
+        length = np.hypot(dx, dy)
+        for jj in np.nonzero(length >= TRAIL_MIN_PAIR_PX)[0]:
+            ux, uy = dx[jj] / length[jj], dy[jj] / length[jj]
+            d = np.abs(-(xs - xs[i]) * uy + (ys - ys[i]) * ux)
+            members = d <= TRAIL_LINE_TOL_PX
+            count = int(members.sum())
+            if count > best_count:
+                best_count = count
+                best = (xs[i], ys[i], ux, uy, members)
+    if best is None or best_count < TRAIL_MIN_RUN:
+        return None
+    x0, y0, ux, uy, members = best
+    t = (xs[members] - x0) * ux + (ys[members] - y0) * uy
+    return (float(x0), float(y0), float(ux), float(uy)), float(t.min()) - TRAIL_LINE_TOL_PX, \
+        float(t.max()) + TRAIL_LINE_TOL_PX
+
+
 def register(ref: list[Star], cur: list[Star], *,
              max_stars: int = DEFAULT_MAX_STARS,
              tolerance_px: float = DEFAULT_TOLERANCE_PX,
@@ -86,7 +173,15 @@ def register(ref: list[Star], cur: list[Star], *,
     reports a long row of bright local maxima, they fill the top K, and the real
     constellation never gets considered. Failure is exactly the signal that the
     pool was not representative, so widening it costs nothing on the happy path.
+
+    That escalation is not enough when the trail is longer than the widened
+    pool: a row of peaks one suppression radius apart can hold 24 or more of
+    them, and with a ramp of brightness no tie-order helps. So the peaks that
+    lie on a line (`without_trails`) are taken out of both lists first, and the
+    vote is held among what is left (#1450).
     """
+    ref = without_trails(ref)
+    cur = without_trails(cur)
     for k in (max_stars, max_stars * 2):
         got = _register_at(ref, cur, k, tolerance_px, min_support, max_shift_px)
         if got is not None:

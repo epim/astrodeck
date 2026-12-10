@@ -1764,7 +1764,12 @@ impl GuideEngine {
 /// `spread_extensions` options (#1306, #1370). An engine built before this
 /// constant existed exports no `ENGINE_API` at all, and the host reads that
 /// as "older than level 1".
-const ENGINE_API: u32 = 1;
+///
+/// Level 2: `max_unmeasured_tries` also bounds the validation move and the
+/// baseline move, not only an extension position (#1433). The host sets it on
+/// every sweep, so a level 1 engine repeats an unmeasured validation move
+/// for ever where a level 2 engine fails `no_measurement`.
+const ENGINE_API: u32 = 2;
 
 /// Python module entry point (`import astrodeck_native`).
 #[pymodule]

@@ -148,3 +148,61 @@ async def test_an_in_place_sweep_does_not_say_it_ran_elsewhere(
     assert rig.gotos == [c.name, c.name]
     assert rig.said("the initial autofocus ran")
     assert not rig.said("the focus sweep ran on")
+
+
+def _scripted_veto(rig, monkeypatch, answers):
+    """Answer `_sweep_veto` from ``answers`` in the order it is asked, then
+    "clear" for every later ask. Returns the list of asks (one entry each)."""
+    asked: list[int] = []
+    queue = list(answers)
+
+    def veto(step, target):
+        asked.append(len(asked))
+        return queue.pop(0) if queue else None
+
+    monkeypatch.setattr(rig.engine, "_sweep_veto", veto)
+
+    # GUIDED THROUGH THE HOP, which is when the plain re-centre after a sweep
+    # returns without a goto (a field held still does not drift): only a
+    # re-centre that is told the mount travelled brings it back.
+    async def guiding():
+        return True
+
+    monkeypatch.setattr(rig.engine, "_guiding_active_now", guiding)
+    return asked
+
+
+async def test_a_veto_that_clears_between_two_reads_cannot_strand_the_mount(
+        sim_hub, monkeypatch):
+    """#1442. The hop used to ask the veto twice: `_setup_target` for whether
+    the mount would travel, `_autofocus_for_hop` for whether to slew. A veto
+    that answered "vetoed" and then "clear" left the mount on the focus panel
+    with the re-centre not told to bring it back (goto list [c, b]).
+
+    The hop now decides once, by what it did: the first answer is the hop's
+    own, the mount does not leave the target panel, and nothing is left on b.
+
+    MUTATION "asked twice" (`travels` back to
+    `site is not target and self._sweep_veto(None, site) is None`, and the
+    veto read once more in `_setup_target`): the goto list is [c, b]."""
+    rig, a, b, c = _three_panels(sim_hub, monkeypatch)
+    _scripted_veto(rig, monkeypatch, [("trailing", TRAILING), None])
+    await rig.hop(c)
+    assert b.name not in rig.gotos, (
+        f"a hop whose veto stood when it asked went to the focus panel: "
+        f"{rig.gotos}")
+    assert rig.gotos[-1] == c.name
+
+
+async def test_a_veto_that_stands_after_the_slew_still_brings_the_mount_back(
+        sim_hub, monkeypatch):
+    """#1442, the other order: clear when the hop asks, vetoed when the sweep
+    asks (the sweep then does not run). The mount was sent to b, so the
+    re-centre is told to bring it back: [c, b, c]. Before the change the
+    re-centre was told by a read that came first and said "clear", and the
+    hop then found the veto standing and never made the trip, so the list was
+    [c, c] and the log named a sweep that did not run."""
+    rig, a, b, c = _three_panels(sim_hub, monkeypatch)
+    _scripted_veto(rig, monkeypatch, [None, ("trailing", TRAILING)])
+    await rig.hop(c)
+    assert rig.gotos == [c.name, b.name, c.name], rig.gotos

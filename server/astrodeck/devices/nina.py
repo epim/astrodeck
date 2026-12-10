@@ -909,8 +909,15 @@ class NinaFilterWheel(_NinaDevice, FilterWheel):
 
     async def set_position(self, slot: int) -> None:
         fid = self._filter_ids[slot] if 0 <= slot < len(self._filter_ids) else slot
-        await self.client.get("/equipment/filterwheel/change-filter", filterId=fid,
-                              timeout=120.0)
+        try:
+            await self.client.get("/equipment/filterwheel/change-filter",
+                                  filterId=fid, timeout=120.0)
+        finally:
+            # The cached info() names the slot the wheel was on BEFORE this move
+            # and stays fresh for its TTL, so a get_position() straight after
+            # would report the old slot. Drop it, also when the move failed or
+            # was cancelled: the wheel may have turned part way.
+            self._info = None
 
     async def is_moving(self) -> bool:
         # Cached info() on purpose, same trade as NinaFocuser.is_moving: this

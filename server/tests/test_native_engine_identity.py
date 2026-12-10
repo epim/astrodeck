@@ -41,8 +41,8 @@ LIB_RS = NATIVE / "crates" / "astrodeck-native" / "src" / "lib.rs"
 #: engine lacks. If it does, bump ``ENGINE_API`` in lib.rs and
 #: ``EXPECTED_ENGINE_API`` in ``astrodeck/native_engine.py`` together. Then
 #: set both values here (the hash is printed by the failure).
-PINNED_ENGINE_API = 1
-PINNED_NATIVE_TREE = "13586d4ae1d6c7d0edfcb155aa2ddbd903bc7daa14f1c2395d9ae90b8cc368ed"
+PINNED_ENGINE_API = 2
+PINNED_NATIVE_TREE = "eb07c87d61daffc87ab45fd5b44c03d9d0ca03bd26e243a2bc9acf13440c528a"
 
 
 def _fake_engine(level=None, version="0.1.0") -> types.ModuleType:

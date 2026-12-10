@@ -246,13 +246,17 @@ def test_two_threads_are_never_inside_a_fingerprint_write_together(
 
     monkeypatch.setattr(fingerprint, "write_json_atomic", rendezvous_write)
 
-    def call(position: int) -> None:
-        fingerprint.record(focuser_position=position, filter_slot=1,
-                           ra_hours=1.0, dec_deg=2.0, parked=False,
+    # Every caller reports a DIFFERENT right ascension, so no caller's payload
+    # equals what an earlier caller left in the file: an unchanged file is not
+    # rewritten (#1447), and callers that all said the same thing would be
+    # skipped, never reaching the write this test needs them inside together.
+    def call(index: int) -> None:
+        fingerprint.record(focuser_position=11218, filter_slot=1,
+                           ra_hours=1.0 + index, dec_deg=2.0, parked=False,
                            tracking=True)
 
-    workers = [threading.Thread(target=call, args=(11218,))
-               for _ in range(threads_n)]
+    workers = [threading.Thread(target=call, args=(index,))
+               for index in range(threads_n)]
     for worker in workers:
         worker.start()
     for worker in workers:
@@ -264,8 +268,11 @@ def test_two_threads_are_never_inside_a_fingerprint_write_together(
     )
     assert len(writes) == threads_n, "premise: every caller reached the write"
     # Serialised or not, the last writer must leave a complete file behind.
-    assert json.loads(path.read_text(encoding="utf-8")) == (
-        _fingerprint_payload(11218))
+    final = json.loads(path.read_text(encoding="utf-8"))
+    assert final in [
+        {**_fingerprint_payload(11218), "ra_hours": 1.0 + index}
+        for index in range(threads_n)
+    ]
 
     fingerprint.reset_for_tests()
 

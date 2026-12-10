@@ -1016,7 +1016,7 @@
   },
   {
     "page": "docs/guide/install-docker.md",
-    "claim": "The root Compose file is a loopback-only development and maintenance deployment. Use the separate TLS reverse-proxy deployment for other computers. The image builds the browser UI and Python server and installs the native engine from the release's wheel; it does not install ASTAP.",
+    "claim": "The root Compose file is a loopback-only development and maintenance deployment. Use the separate TLS reverse-proxy deployment for other computers. The image builds the browser UI and Python server and installs the native engine from a wheel you put in `native-wheels/`; it does not install ASTAP.",
     "source": "docker-compose.yml",
     "line": 14,
     "verified_by": "source-trace",
@@ -1079,7 +1079,7 @@
   },
   {
     "page": "docs/guide/install-docker.md",
-    "claim": "1. From the repository root, put the release's native wheel in `native-wheels/` (see [the native engine](#the-native-engine)), then build the image and create a named administrator:",
+    "claim": "1. From the repository root, put a native wheel in `native-wheels/` (see [the native engine](#the-native-engine)), then build the image and create a named administrator:",
     "source": "docker-compose.yml",
     "line": 14,
     "verified_by": "source-trace",
@@ -1521,7 +1521,7 @@
   },
   {
     "page": "docs/guide/install-docker.md",
-    "claim": "2. Update the checkout and replace the wheel in `native-wheels/` with the one from the same release, then run `docker compose build --pull` and `docker compose up -d`.",
+    "claim": "2. Update the checkout and replace the wheel in `native-wheels/` with one built from the same checkout, then run `docker compose build --pull` and `docker compose up -d`.",
     "source": "docker-compose.usb.yml",
     "line": 8,
     "verified_by": "source-trace",
@@ -8440,7 +8440,7 @@
   },
   {
     "page": "docs/guide/install-docker.md",
-    "claim": "The image carries the native engine (`astrodeck_native`, behind native guiding and native autofocus) or the build stops. `docker compose build` installs the release wheel for the build machine's architecture from `native-wheels/` and runs the engine probe in the same step. A wheel that pip refuses, or one that installs but does not run, fails the build. With no wheel the build stops and names the directory to fill; Compose never produces an image without the engine.",
+    "claim": "The image carries the native engine (`astrodeck_native`, behind native guiding and native autofocus) or the build stops. `docker compose build` installs the native wheel for the build machine's architecture from `native-wheels/` and runs the engine probe in the same step. A wheel that pip refuses, or one that installs but does not run, fails the build. With no wheel the build stops and names the directory to fill; Compose never produces an image without the engine.",
     "source": "docker-compose.yml",
     "line": 27,
     "verified_by": "source-trace",
@@ -8471,7 +8471,7 @@
   },
   {
     "page": "docs/guide/install-docker.md",
-    "claim": "1. Download the wheel for your architecture from the assets of the release you are building. Its name starts with `astrodeck_native-` and its platform tag contains `linux` and either `x86_64` or `aarch64`. Save it in `native-wheels/`; exactly one wheel for the architecture may be there.",
+    "claim": "1. Get the wheel for your architecture. Today that means building it from this checkout, on a Linux machine of that architecture: `python packaging/build_native.py --out native-wheels` (it needs maturin 1.9 or newer and Rust). Once a release lists a wheel among its assets you can download that one instead. Its name starts with `astrodeck_native-` and its platform tag contains `linux` and either `x86_64` or `aarch64`. Save it in `native-wheels/`; exactly one wheel for the architecture may be there.",
     "source": "Dockerfile",
     "line": 117,
     "verified_by": "source-trace",
@@ -8480,6 +8480,10 @@
       {
         "path": "Dockerfile",
         "line": 117
+      },
+      {
+        "path": "packaging/build_native.py",
+        "line": 329
       },
       {
         "path": ".github/workflows/release.yml",
@@ -8532,7 +8536,7 @@
   },
   {
     "page": "docs/guide/install-docker.md",
-    "claim": "To skip the build, pull the published image `ghcr.io/epim/astrodeck`. The release workflow runs that probe in it on both architectures, and checks its installed packages and licences, before the image gets its version tag.",
+    "claim": "Pulling the published image `ghcr.io/epim/astrodeck` instead of building is not a working route today (see the note above). When a tag run builds one, the release workflow runs that probe in it on both architectures, and checks its installed packages and licences, before the image gets its version tag.",
     "source": ".github/workflows/release.yml",
     "line": 364,
     "verified_by": "source-trace",
@@ -8579,5 +8583,28 @@
       }
     ],
     "id": "SETUP-366"
+  },
+  {
+    "page": "docs/guide/install-docker.md",
+    "claim": "No release carries a native wheel yet, and no image has been published from a release since v0.3.28. Each release so far attaches only the source archive with its checksum, signature and SBOM, because the native wheels are withheld until their licence gates pass ([#1073](https://github.com/epim/astrodeck/issues/1073)), and the release workflow builds the image only when those wheels build ([#1426](https://github.com/epim/astrodeck/issues/1426)). Until that changes, the wheel is one you build yourself, and the image is one you build with Compose.",
+    "source": ".github/workflows/release.yml",
+    "line": 315,
+    "verified_by": "source-trace",
+    "verification_note": "The image job's `if` (release.yml line 315) requires every binaries leg to succeed; the release workflow's own header says a platform whose licence gates fail is withheld. That no release since v0.3.28 carries a wheel or an image is the recorded observation of issue 1426 (gh release and gh run listings); it is not re-derived from the tree. When a tag run publishes a wheel and an image, this note must be removed in the same change that records that run.",
+    "sources": [
+      {
+        "path": ".github/workflows/release.yml",
+        "line": 315
+      },
+      {
+        "path": ".github/workflows/release.yml",
+        "line": 8
+      },
+      {
+        "path": "packaging/build_native.py",
+        "line": 329
+      }
+    ],
+    "id": "SETUP-367"
   }
 ]

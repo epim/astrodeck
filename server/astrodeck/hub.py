@@ -295,6 +295,13 @@ RECONNECT_STATUS_HOLD_S = 30.0
 #: healthy open, short against a night.
 RECONNECT_ATTEMPT_TIMEOUT_S = 30.0
 
+
+def _consume_task_outcome(task: "asyncio.Future") -> None:
+    """Done callback for a reopen left running after its timeout (#1453): read
+    the outcome so a late failure is not reported as never retrieved."""
+    if not task.cancelled():
+        task.exception()
+
 #: Bound on each filter-wheel command the plate solve's borrow and return send
 #: (#815): the move itself and the reads that follow a move that failed. Also
 #: the read that names the filter a solve frame goes through (#935). The
@@ -1573,6 +1580,13 @@ class Hub:
         self._move_rates_seen: dict[str, float] = {"ra": 0.0, "dec": 0.0}
         self._move_watchdog_task: asyncio.Task | None = None
         self._busy: dict[str, asyncio.Task] = {}
+        # The plain-goto task whose lifetime the status frame reports as
+        # ``mount.slewing`` (#1462); see ``note_plain_goto``.
+        self._plain_goto_task: asyncio.Task | None = None
+        # The filter wheel's last slot a status poll read (#1469), what the
+        # block says while the wheel will not answer for a move it was just
+        # told to make.
+        self._wheel_last_slot: int | None = None
         # --- learned camera EGAIN (measured e-/ADU per gain setting) ------------
         # In-memory mirror of the per-profile egain store so the 2s status poll
         # never touches disk. A DRIVER-REPORTED egain always wins; this map is
@@ -2547,18 +2561,58 @@ class Hub:
         One attempt is bounded by ``RECONNECT_ATTEMPT_TIMEOUT_S`` (#1412): a
         device that does not answer its reopen in time is a failed attempt, so
         the caller's own count of attempts ends the wait.
+
+        The bound is on the WAIT, not on the work (#1453): a device's open runs
+        in a worker thread, which cannot be cancelled, so after a timeout the
+        vendor call is still inside the driver. The attempt is therefore left
+        running, not cancelled, and remembered. Until it finishes (or the
+        role's device object is replaced by a new activation) a later
+        ``reconnect_role`` for the role answers False at once with its own
+        words, instead of closing and opening the same handle over the open
+        that is still in flight, and holding a second pair of executor threads
+        for each retry.
         """
+        if self._reopen_still_in_driver(role):
+            bus.log("warning",
+                    f"reconnect {role} refused: its previous reopen timed out "
+                    f"and is still inside the driver; not opening the same "
+                    f"device over it, counted as a failed attempt", "hub")
+            return False
         async with self._holding_status_reads_off(role):
+            attempt = asyncio.ensure_future(self._replay_role_connection(role))
             try:
-                return await asyncio.wait_for(
-                    self._replay_role_connection(role),
-                    RECONNECT_ATTEMPT_TIMEOUT_S)
-            except asyncio.TimeoutError:
-                bus.log("warning",
-                        f"reconnect {role} timed out after "
-                        f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
-                        f"answer its reopen; counted as a failed attempt", "hub")
-                return False
+                done, _pending = await asyncio.wait(
+                    {attempt}, timeout=RECONNECT_ATTEMPT_TIMEOUT_S)
+            except asyncio.CancelledError:
+                # A stop of the caller: end the attempt with it, as before.
+                attempt.cancel()
+                raise
+            if attempt in done:
+                return attempt.result()
+            attempt.add_done_callback(_consume_task_outcome)
+            abandoned = getattr(self, "_abandoned_reopens", None)
+            if abandoned is None:
+                abandoned = self._abandoned_reopens = {}
+            abandoned[role] = (attempt, self.devices.get(role))
+            bus.log("warning",
+                    f"reconnect {role} timed out after "
+                    f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
+                    f"answer its reopen; counted as a failed attempt", "hub")
+            return False
+
+    def _reopen_still_in_driver(self, role: str) -> bool:
+        """True while a reopen of ``role`` that timed out is still running
+        (#1453). Forgotten once it ends, or once the role holds another device
+        object than the one that was left open (a profile activation)."""
+        abandoned = getattr(self, "_abandoned_reopens", None)
+        entry = abandoned.get(role) if abandoned else None
+        if entry is None:
+            return False
+        attempt, device = entry
+        if attempt.done() or self.devices.get(role) is not device:
+            del abandoned[role]
+            return False
+        return True
 
     async def _replay_role_connection(self, role: str) -> bool:
         """The two replay shapes of ``reconnect_role``."""
@@ -3314,6 +3368,30 @@ class Hub:
         if self.looping:
             live.add("looping")
         return live
+
+    def note_plain_goto(self, task: "asyncio.Task | None") -> None:
+        """Remember the task of a plain goto the route has just accepted
+        (#1462), so the status frame says the mount is slewing from the
+        moment the route answers 200.
+
+        Until the driver has sent the slew, ``tel.is_slewing`` reads False and
+        the position is the old one: the goto task first converts the frame,
+        takes the motion lock, unparks, turns tracking on and only then
+        commands the slew, several serial round trips on the AM5. A client
+        that waited on ``mount.slewing`` in that gap saw an idle mount, and a
+        scan banked five frames at the wrong place.
+
+        The goto is over when the TASK is: ``Telescope.slew`` returns when the
+        mount has settled (or raised). It holds the task and not a flag, so
+        a goto cancelled before it ever ran (park supersedes it), a teardown
+        or a crash cannot leave the status saying "slewing" for good.
+        """
+        self._plain_goto_task = task
+
+    def plain_goto_in_flight(self) -> bool:
+        """Is a goto accepted by the route still running (#1462)?"""
+        task = self._plain_goto_task
+        return task is not None and not task.done()
 
     def busy_lanes(self) -> list[str]:
         """The live lane names, sorted — "goto", "solve", "autofocus", "polar".
@@ -10871,7 +10949,8 @@ class Hub:
         return {"solve_frame_class": cls.value}
 
     def say_swallowed(self, what: str, exc: BaseException, *,
-                      site_derived: bool = False) -> None:
+                      site_derived: bool = False,
+                      detail: str | None = None) -> None:
         """Say, once per observing night, that a best-effort step raised and
         was skipped (#993, the shape #811, #936 and #964 found: an
         ``except Exception: pass`` on a path whose failure matters, so the
@@ -10919,6 +10998,11 @@ class Hub:
             return
         self._swallowed_said.add(key)
         line = f"{what} ({key[1]})"
+        if detail:
+            # A caller that knows its exception's text is fit to print (a
+            # ``DeviceError``, written for the operator) says so by passing it,
+            # bounded; the default stays the type alone (#1469).
+            line = f"{line}: {detail[:200]}"
         # Passed only when set, as every other flagged call in this file does.
         flag = {"site_derived": True} if site_derived else {}
         try:
@@ -11034,13 +11118,17 @@ class Hub:
         async def read(role: str, what: str, dev, make):
             return await self._status_read(stalled, role, what, dev, make)
 
-        def lost(block: str, exc: BaseException) -> None:
+        def lost(block: str, exc: BaseException, *,
+                 say_text: bool = False) -> None:
             """Say that ``block`` is off this frame because its read raised
             (#993). A stalled read is not said again here: ``_status_read``
-            said it, once, with the bound it missed."""
+            said it, once, with the bound it missed. ``say_text`` adds the
+            exception's message, for a ``DeviceError`` (#1469), whose message
+            is written for the operator."""
             if not isinstance(exc, StatusReadStalled):
                 self.say_swallowed(
-                    f"the status frame went without its {block}", exc)
+                    f"the status frame went without its {block}", exc,
+                    detail=str(exc) if say_text else None)
 
         out["live_stack_active"] = self.live_stacker is not None   # NOV-1 server truth
         out["bahtinov_active"] = self.bahtinov is not None         # NOV-12 server truth
@@ -11194,8 +11282,12 @@ class Hub:
                                            tel.get_tracking),
                     "parked": await read("mount", "park state", tel,
                                          tel.is_parked),
-                    "slewing": await read("mount", "slew state", tel,
-                                          tel.is_slewing),
+                    # The driver's own answer, or a goto the route accepted
+                    # that has not finished (#1462): a client waiting on
+                    # this field sees the goto from the 200 to the settle.
+                    "slewing": (bool(await read("mount", "slew state", tel,
+                                                tel.is_slewing))
+                                or self.plain_goto_in_flight()),
                     "tracking_rate": await read("mount", "tracking rate", tel,
                                                 tel.get_tracking_rate),
                     "can_set_tracking_rate": tel.can_set_tracking_rate,
@@ -11347,8 +11439,26 @@ class Hub:
                     pass
         fw = self.devices.get("filterwheel")
         if fw and fw.connected:
+            wheel_turning = False
             try:
-                pos = await read("filterwheel", "position", fw, fw.get_position)
+                try:
+                    pos = await read("filterwheel", "position", fw,
+                                     fw.get_position)
+                    self._wheel_last_slot = pos
+                except StatusReadStalled:
+                    raise
+                except DeviceError:
+                    # A wheel that refuses its position read in the seconds
+                    # after it was told to turn is turning (#1469): the block
+                    # keeps the slot the last poll read and says ``moving``,
+                    # rather than leaving the frame without a wheel. A wheel
+                    # nobody commanded, or no earlier reading, is a fault and
+                    # takes the guard below as it always did.
+                    mover = getattr(fw, "move_in_progress", None)
+                    pos = self._wheel_last_slot
+                    if pos is None or not callable(mover) or not mover():
+                        raise
+                    wheel_turning = True
                 names = list(fw.filter_names or [])
                 out["filterwheel"] = {
                     "position": pos,
@@ -11380,7 +11490,8 @@ class Hub:
                     "dark_slot": fw.dark_slot(),
                 }
             except Exception as exc:
-                lost("filter-wheel block", exc)
+                lost("filter-wheel block", exc,
+                     say_text=isinstance(exc, DeviceError))
             else:
                 # Its OWN try, for the same reason focuser.moving has one above:
                 # `moving` is the newest reading here and the least universally
@@ -11388,11 +11499,17 @@ class Hub:
                 # and position the user is actually looking at. Absent key ==
                 # "this backend cannot say", which the client treats as
                 # "watch the position instead" rather than as "not moving".
-                try:
-                    out["filterwheel"]["moving"] = bool(await read(
-                        "filterwheel", "motion", fw, fw.is_moving))
-                except Exception:       # key absent == this backend cannot say
-                    pass
+                if wheel_turning:
+                    # The position read was refused for a move in flight (#1469):
+                    # the wheel is turning, and a second read of a device that
+                    # has just refused one is not asked.
+                    out["filterwheel"]["moving"] = True
+                else:
+                    try:
+                        out["filterwheel"]["moving"] = bool(await read(
+                            "filterwheel", "motion", fw, fw.is_moving))
+                    except Exception:   # key absent == this backend cannot say
+                        pass
         # UX #27: roof/dome state on the status surface. The roof closing was
         # visible only in Settings -> Safety, so the dashboard said nothing while
         # the observatory shut itself. Cheap: one cached-ish shutter read, fully

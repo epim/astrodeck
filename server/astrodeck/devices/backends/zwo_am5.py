@@ -319,12 +319,45 @@ _TRACKING_RATE_CMD = {"sidereal": "TQ", "lunar": "TL", "solar": "TS"}
 #: solve-and-sync's re-slew to the pole region a minute earlier was accepted -
 #: and the identical goto succeeded later the same night once the target had
 #: risen. That is the mount's own horizon/slew limit, not our safety floor.
+#:
+#: e1 to e13 beside them are the INDIGO driver's table
+#: (``indigo_mount_asi.c``, ``asi_error_string``), the one published reading
+#: of the ZWO protocol (#1446). Every such entry says "as the INDIGO driver
+#: reads it", because this rig has not confirmed it: e6 is confirmed (above),
+#: e11 and e12 were seen on the rig and fit INDIGO's words, and e3 did NOT
+#: fit ("not initialized" for a mount that had taken gotos for 45 minutes): it
+#: came twice, each time while a second command was on the wire. The words
+#: carry no digit: they become a hold reason (#618).
+_INDIGO = "as the INDIGO driver reads it"
 _GOTO_REFUSALS: dict[str, str] = {
     "e14": "the mount refused in its current state - parked, a slew already "
            "running, or no target set",
     "e6": "the target is outside the mount's slew limits (below its horizon "
           "limit)",
+    "e1": f"a parameter was out of range ({_INDIGO})",
+    "e2": f"the command was malformed ({_INDIGO})",
+    "e3": (f"the mount says it is not initialized ({_INDIGO}); on this rig "
+           "it came only while a second command was on the wire"),
+    "e4": f"the mount is moving ({_INDIGO})",
+    "e5": f"the target is below the horizon ({_INDIGO})",
+    "e7": f"the mount's time and location are not set ({_INDIGO})",
+    "e8": f"the meridian was reached and tracking stopped ({_INDIGO})",
+    "e9": f"the target is on the other side of the meridian ({_INDIGO})",
+    "e10": f"the altitude is inverted ({_INDIGO})",
+    "e11": f"a sync near the pole is refused ({_INDIGO})",
+    "e12": f"a sync too far from the current position is refused ({_INDIGO})",
+    "e13": f"the target is above the altitude limit ({_INDIGO})",
 }
+#: What an ``e12`` reply to a sync's commands gets (#1446). The rig refused
+#: syncs 6.7 deg, 6.8 deg and more from the mount's belief and accepted 3.9
+#: deg, so the limit lies between the two. The cause is the mount's model, not
+#: the solve: fix the polar alignment, or clear the model (a power cycle at
+#: home did that on this rig). No instruction to slew: a goto is aimed from the
+#: position the mount believes, which is the thing in doubt.
+SYNC_E12_REASON = ("the mount refused a sync too far from where it believes "
+                   "it is (as the INDIGO driver reads it); its limit lies "
+                   "between 3.9 and 6.7 degrees; fix the polar alignment, or "
+                   "clear the mount's model with a power cycle at home")
 
 
 def _goto_refusal_words(code: str) -> str:
@@ -2466,6 +2499,10 @@ class ZwoAm5Telescope(Telescope):
                       if residual is not None
                       and residual > SYNC_E11_ELSEWHERE_DEG
                       else SYNC_E11_AT_HOME_REASON)
+        elif lowered == "e12":
+            reason = SYNC_E12_REASON
+        elif lowered in _GOTO_REFUSALS:
+            reason = f"the mount refused the sync: {_GOTO_REFUSALS[lowered]}"
         else:
             reason = ("the mount refused the sync; no meaning is known for "
                       "this reply")

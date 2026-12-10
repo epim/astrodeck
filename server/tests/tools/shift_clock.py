@@ -32,8 +32,12 @@ the clock itself and never asks ``time.time``), and ``datetime.datetime.now``
 ``time.time``. What is not: ``time.monotonic`` and the other elapsed-time
 clocks, file times the OS stamps (``st_mtime``; the suite's conftest moves
 those for a path under the temp root, ``_ReplayedFileTimes``), ``ctime`` /
-``asctime``, child processes, and any module that bound the real function before this
-hook ran. See README.md beside this file for how to run it.
+``asctime``, and any module that bound the real function before this hook ran.
+A child process the test starts is not shifted either (#1458: it loads no
+plugin, so it reads the real clock and a night or a time compared across the
+two processes disagrees at any offset that puts them on different sides of a
+local noon); ``child_prelude`` builds the source that gives a ``python -c``
+child the same shift. See README.md beside this file for how to run it.
 
 astropy's IERS table is the one thing a shift of more than about 30 days
 breaks on its own (#974). astropy asks its own ``Time.now()``, the shifted
@@ -58,6 +62,8 @@ import datetime
 import math
 import os
 import time
+from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 
@@ -153,6 +159,39 @@ def relax_iers() -> None:
     iers.conf.auto_max_age = None
     if hasattr(iers.conf, "iers_degraded_accuracy"):
         iers.conf.iers_degraded_accuracy = "warn"
+
+
+def child_prelude(environ: Mapping[str, str] | None = None) -> str:
+    """Source to run FIRST in a ``python -c`` child so its wall clock reads the
+    same shift as this process (#1458).
+
+    A child interpreter is not pytest and loads no plugin, so it reads the
+    real clock while its parent reads the shifted one. A test that stores a
+    time or a night in the parent and has the child judge it against "now"
+    then sees two clocks, and fails at every offset that puts the two on
+    different sides of a local noon: a failure that reads as an hour
+    dependence in the product and is not. Prepend the returned text to the
+    child's ``-c`` source. It is empty while the variable is unset or blank,
+    so a test can call this unconditionally. It loads this very file by path
+    and calls ``install`` and ``relax_iers`` on it, so the child's clock is the
+    plugin's own, and it must come before the child imports anything that
+    binds a clock (module docstring). ``environ`` defaults to ``os.environ``;
+    a malformed value raises ``pytest.UsageError`` here, in the parent, as the
+    plugin does."""
+    raw = (os.environ if environ is None else environ).get(ENV)
+    shift = parse_shift(raw)
+    if shift is None:
+        return ""
+    return (
+        "import importlib.util as _shift_u\n"
+        "_shift_s = _shift_u.spec_from_file_location("
+        f"'shift_clock_child', {str(Path(__file__).resolve())!r})\n"
+        "_shift_m = _shift_u.module_from_spec(_shift_s)\n"
+        "_shift_s.loader.exec_module(_shift_m)\n"
+        f"_shift_m.install({shift!r})\n"
+        "_shift_m.relax_iers()\n"
+        "del _shift_u, _shift_s, _shift_m\n"
+    )
 
 
 @pytest.hookimpl(tryfirst=True)

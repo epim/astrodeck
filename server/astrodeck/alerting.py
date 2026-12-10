@@ -790,7 +790,13 @@ class AlertDispatcher:
                 alert = AlertEvent("run_start", "info",
                                    f"Run started: {data.get('plan_name', '')}",
                                    plan=data.get("plan_name", ""))
-            elif state in ("complete", "aborted", "error"):
+            elif (state in ("complete", "aborted", "error")
+                    and not data.get("_not_an_ending")):
+                # ``_not_an_ending`` is the engine saying a publish only
+                # carries the terminal state the run already announced (the
+                # wind-down's detail lines, a night's ending put back after
+                # the day darks, #1441): the run ended, and said so, when it
+                # first published this state.
                 reason = data.get("end_reason") or state
                 # The engine's clipped words for what ended the run (#1357),
                 # on every ending but a complete one; none gives the text

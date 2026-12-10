@@ -12,6 +12,7 @@ cancellation-safe.
 from __future__ import annotations
 
 import enum
+import functools
 import math
 import re
 import time
@@ -1007,8 +1008,56 @@ class Rotator(Device):
         await self.move_mechanical(mod360(sky_deg + self.sync_offset_deg))
 
 
+#: How long after a commanded filter move ends that the wheel still counts as
+#: just moved (``FilterWheel.move_in_progress``), for the status poll's benefit:
+#: a driver may refuse a position read for a moment after it reports done.
+WHEEL_MOVE_GRACE_S = 5.0
+
+
+def _tracking_set_position(inner):
+    """``set_position`` that notes when a commanded move is under way (#1469).
+
+    Every backend's own ``set_position`` is wrapped as the class is defined
+    (``FilterWheel.__init_subclass__``), so a move commanded from ANY caller (a
+    route, the hub, the engine, the polar aligner) is seen by the one reader
+    that needs to know, the status poll, without each call site reporting it."""
+    @functools.wraps(inner)
+    async def set_position(self, slot: int) -> None:
+        self._moves_in_flight = self._moves_in_flight + 1
+        try:
+            return await inner(self, slot)
+        finally:
+            self._moves_in_flight = max(0, self._moves_in_flight - 1)
+            self._last_move_end = time.monotonic()
+    set_position._tracks_wheel_move = True  # type: ignore[attr-defined]
+    return set_position
+
+
 class FilterWheel(Device):
     kind = "filterwheel"
+
+    #: Commanded moves that have not returned, and when the last one did
+    #: (``time.monotonic``). Kept by ``_tracking_set_position``.
+    _moves_in_flight: int = 0
+    _last_move_end: float | None = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        own = cls.__dict__.get("set_position")
+        if (own is not None and not getattr(own, "__isabstractmethod__", False)
+                and not getattr(own, "_tracks_wheel_move", False)):
+            cls.set_position = _tracking_set_position(own)
+
+    def move_in_progress(self) -> bool:
+        """Was a move commanded through ``set_position`` that is still running,
+        or that ended less than ``WHEEL_MOVE_GRACE_S`` ago? False for a wheel
+        nobody has told to move: a read that fails then is a fault, not a
+        wheel that is turning."""
+        if self._moves_in_flight > 0:
+            return True
+        ended = self._last_move_end
+        return (ended is not None
+                and time.monotonic() - ended < WHEEL_MOVE_GRACE_S)
 
     filter_names: list[str] = []
     #: per-filter focuser offsets (steps), parallel to filter_names; empty = none
