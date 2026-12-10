@@ -2352,6 +2352,13 @@ class SwitchPortSettingsBody(BaseModel):
     follow_dew: bool = False
 
 
+class PolarDriftBody(BaseModel):
+    """Body of ``POST /api/polar/drift/start``: how long each of the two fields
+    is held between its two solves. Three minutes by default; a minute reads a
+    large error and a quarter of an hour a small one."""
+    seconds: int = Field(180, ge=60, le=900)
+
+
 class PolarSolveSettingsBody(BaseModel):
     """Imaging settings for the native TPPA's solve frames (PUT
     /api/polar/solve-settings). All optional: only the fields the client SENDS
@@ -12292,6 +12299,31 @@ def create_app(*, bind_host: str | None = None,
             raise _lane_409(str(e), code="lane_busy", lane="polar")
         _publish_polar_lane()
         return {"started": True, "source": hub.polar.state["source"]}
+
+    @app.post("/api/polar/drift/start",
+              dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
+    @declare(CAP_CONTROL_MOUNT, reaches={"PolarSession.start"})
+    async def polar_drift_start(body: PolarDriftBody | None = None,
+                                override_run: bool = False):
+        """Start the DRIFT measurement (#1449): the polar-axis direction and a
+        coarse size from the drift of two tracked fields, for a mount that cannot
+        make a three-point arc. It is a polar alignment session (the same lane,
+        Pause and Stop, the same ``polar`` event with ``method: "drift"``), so
+        it takes every refusal ``POST /api/polar/start`` takes, in the same
+        order: a live run first (the run owns the mount and the camera), then
+        the lanes, the camera and the mount's unknown position."""
+        _refuse_while_run_owns_mount("the polar drift measurement", lane="polar",
+                                     override=override_run)
+        _refuse_if_lane_blocked("polar")
+        _refuse_if_camera_owned()
+        _refuse_if_position_unknown(hub.devices.get("telescope"))
+        seconds = (body.seconds if body is not None else None) or 180
+        try:
+            await hub.polar.start_drift(seconds)
+        except RuntimeError as e:
+            raise _lane_409(str(e), code="lane_busy", lane="polar")
+        _publish_polar_lane()
+        return {"started": True, "method": "drift", "seconds": seconds}
 
     @app.post("/api/polar/stop", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT)

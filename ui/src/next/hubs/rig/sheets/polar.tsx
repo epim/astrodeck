@@ -59,6 +59,10 @@ import PolarQuickBar from "../../../../components/PolarQuickBar";
 import PolarSolveRing from "../../../../components/PolarSolveRing";
 import GuideFramePreview from "../../../../components/GuideFramePreview";
 import { fmtArcmin, fmtFlipIn } from "./mount";
+import {
+  DEFAULT_DRIFT_HOLD_S, DRIFT_HOLDS, DRIFT_TITLE, driftAnswer, driftIntro, isDriftRun,
+  startPolarDrift,
+} from "../../../../api/polarDrift";
 import type { DriverInfo, LogLine, PolarState } from "../../../../types";
 
 /* Fields the native TPPA engine adds to the canonical `polar` payload beyond
@@ -182,8 +186,15 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
 
   const az = polar.az_error, alt = polar.alt_error, total = polar.total_error;
 
-  const hasReading = polar.phase !== "measuring" && (total > 0 || polar.state === "done");
-  const measuring = polar.phase === "measuring";
+  // A DRIFT run (#1449) publishes on the same event with zeros for its error
+  // numbers; its answer is the words in `polar.drift`. Every reading below is
+  // gated on this so a finished drift run is never shown as "0.0' - excellent".
+  const drift = isDriftRun(polar);
+  const driftDone = driftAnswer(polar);
+  const [holdS, setHoldS] = useState(DEFAULT_DRIFT_HOLD_S);
+
+  const hasReading = !drift && polar.phase !== "measuring" && (total > 0 || polar.state === "done");
+  const measuring = !drift && polar.phase === "measuring";
   // `hasReading` deliberately admits a terminal "done" with no number so the
   // readout stops saying "waiting"; a CLAIM about the alignment needs the
   // stronger test.
@@ -193,7 +204,7 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
     : polar.phase === "measuring" ? Math.min(3, (polar.point_index ?? -1) + 1)
       : hasReading ? 3 : 0;
   const adjusting = polar.phase === "adjusting" || (polar.phase === undefined && hasReading);
-  const showPhase = polar.state !== "idle";
+  const showPhase = polar.state !== "idle" && !drift;
 
   const tier = polarTier(total);
   const verdict = tier === "excellent" ? { tone: "good" as const, text: "Excellent - stop here" }
@@ -328,8 +339,10 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
     : starting ? "starting - the mount is committed"
       : pausing ? "stopping - the mount may still be moving"
         : polar.state === "running"
-          ? (measuring ? `measuring ${Math.max(1, measured)} of 3` : "adjusting - turn the bolts")
+          ? (drift ? "measuring drift - leave the mount alone"
+            : measuring ? `measuring ${Math.max(1, measured)} of 3` : "adjusting - turn the bolts")
           : polar.state === "paused" ? "paused"
+            : driftDone ? "drift measured - the answer is below"
             : hasReading && measuredTotal
               ? `${fmtArcmin(total)} total error · ${verdict.text.toLowerCase()}`
               : "not started";
@@ -413,8 +426,9 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
               <Mono size={10.5} tone="dim">
                 {measuring ? "Plate-solving the mount's axis - hold steady."
                   : starting ? "Starting - the mount is committed."
-                    : live ? "Waiting for solve…"
-                      : "Not started - press Start Alignment to measure."}
+                    : drift && live ? "Measuring drift - the line below shows the step."
+                      : live ? "Waiting for solve…"
+                        : "Not started - press Start Alignment to measure."}
               </Mono>
             )}
 
@@ -629,7 +643,7 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
       </div>
 
       {/* --------------------------------------------- session-ended summary */}
-      {polar.state === "done" && !starting && (
+      {polar.state === "done" && !starting && !drift && (
         <div data-testid="polar-summary">
           {measuredTotal ? (
             tier === "excellent" ? (
@@ -647,6 +661,66 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
           )}
         </div>
       )}
+
+      {/* ------------------------------------------------- drift method (#1449)
+          For a mount that cannot turn RA alone. A choice beside Start, not a
+          replacement: the three-point run stays the fine measurement. The
+          words come from the server verbatim; nothing here works a direction
+          out. */}
+      <Card data-testid="polar-drift">
+        <Label size={10}>{DRIFT_TITLE.toUpperCase()}</Label>
+        <p style={{ margin: "6px 0 8px", fontSize: 11.5, lineHeight: 1.5, color: "var(--text-dim)" }}>
+          {driftIntro(holdS)}
+        </p>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <Label size={10}>HOLD EACH FIELD</Label>
+          <select
+            className="nx-input"
+            style={{ maxWidth: 140 }}
+            value={holdS}
+            disabled={live}
+            aria-label="Drift hold per field"
+            data-testid="polar-drift-hold"
+            onChange={(e) => setHoldS(Number(e.target.value))}
+          >
+            {DRIFT_HOLDS.map((h) => <option key={h.seconds} value={h.seconds}>{h.label}</option>)}
+          </select>
+          <span style={{ flex: 1, display: "flex", minWidth: 160 }}>
+            <ActionButton
+              kind="secondary" full
+              lockedReason={startReason} onExplain={explain}
+              busy={starting}
+              onPress={() => {
+                setStarting(true);
+                void act(async () => {
+                  try { await startPolarDrift(holdS); }
+                  catch (e) { setStarting(false); if (!position.refusedBy(e)) throw e; }
+                });
+              }}
+              data-testid="polar-drift-start"
+            >
+              MEASURE BY DRIFT
+            </ActionButton>
+          </span>
+        </div>
+        {driftDone && (
+          <div data-testid="polar-drift-result" style={{ marginTop: 10 }}>
+            {([["az", driftDone.az], ["alt", driftDone.alt]] as const).map(([axis, a]) => {
+              const hint = a ? knobHint(a.direction as KnobDir | null, 0, axis) : null;
+              return (
+                <div key={axis}>
+                  <Mono size={11.5}>
+                    {`${hint ? `${hint.arrow} ` : ""}${a?.words ?? ""}`}
+                  </Mono>
+                </div>
+              );
+            })}
+            <p style={{ margin: "6px 0 0", fontSize: 11, color: "var(--text-dim)" }}>
+              {driftDone.note}
+            </p>
+          </div>
+        )}
+      </Card>
 
       {/* -------------------------------------------------------- provider */}
       <Card data-testid="polar-provider">

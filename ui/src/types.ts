@@ -1129,6 +1129,30 @@ export interface FrameSettings {
   filter: string | null;
 }
 
+/** One axis of a drift-method answer (#1449): the server's words, a coarse
+ *  size, and the token `knobHint` turns into an arrow. `turn` is null when the
+ *  axis is already within what the method can read. */
+export interface PolarDriftAxis {
+  turn: string | null;
+  degrees: number | null;
+  direction: string | null;
+  words: string;
+}
+
+/** The `drift` field of a polar event whose `method` is "drift". `stage` is
+ *  "start" while it works and "done" once `az`, `alt` and `summary` are set. */
+export interface PolarDrift {
+  stage: string;
+  seconds?: number;
+  az?: PolarDriftAxis;
+  alt?: PolarDriftAxis;
+  coarse?: boolean;
+  /** What the figure is good for, without repeating the two axes' words. */
+  note?: string;
+  /** Both axes and the note as one sentence, as the server logs it. */
+  summary?: string;
+}
+
 export interface PolarState {
   state: "idle" | "running" | "paused" | "done" | "error";
   az_error: number;   // signed arcmin
@@ -1137,6 +1161,10 @@ export interface PolarState {
   progress: number;
   message: string;
   source: "nina" | "sim" | null;
+  /** "drift" when the session is a drift measurement: az_error, alt_error and
+   *  total_error stay 0 then and mean nothing; the answer is in `drift`. */
+  method?: "drift";
+  drift?: PolarDrift | null;
 }
 
 // NOV-3: server-derived beginner difficulty tag (catalog/difficulty.py). The

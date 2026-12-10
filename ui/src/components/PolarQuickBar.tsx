@@ -38,6 +38,9 @@ type QuickBarPolar = {
   total_error: number;
   az_error: number;
   alt_error: number;
+  /** "drift" for a drift-method run (#1449): the three error numbers are zeros
+   *  that mean nothing, so the bar shows no number and no verdict dot. */
+  method?: string;
   activity?: "exposing" | "solving" | null;
 };
 
@@ -77,9 +80,10 @@ export function PolarQuickBar({ polar, solveControls = false }: {
   const hasVerdict = polar.state === "done" || polar.state === "error";
   if (!live && !hasVerdict && !(solveControls && canMount)) return null;
 
+  const drift = polar.method === "drift";
   const measuring = polar.phase === "measuring";
   const total = polar.total_error;
-  const hasNumber = !measuring && Number.isFinite(total) && total > 0;
+  const hasNumber = !drift && !measuring && Number.isFinite(total) && total > 0;
   const tier = polarTier(total);
   const numberTone = !hasNumber ? "text-faint"
     : tier === "excellent" ? "text-good"
@@ -99,7 +103,9 @@ export function PolarQuickBar({ polar, solveControls = false }: {
       ? { text: `measuring ${Math.min(3, (polar.point_index ?? -1) + 2)}/3`, blink: true }
       : polar.phase === "adjusting" && polar.state === "running"
         ? { text: "tracking your adjustments", blink: false }
-        : { text: polar.state, blink: polar.state === "running" || polar.state === "pausing" };
+        : drift && polar.state === "done"
+          ? { text: "drift measured", blink: false }
+          : { text: polar.state, blink: polar.state === "running" || polar.state === "pausing" };
 
   /* Whether the rig HAS a wheel decides the grid width; which slots are
      offerable is FilterPicker's own business (it drops the opaque ones). */
@@ -128,7 +134,7 @@ export function PolarQuickBar({ polar, solveControls = false }: {
           {/* activity — the "is it doing anything" answer */}
           <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${
             polar.state === "error" ? "bg-bad"
-              : polar.state === "done" ? "bg-good"
+              : polar.state === "done" && !drift ? "bg-good"
                 : activity.blink ? "bg-accent blink" : "bg-accent"}`} />
           <span className="text-[11px] tracking-widest uppercase text-dim truncate"
             aria-live="polite">
@@ -138,9 +144,11 @@ export function PolarQuickBar({ polar, solveControls = false }: {
           {/* the number — visible without scrolling, at EVERY width: on a
               tall phone the Total-error panel sits below the reticle, and
               this is then the only arcmin readout on the first screenful */}
-          <span className={`ml-auto font-display font-semibold text-xl mono tabular-nums ${numberTone}`}>
-            {numberText}
-          </span>
+          {drift ? <span className="ml-auto" /> : (
+            <span className={`ml-auto font-display font-semibold text-xl mono tabular-nums ${numberTone}`}>
+              {numberText}
+            </span>
+          )}
           {hasNumber && (
             <span className="text-[10px] text-faint mono tabular-nums">
               az {Math.abs(polar.az_error).toFixed(1)}′ · alt {Math.abs(polar.alt_error).toFixed(1)}′
