@@ -145,6 +145,8 @@ import traceback
 from typing import NamedTuple
 
 from ..aio import reap
+from ..auto_home import (AutoHomeResult, auto_home_if_position_unknown,
+                         failed_suffix)
 from ..config import config_store
 from ..devices.base import (DomePolicy, GotoRefused, SyncRefused,
                             SyncUnverified, quotable_sync_reply,
@@ -387,17 +389,19 @@ SOLVE_SOFTWARE_FAULT_WORDS = (
     "the resume ladder hit a software fault in the blind solve, not a "
     "sky or optics issue; not slewing: report it as a bug")
 
-#: THE SAFE ORDER, AND NO GOTO (the SAFETY RULE; #867): Trust position if
-#: the tube really is at home; otherwise bring it home by eye with a pad key,
-#: then Trust it. It leads the "auto-resume held: ..." line and each hold's
+#: THE SAFE ORDER, AND NO GOTO (the SAFETY RULE; #867): press Home first
+#: (the AM5's own sensor, #1464, never aimed from the believed position); if
+#: that fails, Trust position if the tube really is at home; otherwise bring
+#: it home by eye with a pad key, then Trust it. It leads the "auto-resume held: ..." line and each hold's
 #: cause comes after (it used to have to end inside the UI's 137-char cut; the
 #: budget is 400 since #792). Fixed words, no figures, so a hold keeps its
 #: ``since``. Named outside the ``REFUSED_SYNC_*_WORDS`` family on purpose:
 #: those carry "the mount refused the sync" up front, and these put the action
 #: first.
 _POSITION_UNKNOWN_ACTION = (
-    "not slewing, position unknown: tube at home, Trust position; else "
-    "bring it home by eye with a pad key, then Trust it.")
+    "not slewing, position unknown: press Home; if that fails, tube at "
+    "home, Trust position; else bring it home by eye with a pad key, then "
+    "Trust it.")
 
 #: The hold when the mount refused the blind solve's sync within
 #: RECOVERY_REFUSED_SYNC_MAX_DEG of the solved field but its driver says its
@@ -539,6 +543,8 @@ RECOVERY_AF_BINNING = 2
 #: order (#220). "starting" covers the moment between the tick raising
 #: ``recovering`` and the ladder's first step. "autofocus" is also reached
 #: after "recentre", when the sweep waited for the mount to track (#1361).
+#: The automatic go-home of a mount whose position is unknown (#1464) runs
+#: inside "solve" (the pointing step), which is when it is reported.
 #:
 #: WORDS, NEVER NUMBERS. ``GET /api/sequence/resume-arm`` is CAP_VIEW_STATUS,
 #: which a viewer holds, and a step that carried the target's altitude or the
@@ -1580,6 +1586,9 @@ class ResumeArm:
         #: ``_ladder_step`` is one of ``LADDER_STEPS``; ``_stop_why`` is the
         #: reason a stop was asked for, or None, and it is what the ladder
         #: reads between steps.
+        #: What step 2.0's automatic home answered in the attempt under way
+        #: (#1464, item 5), or None. ``_with_home_note`` reads it.
+        self._auto_home_result: AutoHomeResult | None = None
         self._ladder: asyncio.Task | None = None
         self._ladder_session: Session | None = None
         self._ladder_step: str | None = None
@@ -2553,7 +2562,7 @@ class ResumeArm:
         self._recovering = True
         self._ladder = asyncio.ensure_future(self._recover(armed))
         try:
-            refusal = await self._ladder
+            refusal = self._with_home_note(await self._ladder)
         except asyncio.CancelledError:
             # TWO THINGS CANCEL THIS AWAIT, and only one is ours to absorb.
             # ``stop_recovery`` cancels the ladder task alone, and the tick
@@ -3001,6 +3010,17 @@ class ResumeArm:
             bus.log("error", f"could not stow the rig after giving up: {e} — "
                              f"THE MOUNT MAY STILL BE TRACKING", "sequence")
 
+    def _with_home_note(self, reason: str | None) -> str | None:
+        """``reason`` with " Automatic Home failed." added when this attempt's
+        position-unknown home (step 2.0) could not clear the latch and it is
+        still set (#1464, item 5). ``tick`` applies it to the ladder's
+        refusal, so every hold the position-unknown latch causes says so,
+        whichever step produced the words. Words only."""
+        if (reason is not None and failed_suffix(self._auto_home_result)
+                and not self._mount_position_known()):
+            return reason + failed_suffix(self._auto_home_result)
+        return reason
+
     async def _recover(self, session) -> str | None:
         """Re-establish what the rig cannot simply assume after a restart.
 
@@ -3045,6 +3065,7 @@ class ResumeArm:
         from ..devices import fingerprint as _fp
 
         cfg = config_store.cfg()
+        self._auto_home_result = None
 
         # WHAT THE RUN WILL SHOOT TONIGHT, from the ledger alone (#159). Asked
         # first because it touches no device: a session with nothing to shoot
@@ -3259,12 +3280,29 @@ class ResumeArm:
         #    exactly the case where moving is a gamble.
         if self._must_stop():
             return None
-        # THE OPERATOR'S MOUNT (#1445): the blind solve syncs and step 3 slews.
+        # THE OPERATOR'S MOUNT (#1445): the blind solve syncs and step 3 slews,
+        # and the automatic Home below moves the mount too.
         waited = await self._wait_for_the_operators_mount("the pointing check")
         if waited is not None:
             return None if waited == "stop" else waited
         if self._must_stop():
             return None
+        # 2.0 THE MOUNT'S OWN GO-HOME, BEFORE ANY SOLVE OR SLEW (#1464, item 5;
+        #     the owner's ruling of 2026-12-09: a person at the scope after a
+        #     power loss is a defect). Only with the position latch set, only
+        #     if ``safety.auto_home_when_position_unknown`` is on, and once
+        #     per episode (``auto_home``). A home that ends on the mount's
+        #     home sensor clears the latch and the ladder goes on from a known
+        #     position; one that fails leaves it set, and everything below
+        #     holds exactly as it did, with "Automatic Home failed." added.
+        if not self._mount_position_known():
+            self._ladder_step = "solve"
+            self._auto_home_result = await auto_home_if_position_unknown(
+                self.hub, who="auto-resume",
+                reason="the mount lost its position, a power loss or a reset",
+                cfg=cfg)
+            if self._must_stop():
+                return None
         #: True when step 2 did not measure the sky, so step 3's solve at the
         #: target is the first one (and owns the no-light verdict, D).
         unsolved_sky = False

@@ -360,6 +360,10 @@ test("the reason says what a step is, why it cannot run, and what unlocks it", (
   const r = POSITION_UNKNOWN_STEPS_REASON;
   assert(/measured from where the mount thinks it points/.test(r), `what a step is: ${r}`);
   assert(/does not know/.test(r), `why it cannot run: ${r}`);
+  assert(/Press Home first: the mount finds its own home sensor, and that unlocks them\./.test(r),
+    `Home comes first (#1464): ${r}`);
+  assert(r.indexOf("Press Home") < r.indexOf("TRUST POSITION") && r.indexOf("Press Home") < r.indexOf("pad key"),
+    `Home must come before TRUST POSITION and the pad key (#1464): ${r}`);
   assert(/If the tube really is at home, TRUST POSITION unlocks them\./.test(r),
     `what unlocks it: ${r}`);
   assert(/If it is not, hold a pad key to bring it home by eye first, then use TRUST POSITION\./.test(r),
@@ -400,9 +404,10 @@ test("no copy advises a goto or a slew while the mount does not know where it po
 test("each copy names the safe order: TRUST POSITION at home, otherwise home by eye first", () => {
   eq(POSITION_UNKNOWN_STEPS_REASON,
     "Steps and nudges are measured from where the mount thinks it points, and it "
-    + "does not know: it is reporting its home position. If the tube really is at "
-    + "home, TRUST POSITION unlocks them. If it is not, hold a pad key to bring it "
-    + "home by eye first, then use TRUST POSITION.",
+    + "does not know: it is reporting its home position. Press Home first: the "
+    + "mount finds its own home sensor, and that unlocks them. If the tube really "
+    + "is at home, TRUST POSITION unlocks them. If it is not, hold a pad key to "
+    + "bring it home by eye first, then use TRUST POSITION.",
     "POSITION_UNKNOWN_STEPS_REASON");
   eq(POSITION_UNKNOWN_NOTE,
     "The mount is reporting its home position, as it does after any power-up or "
@@ -415,7 +420,8 @@ test("each copy names the safe order: TRUST POSITION at home, otherwise home by 
     "You are saying the tube is physically at the mount's home or park position, "
     + "the one it reports after a power-up. The mount's coordinates are then taken "
     + "as true: moves measured from them unlock, and manual moves check the Sun "
-    + "against them. If the tube is anywhere else, cancel and hold a pad key to "
+    + "against them. Press Home instead if you can: the mount finds its own home "
+    + "sensor. If the tube is anywhere else, cancel and hold a pad key to "
     + "bring it home by eye first: a move to a target now would be aimed from the "
     + "wrong position.",
     "TRUST_POSITION_CONFIRM_BODY");

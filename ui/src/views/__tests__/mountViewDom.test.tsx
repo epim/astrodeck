@@ -325,6 +325,12 @@ test("PRECONDITION: with the lane idle this tab reads IDLE and offers Home", () 
   const h = byText(/^Home$/);
   assert(h != null && h.disabled === false,
     "Home is already unavailable, so 'it goes out of service' below would prove nothing");
+  // #1464: Home sends the mount's own go-home (:hC#), not a park. The tooltip
+  // used to say "Slew to the mount's home position", and the busy one described
+  // an unpark-park-unpark walk that no longer exists.
+  const idle = h.getAttribute("title") || "";
+  assert(/:hC#/.test(idle) && /home sensor/.test(idle) && !/\bSlew\b/i.test(idle),
+    `the idle Home tooltip does not describe the mount's own go-home: ${idle}`);
 });
 
 await frame(["goto"], { tracking: false, parked: false, slewing: false });
@@ -347,6 +353,8 @@ test("…and Home, which is not an abort, goes out of service and says why", () 
     + "can leave the mount PARKED — the button looks like it worked and the next slew is refused");
   assert(/already moving/.test(h.getAttribute("title") || ""),
     "the blocked Home says nothing about why or when it comes back");
+  assert(/:hC#/.test(h.getAttribute("title") || "") && !/unparks again|walks to the sensor/.test(h.getAttribute("title") || ""),
+    `the blocked Home still describes the old unpark-park-unpark walk: ${h.getAttribute("title")}`);
 });
 
 test("…but Park stays pressable, because Park IS the abort", () => {

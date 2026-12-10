@@ -214,6 +214,8 @@ await test("position unknown: START's reason names the control that is on this s
 });
 await test("position unknown: the sheet names MOUNT for the pad key, and the rest of the controls stay", () => {
   assert(/go back to MOUNT/.test(block()), `no by-eye case: ${block()}`);
+  assert(/Press FIND HOME on MOUNT first: the mount finds its own home sensor/.test(block()), `no Home step (#1464): ${block()}`);
+  assert(block().indexOf("FIND HOME") < block().indexOf("pad key"), `Home must come before the pad key: ${block()}`);
   assert(/hold a pad key to bring it home by eye/.test(block()), `no by-eye case: ${block()}`);
   assert(new RegExp(`If the tube is at its home or park position now, press ${TRUST_POSITION_LABEL}`).test(block()),
     `no home case: ${block()}`);

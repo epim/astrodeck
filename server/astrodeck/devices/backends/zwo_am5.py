@@ -354,9 +354,9 @@ SYNC_UNVERIFIED_LINK_BEFORE = "the link failed before the sync was sent"
 #: HOME, and nobody knows what it means anywhere else, so neither text treats
 #: the reply as proof of where the tube is. ``_sync_refused`` picks one from
 #: the refusal's read-back (``residual_deg``), and both follow the safe order:
-#: Trust position if the tube really is at home, otherwise bring it home by
-#: eye with a pad key first, and only after that a goto and a sync away from
-#: the pole. Neither tells the operator to slew or go anywhere: a goto is
+#: press Home (the mount's own sensor, #1464), then Trust position if the tube
+#: really is at home, otherwise bring it home by eye with a pad key first, and
+#: only after that a goto and a sync away from the pole. Neither tells the operator to slew or go anywhere: a goto is
 #: aimed from the position the mount believes, which is the thing in doubt.
 #: Each is at most 90 characters and carries no digit (the reply is quoted
 #: separately), so the hub's refused line still fits in 140 (the UI's old cut;
@@ -364,12 +364,13 @@ SYNC_UNVERIFIED_LINK_BEFORE = "the link failed before the sync was sent"
 #:
 #: The mount's opinion is near the sky (or unknown): the tube may well be at
 #: home, so Trust position, behind its condition, comes first.
-SYNC_E11_AT_HOME_REASON = ("if the tube really is at home, use Trust position; "
-                           "a sync away from the pole then works")
+SYNC_E11_AT_HOME_REASON = ("press Home; if the tube really is at home, use "
+                           "Trust position; a sync away from the pole then works")
 #: The mount's opinion is more than ``SYNC_E11_ELSEWHERE_DEG`` from the sky:
 #: the tube is not where the mount thinks, so it must come home by eye first.
-SYNC_E11_ELSEWHERE_REASON = ("tube not where the mount thinks: bring it home "
-                             "by eye with a pad key, then Trust position")
+SYNC_E11_ELSEWHERE_REASON = ("tube not where the mount thinks: press Home, or "
+                             "bring it home by eye with a pad key, then Trust "
+                             "position")
 #: Above this read-back residual (deg) an ``e11`` gets
 #: ``SYNC_E11_ELSEWHERE_REASON``; at or below it, or with no read-back,
 #: ``SYNC_E11_AT_HOME_REASON``. It mirrors
@@ -1176,8 +1177,9 @@ class ZwoAm5Telescope(Telescope):
             # no-sync-at-home fact is what the bench
             # showed WITH THE TUBE AT HOME, and is said as that.
             bus.log("warning",
-                    f"{self.name}: position is unknown. Tube really at home: "
-                    "Trust position. If not, hold a pad key to bring it home "
+                    f"{self.name}: position is unknown. Press Home to find "
+                    "home. If that fails, tube really at home: Trust "
+                    "position. If not, hold a pad key to bring it home "
                     "by eye, then Trust position. After that, a sync from a "
                     "solved frame away from the pole refines the pointing. A "
                     "reset makes the mount report home after (re)connecting, "
@@ -2330,9 +2332,10 @@ class ZwoAm5Telescope(Telescope):
             # the name is the operator's (``conn.extra["name"]``) and any
             # length, so it goes after the action, not before it. No figure.
             bus.log("warning",
-                    "position still unknown: tube at home, Trust position; "
-                    "else bring it home by eye with a pad key, then Trust "
-                    "it. A sync this near the pole cannot show where the RA "
+                    "position still unknown: press Home; if that fails, tube "
+                    "at home, Trust position; else bring it home by eye with "
+                    "a pad key, then Trust it. A sync this near the pole "
+                    "cannot show where the RA "
                     f"axis points, so it confirms nothing ({self.name})",
                     "mount")
 

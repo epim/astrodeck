@@ -121,15 +121,58 @@ export function useTrustPosition(onTrusted?: () => void, inPro = false): {
   return { blocker, sending, problem, trust };
 }
 
+/** HOME, from the panel itself (#1464, item 5). The AM5 finds home with its own
+ *  sensor, and a home that ends on it clears the unknown position with no
+ *  attestation, so it is the first thing offered. The same route as the Mount
+ *  tool's Home button (`POST /api/mount/home`, which is not refused while the
+ *  position is unknown); it is asynchronous, so the page lets go on the next
+ *  status frame, never on this press. Offered only when the mount advertises
+ *  `can_find_home`, as the Mount tool does. */
+export function useFindHome(): {
+  offered: boolean; blocker: string | null; sending: boolean; problem: string | null; home: () => Promise<void>;
+} {
+  const canMove = useCanControlMount();
+  const offered = useStore(s => !!s.status?.mount?.can_find_home);
+  const slewing = useStore(s => !!s.status?.mount?.slewing || !!s.status?.busy_lanes?.includes("goto"));
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const blocker = !canMove ? "Sending the telescope home needs operator or admin access."
+    : slewing ? "The mount is moving. Send it home once it has stopped."
+    : sending ? "Sending the telescope home." : null;
+  const home = async () => {
+    if (blocker) return;
+    setSending(true); setProblem(null);
+    try {
+      await api.post("/api/mount/home");
+      useStore.getState().enqueueToast({
+        level: "info",
+        title: "Going home",
+        detail: "The mount is finding its home sensor. Pointing unlocks when it gets there.",
+      });
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "The mount did not answer. Try again.");
+    } finally { setSending(false); }
+  };
+  return { offered, blocker, sending, problem, home };
+}
+
+export const HOME_LABEL = "Home";
+
 /** `inPro`: the block is hosted by a Pro tool (the Polar tool, #985), where
  *  "switch to Pro" would send the operator to where they already are; Mount is
  *  one tab away. Everything else is the same words as in Guided. */
 export function GuidedTrustPosition({ onTrusted, inPro = false }: { onTrusted?: () => void; inPro?: boolean }) {
   const { blocker, sending, problem, trust } = useTrustPosition(onTrusted, inPro);
+  const findHome = useFindHome();
   return <div className="guided-position-unknown" data-testid="guided-position-unknown">
     <h3>The mount doesn't know where the telescope points</h3>
     <p>It is reporting its home position, as it does after any power-up. Pointing is paused until it knows where the telescope really is.</p>
-    <p>If the telescope is at its home or park position now, press {TRUST_POSITION_LABEL}. If it is anywhere else, {inPro ? "open Mount" : "switch to Pro, open Mount"} and hold a pad key to bring it home by eye, then press {TRUST_POSITION_LABEL} there.</p>
+    {findHome.offered
+      ? <p>Try Home first: press Home below. The mount finds its own home sensor, and the position is known once it gets there.</p>
+      : <p>Try Home first: {inPro ? "open Mount" : "switch to Pro, open Mount"} and press Home. The mount finds its own home sensor, and the position is known once it gets there.</p>}
+    {findHome.offered && <button className="btn" data-testid="guided-find-home" disabled={!!findHome.blocker} aria-busy={findHome.sending || undefined} title={findHome.blocker ?? undefined} onClick={() => void findHome.home()}>{HOME_LABEL}</button>}
+    {findHome.problem && <p role="alert" className="guided-warning">{findHome.problem}</p>}
+    <p>If Home does not clear this, say where the telescope is. If the telescope is at its home or park position now, press {TRUST_POSITION_LABEL}. If it is anywhere else, {inPro ? "open Mount" : "switch to Pro, open Mount"} and hold a pad key to bring it home by eye, then press {TRUST_POSITION_LABEL} there.</p>
     <button className="btn btn-accent" disabled={!!blocker} aria-busy={sending || undefined} title={blocker ?? undefined} onClick={() => void trust()}>{TRUST_POSITION_LABEL}</button>
     {blocker && !sending && <p role="status">{blocker}</p>}
     {problem && <p role="alert" className="guided-warning">{problem}</p>}

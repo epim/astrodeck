@@ -2275,13 +2275,15 @@ def test_no_e11_text_advises_a_goto():
         assert "e11 was seen there" not in low, (
             f"the words invite reading e11 as proof of home: {text!r}")
     near, far = (t.lower() for t in _E11_TEXTS)
-    assert near.startswith("if the tube really is at home"), near
+    assert near.startswith("press home; if the tube really is at home"), near
     assert near.index("trust position") < near.index("away from the pole"), (
         f"Trust position must come before the sync away from the pole: "
         f"{near!r}")
     assert "pad key" in far and "home by eye" in far, far
     assert far.index("home by eye") < far.index("trust position"), (
         f"home by eye must come before Trust position: {far!r}")
+    assert far.index("press home") < far.index("home by eye"), (
+        f"Home (#1464) must come before the by-eye route: {far!r}")
 
 
 def test_both_e11_texts_are_pinned_exactly():
@@ -2292,10 +2294,10 @@ def test_both_e11_texts_are_pinned_exactly():
     v8b: "aim at a star, or home by eye ..."), so the words are pinned, and
     "aim" and "star" are banned as whole words besides."""
     assert am5.SYNC_E11_AT_HOME_REASON == (
-        "if the tube really is at home, use Trust position; "
+        "press Home; if the tube really is at home, use Trust position; "
         "a sync away from the pole then works")
     assert am5.SYNC_E11_ELSEWHERE_REASON == (
-        "tube not where the mount thinks: bring it home "
+        "tube not where the mount thinks: press Home, or bring it home "
         "by eye with a pad key, then Trust position")
     for text in _E11_TEXTS:
         assert not re.search(r"\b(aim|aimed|aiming|star|stars)\b",

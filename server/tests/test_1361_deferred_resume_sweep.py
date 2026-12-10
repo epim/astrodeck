@@ -58,6 +58,7 @@ import astrodeck.hub as hub_module
 import astrodeck.sequence.engine as engine_mod
 from _deadline import wait_until
 from _simhub import SUN_PROOF_TARGET, sim_hub  # noqa: F401 (fixture import)
+from astrodeck.config import config_store
 from astrodeck.devices import fingerprint as fp_mod
 from astrodeck.focus.autofocus import AutofocusResult, assert_tracking
 from astrodeck.hub import Hub
@@ -527,6 +528,12 @@ async def test_unknown_position_never_reaches_the_deferred_sweep(
     home pole): the ladder solves in place, holds in today's words, and neither
     slews nor sweeps nor vouches."""
     _arm_session()
+    # These cases are about the OLD hold (solve in place, no slew). The
+    # automatic go-home (#1464, item 5; default on) would send this sim mount
+    # home first, so it is switched off here: tests/test_w18_6_auto_home.py
+    # covers it on.
+    monkeypatch.setattr(config_store.cfg().safety,
+                        "auto_home_when_position_unknown", False)
     rig = await _parked_rig(sim_hub, monkeypatch)
     rig.views["park"] = "fail"
     rig.tel.position_known = False

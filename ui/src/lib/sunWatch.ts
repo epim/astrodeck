@@ -82,7 +82,8 @@ const COVER = "Cover the tube if the Sun is up.";
 /** The position-unknown step. The same safe order as the mount sheet and the
  *  server's alert; `TRUST_POSITION_LABEL` is the one label both roots share. */
 export const SUN_WATCH_POSITION_STEP =
-  `${COVER} If the tube is at home, ${TRUST_POSITION_LABEL}. If it is not, hold a `
+  `${COVER} Press Home: the mount finds its own home sensor. If the tube is at `
+  + `home, ${TRUST_POSITION_LABEL}. If it is not, hold a `
   + `pad key to bring it home by eye first, then ${TRUST_POSITION_LABEL}.`;
 
 export const SUN_WATCH_BLIND_STEP = `Check the mount's power and cable. ${COVER}`;

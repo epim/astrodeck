@@ -94,8 +94,8 @@ export const HOMING_TITLE =
   "On its way home - pressing again would cancel this and start over.";
 export const HOME_MOVING_REASON =
   "The mount is already moving - Home comes back when it stops. Homing unparks, "
-  + "walks to the sensor and unparks again, and interrupting that can leave the "
-  + "mount parked.";
+  + "sends the mount's own go-home (:hC#) and waits for its home sensor, and "
+  + "interrupting that can leave the mount stopped short of home.";
 export const PARKING_TITLE =
   "Parking - 30-60 s. Pressing again would cancel this park and start another.";
 

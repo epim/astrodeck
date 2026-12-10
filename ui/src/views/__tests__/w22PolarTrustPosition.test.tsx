@@ -191,6 +191,8 @@ await test("Pro, position unknown: no Start, the attestation sits in its place",
   assert(byText(/^Stop$/) && byText(/^Pause$/), "the rest of the controls went with Start");
 });
 await test("Pro, position unknown: the page names Mount for the pad key and does not send the operator to the mode it is in", () => {
+  assert(/open Mount and press Home\. The mount finds its own home sensor/.test(block()), `no Home step (#1464): ${block()}`);
+  assert(block().indexOf("press Home") < block().indexOf("pad key"), `Home must come before the pad key: ${block()}`);
   assert(/open Mount and hold a pad key to bring it home by eye/.test(block()), `no by-eye case: ${block()}`);
   assert(!/switch to Pro/i.test(block()), `a Pro page tells the operator to switch to Pro: ${block()}`);
   assert(/If the telescope is at its home or park position now, press TRUST POSITION/.test(block()), `no home case: ${block()}`);
@@ -291,6 +293,8 @@ await mountGuided();
 await test("Guided, position unknown: no Start, the attestation sits in its place, in the Guided words", () => {
   eq(startBtn(), undefined, "the guided step offers an alignment the server will refuse");
   assert(trustBtn(), "no TRUST POSITION control in the guided alignment step");
+  assert(/switch to Pro, open Mount and press Home\. The mount finds its own home sensor/.test(block()), `no Home step (#1464): ${block()}`);
+  assert(block().indexOf("press Home") < block().indexOf("pad key"), `Home must come before the pad key: ${block()}`);
   assert(/switch to Pro, open Mount and hold a pad key to bring it home by eye/.test(block()), `no by-eye case: ${block()}`);
 });
 

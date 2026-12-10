@@ -650,7 +650,8 @@ async def test_neither_line_advises_a_goto(fixed_env, monkeypatch):
 
 
 def _latch_line(name: str) -> str:
-    return (f"{name}: position is unknown. Tube really at home: Trust "
+    return (f"{name}: position is unknown. Press Home to find home. If that "
+            "fails, tube really at home: Trust "
             "position. If not, hold a pad key to bring it home by eye, then "
             "Trust position. After that, a sync from a solved frame away from "
             "the pole refines the pointing. A reset makes the mount report "

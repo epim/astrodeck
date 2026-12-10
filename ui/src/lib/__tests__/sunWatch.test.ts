@@ -81,6 +81,10 @@ test("position unknown: the step is the safe order and never a move", () => {
   assert(step.includes("Cover the tube if the Sun is up."), `cover first: ${step}`);
   assert((step.match(/TRUST POSITION/g) ?? []).length === 2,
     `TRUST POSITION for a tube at home, and again after the pad key: ${step}`);
+  assert(step.includes("Press Home: the mount finds its own home sensor."),
+    `Home comes first (#1464): ${step}`);
+  assert(step.indexOf("Press Home") < step.indexOf("TRUST POSITION") && step.indexOf("Press Home") < step.indexOf("pad key"),
+    `Home must come before TRUST POSITION and the pad key: ${step}`);
   assert(step.includes("hold a pad key to bring it home by eye first"),
     `the by-eye step: ${step}`);
   assert(step.indexOf("pad key") < step.lastIndexOf("TRUST POSITION"),

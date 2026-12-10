@@ -215,6 +215,17 @@ class SafetyConfig(BaseModel):
     #: clouds (which includes no monitor at all, #193) - so a rig whose
     #: monitor already reads clouds is untouched.
     sky_fallback_hold: bool = True
+    #: HOME BY ITSELF WHEN THE MOUNT DOES NOT KNOW WHERE IT POINTS (#1464).
+    #: After a power loss the AM5 reports home wherever the tube is and the
+    #: driver latches the position unknown. With this on (the default, by the
+    #: owner's ruling of 2026-12-09: needing a person at the scope after a power
+    #: loss is a defect) the resume ladder, before any solve or slew, and the
+    #: sun watch send the mount's OWN go-home (``:hC#``, ``find_home``) once per
+    #: episode instead of holding, and carry on when the mount reports its home
+    #: sensor. A failed or timed-out home holds with the old words plus
+    #: "Automatic Home failed." Off, both hold exactly as before. Never a goto
+    #: or a slew: see ``astrodeck/auto_home.py``.
+    auto_home_when_position_unknown: bool = True
     #: Lead time for the live meridian-flip ETA chip (#239 stage A: moved off
     #: SequencePlan). Operator preference about how much warning they want, not
     #: a property of any one night. NOT part of SAFETY_PRESETS, so the preset

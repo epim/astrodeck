@@ -56,6 +56,7 @@ import numpy as np
 import pytest
 
 from _simhub import SUN_PROOF_TARGET, sim_hub  # noqa: F401 (fixture import)
+from astrodeck.config import config_store
 from astrodeck.sequence import SequenceEngine, SequencePlan
 from astrodeck.sequence.models import ExposureStep, Target
 from astrodeck.sequence.resume_arm import (NO_LIGHT_RETRY_S, RETRY_INTERVAL_S,
@@ -226,6 +227,12 @@ async def test_an_unknown_position_still_solves_in_place_and_does_not_slew(
     RED under M2 (``position_known`` dropped from the skip).
     """
     _arm()
+    # These cases are about the OLD hold (solve in place, no slew). The
+    # automatic go-home (#1464, item 5; default on) would send this sim mount
+    # home first, so it is switched off here: tests/test_w18_6_auto_home.py
+    # covers it on.
+    monkeypatch.setattr(config_store.cfg().safety,
+                        "auto_home_when_position_unknown", False)
     rig = _Rig(sim_hub, monkeypatch, "fail", "solved")
     await rig.tel.park()
     rig.events.clear()
