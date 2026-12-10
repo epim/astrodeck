@@ -545,6 +545,24 @@ def runtime_tool_resolution(component, retained, package):
                 and any(n.get("text_sha256") == rule[0] for n in (package or {}).get("notices", [])))
 
 
+#: Files a wheel's dist-info holds that are descriptions, never payload. Each must be
+#: UTF-8 text without a NUL; the PEP 770 SBOMs must also parse as a JSON object.
+INERT_DIST_INFO = {"METADATA", "WHEEL", "RECORD", "INSTALLER", "REQUESTED", "entry_points.txt", "top_level.txt", "DELVEWHEEL"}
+
+
+def inert_metadata(tail, data):
+    """Whether a dist-info member (its path below the dist-info directory) is inert text."""
+    sbom = bool(tail) and re.fullmatch(r"sboms/[^/]+\.json", tail) is not None
+    if tail not in INERT_DIST_INFO and not sbom:
+        return False
+    try:
+        text = data.decode("utf-8")
+        nul = chr(0) in text
+        return not nul and (not sbom or isinstance(json.loads(text), dict))
+    except (UnicodeError, ValueError):
+        return False
+
+
 def is_native_payload(name, data):
     if "!/" in name:
         return False
@@ -612,7 +630,8 @@ def frozen_review(files, kinds, proof, artifact_sha, credits, credits_bytes, ui,
         asset_digest = audit_artifact.content_sha256(name, data)
         asset_exact = asset is not None and asset.get("sha256") == asset_digest
         if not (ui_exact or asset_exact) and (row.get("sha256") != record["sha256"] or not row.get("record_verified") or not row.get("method")):
-            errors.append(finding("PROVENANCE", "Payload has no verified current build input", name, record["component"]))
+            gap = ": " + row["gap"] if row.get("gap") else ""
+            errors.append(finding("PROVENANCE", "Payload has no verified current build input" + gap, name, record["component"]))
         component = row.get("component", "UNKNOWN")
         key = component.lower().replace("_", "-")
         repo_approved = False
@@ -651,12 +670,7 @@ def frozen_review(files, kinds, proof, artifact_sha, credits, credits_bytes, ui,
             old = observed.get(name)
             notice = record["sha256"] in {n["sha256"] for p in packages.values() for n in p.get("notices", [])}
             metadata_tail = name.split(".dist-info/", 1)[1] if ".dist-info/" in name else None
-            metadata_ok = metadata_tail in {"METADATA", "WHEEL", "RECORD", "INSTALLER", "REQUESTED", "entry_points.txt", "top_level.txt"}
-            if metadata_ok:
-                try:
-                    metadata_ok = "\0" not in data.decode("utf-8")
-                except UnicodeError:
-                    metadata_ok = False
+            metadata_ok = inert_metadata(metadata_tail, data)
             if not (old and old["sha256"] == record["sha256"] or notice or metadata_ok or repo_approved or canonical(name) in companion_paths):
                 errors.append(finding("UNACCOUNTED", "New data payload needs artifact-specific source and rights review", name, component))
     # Bootloader output is transformed differently on each OS. Do not pretend

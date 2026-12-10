@@ -1212,5 +1212,230 @@ class ReadmeCommandTests(unittest.TestCase):
         # listing it as a step to reproduce taught a failure; audit_release.py source-tar is the gate that ships.
         self.assertFalse([c for c in self.commands() if 'audit_artifact.py --build' in c])
 
+class FrozenBacklogTests(unittest.TestCase):
+    """Issue 1073: what the frozen gate said was missing that the build can in fact supply."""
+
+    @staticmethod
+    def installed(root, files):
+        """A fake site-packages tree: a RECORD-hashed distribution holding `files`."""
+        site = Path(root)
+        info = site / 'pkg-1.0.dist-info'
+        info.mkdir(parents=True)
+        rows = []
+        for name, raw in files.items():
+            path = site / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+            rows.append(name + ',sha256=' + base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).rstrip(b'=').decode() + ',' + str(len(raw)))
+        (info / 'METADATA').write_text('Metadata-Version: 2.4\nName: pkg\nVersion: 1.0\n', encoding='utf-8')
+        rows.append('pkg-1.0.dist-info/METADATA,,')
+        rows.append('pkg-1.0.dist-info/RECORD,,')
+        (info / 'RECORD').write_text('\n'.join(rows) + '\n', encoding='utf-8')
+        return site
+
+    def notices_of(self, files, tamper=None):
+        import importlib.metadata as metadata
+        with tempfile.TemporaryDirectory() as directory:
+            site = self.installed(directory, files)
+            if tamper:
+                (site / tamper).write_bytes(b'changed after install')
+            dists = list(metadata.distributions(path=[str(site)]))
+            with patch.object(proof.metadata, 'distributions', return_value=dists):
+                index = proof.Sources(Path(directory) / 'repository')
+            return {Path(n['source']).name for n in index.packages['pkg']['notices']}
+
+    def test_a_pep639_licence_file_is_the_packages_notice(self):
+        got = self.notices_of({'pkg/__init__.py': b'x = 1\n', 'pkg-1.0.dist-info/licenses/licenses/AURA_LICENSE.rst': b'Licence text\n',
+                               'pkg-1.0.dist-info/licenses/numpy/dragon4_LICENSE.txt': b'More licence text\n'})
+        self.assertEqual(got, {'AURA_LICENSE.rst', 'dragon4_LICENSE.txt'})
+
+    def test_a_pep639_licence_file_that_differs_from_record_is_no_notice(self):
+        got = self.notices_of({'pkg/__init__.py': b'x = 1\n', 'pkg-1.0.dist-info/licenses/AURA_LICENSE.rst': b'Licence text\n'},
+                              tamper='pkg-1.0.dist-info/licenses/AURA_LICENSE.rst')
+        self.assertEqual(got, set())
+
+    def test_the_licences_directory_cannot_carry_executable_code(self):
+        got = self.notices_of({'pkg/__init__.py': b'x = 1\n', 'pkg-1.0.dist-info/licenses/payload.py': b'import os\n',
+                               'pkg-1.0.dist-info/licenses/payload.so': b'\x7fELF', 'pkg-1.0.dist-info/licenses/payload.dll': b'MZ'})
+        self.assertEqual(got, set())
+
+    def test_only_the_licences_directory_widens_the_notice_name_rule(self):
+        self.assertFalse(proof.is_notice_name('pkg-1.0.dist-info/data/AURA_LICENSE.rst', True))
+        self.assertFalse(proof.is_notice_name('pkg/data/AURA_LICENSE.rst', True))
+        self.assertTrue(proof.is_notice_name('pkg/LICENSE', False))
+
+    def test_the_cpython_notice_is_found_in_the_standard_library_directory(self):
+        """Hosted Linux and macOS interpreters have no LICENSE.txt in the install root (release run 48438995126)."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            stdlib = base / 'lib/python3.12'
+            stdlib.mkdir(parents=True)
+            (stdlib / 'LICENSE.txt').write_bytes(b'A. HISTORY OF THE SOFTWARE\n')
+            with patch.object(sys, 'base_prefix', str(base)), patch.object(proof.sysconfig, 'get_path', return_value=str(stdlib)):
+                self.assertEqual(proof.python_notice_paths()[-1], stdlib / 'LICENSE.txt')
+                self.assertTrue(proof.python_notice_paths()[-1].is_file())
+
+    def test_the_install_root_notice_still_wins_and_the_stdlib_one_is_not_added(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / 'LICENSE.txt').write_bytes(b'root licence\n')
+            with patch.object(sys, 'base_prefix', str(base)), patch.object(proof.sysconfig, 'get_path', return_value=str(base / 'Lib')):
+                self.assertEqual([p.name for p in proof.python_notice_paths()], ['LICENSE.txt', 'copyright'])
+
+    def test_dist_info_descriptions_are_inert_only_as_text(self):
+        for tail, data in (('DELVEWHEEL', b'Version: 1.12\nArguments: []\n'), ('sboms/rust.cyclonedx.json', b'{"components": []}')):
+            self.assertTrue(gate.inert_metadata(tail, data), tail)
+        for tail, data in (('DELVEWHEEL', b'MZ\x00\x00'), ('sboms/x.json', b'not json'), ('sboms/x.json', b'[1]'),
+                           ('sboms/x.json', b'{"a": "\x00"}'), ('sboms/x.exe', b'{}'), ('sboms/sub/x.json', b'{}'), ('other/x.json', b'{}'),
+                           ('DELVEWHEEL', b'\xff\xfe')):
+            self.assertFalse(gate.inert_metadata(tail, data), (tail, data))
+
+    def frozen_errors(self, row_extra):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'tools/licence').mkdir(parents=True)
+            (root / 'tools/licence/release_provenance.py').write_bytes(b'fixture')
+            (root / 'tools/licence/dependency-current-windows-archive.json').write_text('{"files":[]}', encoding='utf-8')
+            (root / 'tools/licence/artifact-registry.json').write_text('{"assets":[]}', encoding='utf-8')
+            (root / 'ui').mkdir()
+            (root / 'ui/package-lock.json').write_bytes(b'{}')
+            name = 'PYZ.pyz!/stdlib_module'
+            files = {name: b'compiled'}
+            row = {'path': name, 'sha256': proof.sha(files[name]), 'record_verified': False, 'method': 'compiled-source-equivalent',
+                   'component': 'UNKNOWN', 'source': 'unclassified', **row_extra}
+            evidence = {'artifact_sha256': 'artifact', 'generator_sha256': proof.sha(b'fixture'), 'files': [row]}
+            with patch.object(gate, 'checked_ui', return_value=([], False)), patch.object(gate, 'review_ui_inputs', return_value=[]), \
+                    patch.object(gate.audit_artifact, 'review', return_value=([], [])), patch.object(gate, 'native_review', return_value=([], [])):
+                errors, _ = gate.frozen_review(files, {name: 'python-code'}, evidence, 'artifact', {'groups': [], 'licenses': {}}, b'{}', {}, root)
+            return [e for e in errors if e['code'] == 'PROVENANCE' and e['path'] == name]
+
+    def test_a_provenance_blocker_names_why_the_payload_has_no_input(self):
+        got = self.frozen_errors({'gap': 'input-not-owned/repo-probe-scratch'})
+        self.assertEqual(len(got), 1)
+        self.assertIn('input-not-owned/repo-probe-scratch', got[0]['message'])
+        self.assertEqual(self.frozen_errors({})[0]['message'], 'Payload has no verified current build input')
+
+    def test_the_provenance_gap_separates_the_three_causes(self):
+        owned = {'record_verified': True}
+        self.assertIsNone(proof.provenance_gap(owned, [object()]))
+        self.assertEqual(proof.provenance_gap(None, []), 'no-toc-input')
+        self.assertEqual(proof.provenance_gap(None, [object()]), 'toc-input-bytes-differ')
+        self.assertEqual(proof.provenance_gap({'record_verified': False}, [object()]), 'input-not-owned')
+        self.assertEqual(proof.provenance_gap({'record_verified': False, 'where': 'repo-probe-scratch'}, [object()]), 'input-not-owned/repo-probe-scratch')
+
+    def test_an_unclassified_file_says_which_kind_of_place_it_was_without_the_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            index = proof.Sources.__new__(proof.Sources)
+            index.root = base / 'repository'
+            index.base = base / 'python'
+            index.paths = {}
+            index.runtime_inputs = {}
+            scratch = index.root / '.probe/release/pyi/libdemo.so'
+            scratch.parent.mkdir(parents=True)
+            scratch.write_bytes(b'x')
+            elsewhere = base / 'elsewhere/libdemo.so'
+            elsewhere.parent.mkdir()
+            elsewhere.write_bytes(b'x')
+            self.assertEqual(index.identify(scratch)['where'], 'repo-probe-scratch')
+            self.assertEqual(index.identify(elsewhere)['where'], 'outside-repo-and-python')
+            self.assertNotIn(directory, json.dumps(index.identify(scratch)))
+
+
+class RuntimeManifestTests(unittest.TestCase):
+    """tools/licence/runtime_manifest.py: stdlib rows only for bytes the CPython source release holds."""
+    VERSION = '3.12.16'
+
+    @classmethod
+    def load(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('runtime_manifest', Path(__file__).with_name('runtime_manifest.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def tarball(self, directory, members, top=None):
+        path = Path(directory) / 'Python.tgz'
+        top = top or 'Python-' + self.VERSION
+        with tarfile.open(path, 'w:gz') as archive:
+            for name, raw in members.items():
+                item = tarfile.TarInfo(top + '/' + name)
+                item.size = len(raw)
+                archive.addfile(item, io.BytesIO(raw))
+        return path
+
+    def provenance(self, sources):
+        return {'python': self.VERSION, 'files': [
+            {'path': 'PYZ.pyz!/' + Path(s).stem, 'source': 'runtime-unreviewed:' + s, 'source_sha256': proof.sha(raw)} for s, raw in sources.items()]}
+
+    def test_a_file_identical_to_the_source_release_gets_a_row_on_both_layouts(self):
+        tool = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            tgz = self.tarball(directory, {'Lib/json/decoder.py': b'decoder\n', 'Lib/os.py': b'os\n'})
+            library, digest = tool.read_library(tgz, self.VERSION)
+            rows, unmatched = tool.build(self.provenance({'Lib/os.py': b'os\n', 'lib/python3.12/json/decoder.py': b'decoder\n'}), library, digest)
+        self.assertEqual([r['path'] for r in rows], ['Lib/os.py', 'lib/python3.12/json/decoder.py'])
+        self.assertEqual(unmatched, [])
+        self.assertEqual({r['python'] for r in rows}, {self.VERSION})
+        self.assertTrue(all(r['review'] and r['source_url'].endswith('/Python-3.12.16.tgz') and r['source_sha256'] == digest for r in rows))
+
+    def test_a_modified_added_or_foreign_file_gets_no_row(self):
+        tool = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            tgz = self.tarball(directory, {'Lib/os.py': b'os\n', 'Lib/site-packages/README.txt': b'x'})
+            library, digest = tool.read_library(tgz, self.VERSION)
+            rows, unmatched = tool.build(self.provenance({'Lib/os.py': b'os patched\n', 'Lib/added.py': b'new\n',
+                                                          'Lib/site-packages/README.txt': b'x', 'DLLs/_ssl.pyd': b'MZ'}), library, digest)
+        self.assertEqual(rows, [])
+        self.assertEqual(unmatched, ['DLLs/_ssl.pyd', 'Lib/added.py', 'Lib/os.py', 'Lib/site-packages/README.txt'])
+
+    def test_the_source_release_must_be_the_interpreters_own_version(self):
+        tool = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            tgz = self.tarball(directory, {'Lib/os.py': b'os\n'}, top='Python-3.12.15')
+            library, _ = tool.read_library(tgz, self.VERSION)
+        self.assertEqual(library, {})
+
+    def test_the_command_refuses_a_tarball_whose_digest_is_not_the_one_given(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tgz = self.tarball(directory, {'Lib/os.py': b'os\n'})
+            prov = Path(directory) / 'prov.json'
+            prov.write_text(json.dumps(self.provenance({'Lib/os.py': b'os\n'})), encoding='utf-8')
+            out = Path(directory) / 'manifest.json'
+            command = [sys.executable, '-I', str(Path(__file__).with_name('runtime_manifest.py')), '--provenance', str(prov),
+                       '--cpython-source', str(tgz), '--out', str(out)]
+            bad = subprocess.run(command + ['--tarball-sha256', '0' * 64], capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse(out.exists())
+            good = subprocess.run(command + ['--tarball-sha256', proof.sha(tgz.read_bytes()).upper()], capture_output=True, text=True)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual([r['path'] for r in json.loads(out.read_text(encoding='utf-8'))['files']], ['Lib/os.py'])
+
+    def test_a_written_row_is_what_the_provenance_collector_accepts(self):
+        tool = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / 'python'
+            (base / 'Lib').mkdir(parents=True)
+            (base / 'Lib/os.py').write_bytes(b'os\n')
+            tgz = self.tarball(directory, {'Lib/os.py': b'os\n'})
+            library, digest = tool.read_library(tgz, self.VERSION)
+            rows, _ = tool.build(self.provenance({'Lib/os.py': b'os\n'}), library, digest)
+            index = proof.Sources.__new__(proof.Sources)
+            index.root = Path(directory) / 'repository'
+            index.base = base
+            index.paths = {}
+            index.runtime_inputs = {r['path']: r for r in rows if r['python'] == self.VERSION}
+            self.assertTrue(index.identify(base / 'Lib/os.py')['record_verified'])
+            (base / 'Lib/os.py').write_bytes(b'os patched\n')
+            self.assertFalse(index.identify(base / 'Lib/os.py')['record_verified'])
+
+    def test_a_new_version_replaces_only_its_own_rows(self):
+        tool = self.load()
+        old = [{'path': 'Lib/a.py', 'python': '3.12.15'}, {'path': 'Lib/b.py', 'python': self.VERSION}]
+        new = [{'path': 'Lib/c.py', 'python': self.VERSION}]
+        self.assertEqual([(r['python'], r['path']) for r in tool.merge(old, new, self.VERSION)],
+                         [('3.12.15', 'Lib/a.py'), (self.VERSION, 'Lib/c.py')])
+
+
 if __name__ == '__main__':
     unittest.main()
