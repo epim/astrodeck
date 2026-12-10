@@ -45,7 +45,7 @@ For a numbered first-light walkthrough in the alternative interface, use
 The simulator renders a real star field that answers to where the mount points,
 where the focuser sits and which filter is in the light path. The simulator lets you exercise imaging and planning without hardware. Native
 autofocus and native guiding need `astrodeck_native`, which published releases
-do not include yet (#630); standalone ASTAP solving needs a separate executable
+do not include yet (#1073); standalone ASTAP solving needs a separate executable
 and star database. Put the blackout filter in and the
 frame goes dark, because the simulator knows what a blackout filter does.
 
@@ -238,7 +238,7 @@ v0.3. It runs on a real rig most clear nights, and it is not finished.
 
 - **Guiding and plate solving work and still have sharp corners.** Used every
   session; both can still fail with a message that could be clearer.
-- **Native engine packaging is incomplete (#630).** Published releases omit
+- **Native engine packaging is incomplete (#1073).** Published releases omit
   `astrodeck_native`; native autofocus and guiding need a separate build.
 - **The ASIAIR backend has never touched real hardware.** Written against the
   protocol, tested against a fake.

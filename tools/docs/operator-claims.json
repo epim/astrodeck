@@ -315,7 +315,7 @@
     {
       "id": "OP-020",
       "page": "docs/guide/flows-and-mosaics.md",
-      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)). A connected device alone does not supply that engine.",
+      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)). A connected device alone does not supply that engine.",
       "sources": [
         {
           "path": "server/astrodeck/focus/native.py",
@@ -1727,7 +1727,7 @@
     {
       "id": "OP-083",
       "page": "docs/guide/focus.md",
-      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)). A connected device alone does not supply that engine.",
+      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)). A connected device alone does not supply that engine.",
       "sources": [
         {
           "path": "server/astrodeck/focus/native.py",
@@ -1919,7 +1919,7 @@
     {
       "id": "OP-092",
       "page": "docs/guide/guiding.md",
-      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)). A connected device alone does not supply that engine.",
+      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)). A connected device alone does not supply that engine.",
       "sources": [
         {
           "path": "server/astrodeck/focus/native.py",
@@ -2823,7 +2823,7 @@
     {
       "id": "OP-140",
       "page": "docs/guide/unattended-nights.md",
-      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)). A connected device alone does not supply that engine.",
+      "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)). A connected device alone does not supply that engine.",
       "sources": [
         {
           "path": "server/astrodeck/focus/native.py",

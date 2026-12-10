@@ -149,7 +149,7 @@ screen attached.
 ## Known limits
 
 Native guiding and native autofocus require `astrodeck_native`, which
-published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)).
+published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)).
 ASTAP and its star database are a separate installation. An Orange Pi
 running AstroDeck is not, by itself, evidence that either is present.
 

@@ -24,7 +24,7 @@ Follow [equipment and profiles](equipment-and-profiles.md) to assign roles and c
 
 The native ZWO AM5 family driver uses USB serial; the recorded native movement/tracking check names an AM5N. Native ZWO cameras use ASICamera2, but native cooler and anti-dew controls are not implemented. The Player One adapter implements cooling and dew controls when the camera reports those capabilities. See the [hardware evidence and limits](https://epim.github.io/astrodeck/hardware.html).
 
-Install ASTAP and its star database separately for standalone solving. Native guiding and native autofocus also need `astrodeck_native`; that extension is not in published releases yet (#630). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. Check the selected provider in the UI.
+Install ASTAP and its star database separately for standalone solving. Native guiding and native autofocus also need `astrodeck_native`; that extension is not in published releases yet (#1073). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. Check the selected provider in the UI.
 
 ## 4. Save and reconnect
 

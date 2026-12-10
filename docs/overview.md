@@ -26,7 +26,7 @@ Choose standalone native or ASCOM Alpaca control, a NINA Advanced API bridge, or
 
 ### Be specific about what is installed
 
-Native guiding and native autofocus depend on `astrodeck_native`, which published releases do not yet package (#630). Standalone ASTAP solving needs a separate executable and star database. The Atlas has an offline schematic sky; survey tiles can be fetched for personal use, but AstroDeck distributes none.
+Native guiding and native autofocus depend on `astrodeck_native`, which published releases do not yet package (#1073). Standalone ASTAP solving needs a separate executable and star database. The Atlas has an offline schematic sky; survey tiles can be fetched for personal use, but AstroDeck distributes none.
 
 <a id="the-big-picture"></a>
 
