@@ -64,6 +64,10 @@ export const MANUAL_STOP_NOTE =
  *  rather than animating a percentage nobody measured (deviation D6). */
 const DOWNLOAD_NOTE_MS = 3000;
 
+/** Why REFOCUS is locked while a request is owed. */
+export const REFOCUS_PENDING_REASON =
+  "A refocus is already asked for - the run does it at its next frame boundary.";
+
 const LIVE_STATES = new Set(["running", "holding", "paused", "aborting"]);
 
 export function RunControls({ size = "lg" }: { size?: "lg" | "md" }): JSX.Element {
@@ -134,6 +138,25 @@ export function RunControls({ size = "lg" }: { size?: "lg" | "md" }): JSX.Elemen
   const pausing = paused && sub.remainingS != null;
 
   const lockedReason = canControl ? null : RUN_CONTROL_REASON;
+
+  // REFOCUS NOW (#1460). The run serves it with its own autofocus at its next
+  // frame boundary (a paused run: right after Resume), so the camera, the wheel
+  // and the guider stay with one owner. Offered only where it can work: a live
+  // run, not a teardown, and a focuser on the rig. A request already owed locks
+  // the button and says so, instead of queueing a second sweep.
+  const hasFocuser = useStore((s) => !!s.status?.connected?.focuser);
+  const canRefocus = running && !serverAborting && hasFocuser;
+  const refocusPending = seq.refocus_pending === true;
+  const refocusLock = lockedReason
+    ?? (refocusPending ? REFOCUS_PENDING_REASON : null);
+  const doRefocus = () => {
+    void sendControl("Refocus", "/api/sequence/refocus", {
+      title: "Refocus requested",
+      detail: paused
+        ? "The run refocuses as soon as it is resumed, before its next frame."
+        : "The run refocuses at its next frame boundary.",
+    }, { refusalDetail: true });
+  };
 
   const doPause = () => {
     void sendControl("Pause", "/api/sequence/pause", {
@@ -258,6 +281,20 @@ export function RunControls({ size = "lg" }: { size?: "lg" | "md" }): JSX.Elemen
       {/* A finished run keeps FILES and SAVE STACK - the frames are still there
           and still worth having - but PAUSE and STOP would be controls for a rig
           that has already stopped. */}
+      {canRefocus && (
+        <ActionButton
+          kind="secondary"
+          size="md"
+          full
+          onPress={doRefocus}
+          lockedReason={refocusLock}
+          onExplain={explainLock}
+          data-testid="now-refocus"
+        >
+          {refocusPending ? "REFOCUS ASKED" : "REFOCUS NOW"}
+        </ActionButton>
+      )}
+
       {running && (
       <div style={{ display: "flex", gap: 8 }}>
         <ActionButton

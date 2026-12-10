@@ -535,7 +535,8 @@ async def test_a_refused_sync_far_off_target_stops_the_loop_with_the_contract_ke
     assert set(result) == {"centered", "error_arcmin", "attempts",
                            "sync_refused", "sync_reply", "sync_reason",
                            "solve_reason", "rotation",
-                           "centring_solve_transient"}, result
+                           "centring_solve_transient",
+                           "first_error_far_off"}, result  # #1448: 150 arcmin
     assert result["centring_solve_transient"] is False
     assert result["centered"] is False
     assert result["sync_refused"] is True
@@ -594,7 +595,8 @@ async def test_an_unverified_sync_far_off_target_stops_the_loop_in_its_own_words
     assert set(result) == {"centered", "error_arcmin", "attempts",
                            "sync_unverified", "sync_reply", "sync_reason",
                            "solve_reason", "rotation",
-                           "centring_solve_transient"}, result
+                           "centring_solve_transient",
+                           "first_error_far_off"}, result  # #1448: 150 arcmin
     assert result["centring_solve_transient"] is False
     assert result["centered"] is False
     assert result["sync_unverified"] is True

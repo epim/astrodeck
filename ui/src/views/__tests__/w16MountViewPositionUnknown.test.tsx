@@ -268,7 +268,8 @@ await testAsync("TRUST POSITION asks first, and a cancel posts nothing", async (
   // #850, the safety rule: a tube that is NOT at home is brought home by eye
   // with a pad key first. A goto now would be aimed from the wrong position, so
   // the dialog never advises one.
-  assert(/anywhere else, cancel and hold a pad key to bring it home by eye first/.test(String(req.body))
+  assert(/Press Home instead if you can: the mount finds its own home sensor/.test(String(req.body))
+    && /anywhere else, cancel and hold a pad key to bring it home by eye first/.test(String(req.body))
     && /aimed from the wrong position/.test(String(req.body))
     && !/plate/i.test(String(req.body)),
     `the confirmation does not send a tube that is not at home home by eye: ${String(req.body)}`);

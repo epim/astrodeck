@@ -15,6 +15,7 @@ import threading
 from typing import Any
 
 from .. import __version__
+from ..native_engine import engine_report
 
 
 class UpdateState:
@@ -99,6 +100,9 @@ class UpdateState:
                 "error": self.error,
                 "last_result": self.last_result,
             }
+        # The Python tree and the native engine are two halves that an update
+        # replaces separately (#1470): say which engine the venv holds.
+        snap["engine"] = engine_report()
         snap.update(gate)
         return snap
 

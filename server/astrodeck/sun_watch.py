@@ -106,6 +106,7 @@ from .aio import reap
 from .catalog.coords import angular_sep_deg, sun_altaz, sun_radec
 from .config import config_store
 from .dawn_park import park_threshold_deg
+from .auto_home import auto_home_if_position_unknown, failed_suffix
 from .devices.base import position_known_for_motion
 from .events import bus
 from .mount_offset import POSITION_UNKNOWN_SAFE_ORDER
@@ -496,8 +497,23 @@ class SunWatch:
             # BEFORE THE LINK CHECK AND THE READ (#888, owner ruling 4B): the
             # blind fallback below would park too, and a park is aimed from
             # the position nobody knows. Synchronous, touches no device.
-            self._position_unknown_tick(cfg)
-            return
+            #
+            # EXCEPT THE MOUNT'S OWN GO-HOME (#1464, item 5): when nothing
+            # else holds the mount, send it once per episode before standing
+            # aside, and if it ends on the home sensor the position is known
+            # and this very tick goes on as a normal one. A failed home says
+            # so in the line below; it is never repeated for this latch.
+            failed_note = ""
+            if self._hands_off_reason(cfg) is None:
+                result = await auto_home_if_position_unknown(
+                    self.hub, who="sun watch",
+                    reason="the mount lost its position, a power loss or a "
+                           "reset",
+                    cfg=cfg)
+                failed_note = failed_suffix(result)
+            if not position_known_for_motion(self.hub, tel):
+                self._position_unknown_tick(cfg, failed_note)
+                return
         if self._unknown_since is not None:
             # Trust position (or a sync proved away from the pole) cleared
             # it: the normal net resumes on this very tick, its hold latch
@@ -651,6 +667,14 @@ class SunWatch:
             return None
         if loud:
             bus.log("error", f"SUN WATCH: {approach}. Parking now.", "safety")
+            if self._run_is_paused():
+                # Said with an alert, as the dawn park does (#1438): an operator
+                # who paused to put hands on the rig is told why the mount moved.
+                bus.log_with_alert(
+                    "warning",
+                    "sun watch: a sequence run is PAUSED, which owns no aborts "
+                    "while it waits — parking anyway rather than leaving the "
+                    "tube in the Sun's cone", "safety")
         try:
             # The same discipline as dawn park and every other park path: bump
             # the motion fence so anything that slipped in behind the checks
@@ -851,7 +875,15 @@ class SunWatch:
         hold here is logged at warning, because unlike a dawn that the engine
         genuinely owns, nothing else in the codebase is watching this."""
         eng = self.engine
-        if eng is not None and getattr(eng, "running", False):
+        if (eng is not None and getattr(eng, "running", False)
+                and not getattr(eng, "paused", False)):
+            # A PAUSED RUN OWNS NO ABORTS (#1438). ``running`` stays True across
+            # a pause, but a paused run waits at ``_checkpoint``, above its stop
+            # boundary, its safety gate and its frame alerts, so the guards this
+            # veto defers to are asleep until somebody resumes it. The dawn park
+            # lost the same veto on 2026-09-11 (aeb2a038). Said at park time by
+            # ``_run_is_paused``, which ``_park`` reads, rather than here: this
+            # is asked every tick, including ticks that park nothing.
             return ("a sequence run is in progress and owns its own aborts — "
                     "racing it would be worse than waiting")
         lanes = self._busy_lanes()
@@ -860,6 +892,12 @@ class SunWatch:
             return (f"the rig is busy ({', '.join(moving)}) — that is a person "
                     f"or a job with its hands on the mount")
         return None
+
+    def _run_is_paused(self) -> bool:
+        """True while a sequence run exists and is paused (#1438)."""
+        eng = self.engine
+        return bool(eng is not None and getattr(eng, "running", False)
+                    and getattr(eng, "paused", False))
 
     def _busy_lanes(self) -> set[str]:
         """The rig's own list of long operations in flight. Read through
@@ -1061,7 +1099,7 @@ class SunWatch:
                     "being moved, so it cannot be projected from")
         return ""
 
-    def _position_unknown_tick(self, cfg) -> None:
+    def _position_unknown_tick(self, cfg, failed_note: str = "") -> None:
         """One tick while the rig's position latch is set (#888, OWNER RULING
         4B, 2026-10-09).
 
@@ -1123,15 +1161,19 @@ class SunWatch:
             self._unknown_daylight_ticks = 0
         if verdict is not None and not verdict[0]:
             self._unknown_daylight_ticks = 0
-            self._hold(POSITION_UNKNOWN_NIGHT_HOLD, None, site_derived=True)
+            self._hold(POSITION_UNKNOWN_NIGHT_HOLD + failed_note, None,
+                       site_derived=True)
             return
         n = self._unknown_daylight_ticks
         self._unknown_daylight_ticks = n + 1
         if n % BLIND_LOG_EVERY == 0:
             if verdict is None:
-                bus.log("warning", POSITION_UNKNOWN_SUN_UNKNOWN, "safety")
+                bus.log("warning", POSITION_UNKNOWN_SUN_UNKNOWN + failed_note,
+                        "safety")
             else:
-                bus.log_with_alert("error", POSITION_UNKNOWN_DAYLIGHT, "safety")
+                bus.log_with_alert("error",
+                                   POSITION_UNKNOWN_DAYLIGHT + failed_note,
+                                   "safety")
 
     def _latched_at_park(self, tel, cfg) -> bool:
         """The one gate, asked again at the park itself (#888, owner ruling

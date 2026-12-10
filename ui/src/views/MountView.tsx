@@ -514,20 +514,24 @@ export default function MountView() {
                   //
                   // …and while ANY motion holds the shared lane, ours or not.
                   // Home is not an abort — Park is, which is why Park stays live
-                  // below and this does not. `find_home()` is unpark → park →
-                  // unpark, so a replace=True cancel landing mid-sequence leaves
-                  // the mount PARKED: the button looks like it worked and the
-                  // next slew is refused, which is the exact trap that function's
-                  // own docstring says it exists to avoid.
+                  // below and this does not. `find_home()` unparks, sends the
+                  // mount's own go-home (`:hC#`, #1464) and waits for its home
+                  // sensor, so a replace=True cancel landing mid-sequence
+                  // leaves the mount stopped short of home, unparked or not:
+                  // the button looks like it worked and the position is still
+                  // unknown.
                   disabled={!canMount || homing || laneBusy || !!m?.slewing}
                   aria-busy={homing || undefined}
                   title={homing
                     ? "On its way home — pressing again would cancel this and start over"
                     : (laneBusy || m?.slewing)
                       ? "The mount is already moving — Home comes back when it stops. "
-                        + "Homing unparks, walks to the sensor and unparks again, and "
-                        + "interrupting that can leave the mount parked."
-                      : "Slew to the mount's home position and leave it ready to use"}
+                        + "Homing unparks, sends the mount's own go-home (:hC#) and waits "
+                        + "for its home sensor, and interrupting that can leave the mount "
+                        + "stopped short of home."
+                      : "Send the mount's own go-home (:hC#). It finds its home sensor, "
+                        + "ends unparked and ready, and works even when the mount does "
+                        + "not know where it points."}
                   onClick={() => void runMotion("home", undefined, "/api/mount/home")}
                 >
                   {homing ? "Homing…" : "Home"}

@@ -19,8 +19,10 @@ WHAT IT DOES NOW.
   closes the dark window, or the target's own stop). When every candidate the
   resume could still run is set, ``_recover`` refuses in words before it
   touches a device, and ``tick`` says so once and makes no further attempt
-  for that session that night. A target below its floor and RISING keeps the
-  ten minute retry and its words.
+  for that session that night. A target below its floor and RISING towards a
+  floor it does reach before dawn keeps the ten minute retry and its words; one
+  that is rising and does NOT reach it before dawn ends the attempts too, in
+  words of its own (#1455, ``test_w18_2_resume_arm_reach.py``).
 * One panel setting does not end the night while another can still run: the
   ladder re-centres on the panel that can.
 * A refusal over several candidates says how many of them were below their
@@ -691,23 +693,21 @@ async def test_the_delay_does_not_survive_the_next_run(rig):
 
 # ------------- (4) the three conditions of "set" are each needed, one by one
 
-async def test_a_rising_target_that_misses_its_floor_before_dawn_is_not_set(
+async def test_a_rising_target_that_misses_its_floor_before_dawn_ends_the_night(
         rig):
     """Below its floor, RISING, and the floor is not reached before the night
     ends (sampled every ten minutes to dawn: every altitude stays under it).
-    It has not set, so the words "has set" would be wrong: the ten minute
-    retry goes on with today's words and nothing says the night is over.
+    It has not set, so the words "has set" would be wrong, but it cannot run
+    tonight either, so (#1455) the arm says so once, in words that name what
+    is true of it, and makes no attempt: no ten minute retry.
 
-    This is the case the falling condition alone answers: the third
-    condition (no return before dawn) is true here too.
+    This was ``..._is_not_set`` and pinned the retry; the expectation is
+    turned round on purpose.
 
-    RED under mutant "no falling test" (``if ahead is None or ahead >= alt:``
-    made ``if ahead is None:``), which ends the night at the first tick
-    (observed verbatim):
-
-            assert len(held) == 3, held
-        E   AssertionError: []
-        E   assert 0 == 3
+    RED under mutant "a rising target is never out of reach"
+    (``floor_outlook`` answering None where it answered ``OUTLOOK_UNREACHED``),
+    which keeps the ten minute retries: the first assertion on the line said
+    fails.
     """
     site = rig.hub.site
 
@@ -727,15 +727,12 @@ async def test_a_rising_target_that_misses_its_floor_before_dawn_is_not_set(
 
     await rig.tick_through(t, 20 * 60.0)
 
-    held = _held_floor(rig)
-    assert len(held) == 3, held
-    dash = chr(0x2014)
-    assert all(m == f"auto-resume held: Cygnus is below its start floor; not "
-                    f"slewing yet {dash} retrying in 10 min"
-               for m in held), held
+    said = _said(rig, "does not reach its floor tonight", "warning")
+    assert len(said) == 1, said
+    assert not _held_floor(rig) and not _said(rig, "retrying in")
     assert not _said(rig, "has set") and not _said(rig, "have set")
     assert rig.gotos == [] and rig.starts == [], _moved(rig)
-    assert rig.arm.hold["retry_at"] is not None, rig.arm.hold
+    assert rig.arm.hold["retry_at"] is None, rig.arm.hold
 
 
 async def test_a_falling_target_that_comes_back_before_dawn_is_not_set(rig):

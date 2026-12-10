@@ -593,7 +593,9 @@ async def test_the_strings_keep_the_rules(name, bus_lines):
     unknown = [m for _l, m, _s in bus_lines[before:]]
     assert len(unknown) == 1, unknown
     assert "then Trust position." in shown_whole(unknown[0]), unknown[0]
-    assert unknown[0].index("Trust position") < 60, unknown[0]
+    # The action leads the line (#1464: Home first, then Trust position).
+    assert unknown[0].index("Press Home") < 60, unknown[0]
+    assert unknown[0].index("Trust position") < 100, unknown[0]
     for word in ("goto", "slew", "go to"):
         assert word not in unknown[0].lower(), unknown[0]
     lines += [m for _l, m, _s in bus_lines]

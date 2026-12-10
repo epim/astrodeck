@@ -116,6 +116,12 @@ close is the info line above. One target that can still run, a panel above its
 floor or one rising towards it, keeps the ladder going as before, and a
 refusal over several targets says how many were below their floors.
 
+A TARGET THAT WILL NOT REACH ITS FLOOR IS NOT WAITED FOR EITHER (#1455). One
+that is still RISING and finds no crossing of its floor before tonight ends
+(``floor_outlook``) cannot run tonight any more than one that set: the
+attempts end, the wind-down may warm the camera (``spent_tonight``), and the
+words say it does not reach its floor tonight, not that it set.
+
 A RUN THAT STOPPED UNSAFE IS NOT RESUMED INTO THE SAME SKY (#1308). The first
 attempt after a stop the armed session records as ``unsafe`` (its
 ``last_stop``, written by the engine's finalize with the kind of stop and the
@@ -139,6 +145,8 @@ import traceback
 from typing import NamedTuple
 
 from ..aio import reap
+from ..auto_home import (AutoHomeResult, auto_home_if_position_unknown,
+                         failed_suffix)
 from ..config import config_store
 from ..devices.base import (DomePolicy, GotoRefused, SyncRefused,
                             SyncUnverified, quotable_sync_reply,
@@ -189,6 +197,36 @@ _NO_LIGHT_BASIS = {
     SELF_SHOT: "a frame it shot itself at the camera's shortest exposure",
     EXPLICIT: "a reference it was handed",
 }
+
+#: HOW OLD AN ARM MAY BE, ACROSS A SERVER START, BEFORE IT NEEDS THE OPERATOR
+#: (#1448): seven days. On 2026-12-07 an arm last written on 2026-11-12 started
+#: itself 14 minutes after an unplanned boot, with the owner at the mount
+#: aligning it. An arm is an instruction from the night it was written, and a
+#: server that has just started cannot tell that the operator still means it
+#: after this long. Measured from the session file's last write
+#: (``updated_ts``, which every save and every PATCH of the session moves) to
+#: the moment this server started, so an arm that has simply sat through a
+#: week of cloud in a server that stayed up is not touched: only one that
+#: crosses a start, after a quiet week, waits to be confirmed.
+STALE_ARM_S = 7 * 86400.0
+
+#: When this server process started, in wall time (#1448): the moment this
+#: module was imported, which is the start of the server. ``ResumeArm._born``
+#: begins as this, and ``resume_expected_tonight`` asks the same question of
+#: it, so the arm and the end-of-run wind-down agree on a stale arm.
+SERVER_STARTED = time.time()
+
+
+def stale_arm_days(session: Session, born: float) -> float | None:
+    """How many days the arm of ``session`` is older than a server that
+    started at ``born`` when that is past ``STALE_ARM_S``, else None (#1448).
+    The one reading of the rule, for ``ResumeArm.stale_arm`` and
+    ``resume_expected_tonight``."""
+    ts = float(getattr(session, "updated_ts", 0.0) or 0.0)
+    if ts <= 0.0:
+        return None
+    age = born - ts
+    return age / 86400.0 if age > STALE_ARM_S else None
 
 #: Consecutive crashes of ONE session before auto-resume stops trying and stows
 #: the rig. Three, because two is inside the range of genuinely transient faults
@@ -310,6 +348,14 @@ REFUSED_SYNC_UNVERIFIED_RECENTRE_WORDS = (
     "re-centering: "
     + SOLVE_REASON_SYNC_UNVERIFIED)
 
+#: Said beside a re-centre hold, and once as a warning, when the FIRST centring
+#: error of the resume was beyond any centring tolerance
+#: (``hub.CENTERING_FAR_OFF_ARCMIN``, #1448). Words only: no figure of the
+#: pointing goes in, because an angle off a known target is a site oracle.
+FAR_OFF_POLE_WORDS = ("the first centring error was far larger than a mount "
+                      "aligned on the pole makes, so the mount may be far "
+                      "off the pole: check polar alignment")
+
 #: Exception types that, out of the blind solve, are a fault in this
 #: program's own code, not the sky, the optics, the camera or the mount
 #: (#866): a stub or caller missing a keyword (the #850 round-3 run held 54
@@ -343,17 +389,19 @@ SOLVE_SOFTWARE_FAULT_WORDS = (
     "the resume ladder hit a software fault in the blind solve, not a "
     "sky or optics issue; not slewing: report it as a bug")
 
-#: THE SAFE ORDER, AND NO GOTO (the SAFETY RULE; #867): Trust position if
-#: the tube really is at home; otherwise bring it home by eye with a pad key,
-#: then Trust it. It leads the "auto-resume held: ..." line and each hold's
+#: THE SAFE ORDER, AND NO GOTO (the SAFETY RULE; #867): press Home first
+#: (the AM5's own sensor, #1464, never aimed from the believed position); if
+#: that fails, Trust position if the tube really is at home; otherwise bring
+#: it home by eye with a pad key, then Trust it. It leads the "auto-resume held: ..." line and each hold's
 #: cause comes after (it used to have to end inside the UI's 137-char cut; the
 #: budget is 400 since #792). Fixed words, no figures, so a hold keeps its
 #: ``since``. Named outside the ``REFUSED_SYNC_*_WORDS`` family on purpose:
 #: those carry "the mount refused the sync" up front, and these put the action
 #: first.
 _POSITION_UNKNOWN_ACTION = (
-    "not slewing, position unknown: tube at home, Trust position; else "
-    "bring it home by eye with a pad key, then Trust it.")
+    "not slewing, position unknown: press Home; if that fails, tube at "
+    "home, Trust position; else bring it home by eye with a pad key, then "
+    "Trust it.")
 
 #: The hold when the mount refused the blind solve's sync within
 #: RECOVERY_REFUSED_SYNC_MAX_DEG of the solved field but its driver says its
@@ -495,6 +543,8 @@ RECOVERY_AF_BINNING = 2
 #: order (#220). "starting" covers the moment between the tick raising
 #: ``recovering`` and the ladder's first step. "autofocus" is also reached
 #: after "recentre", when the sweep waited for the mount to track (#1361).
+#: The automatic go-home of a mount whose position is unknown (#1464) runs
+#: inside "solve" (the pointing step), which is when it is reported.
 #:
 #: WORDS, NEVER NUMBERS. ``GET /api/sequence/resume-arm`` is CAP_VIEW_STATUS,
 #: which a viewer holds, and a step that carried the target's altitude or the
@@ -518,6 +568,19 @@ LADDER_STEPS = ("starting", "safety", "focus", "autofocus", "solve", "limits",
 #: moment later; a longer one only keeps the operator's request open on a
 #: link that is not answering. Read at call time, so a test can shrink it.
 LADDER_STOP_WAIT_S = 35.0
+
+#: THE LADDER WAITS FOR AN OPERATOR WHO HAS THE MOUNT (#1445). The lanes an
+#: operator's polar alignment and goto/home/park hold on the hub. A three-point
+#: alignment is invalidated by anything that slews or syncs between its points,
+#: and on 2026-12-07 the ladder's blind solve SYNCED the mount between points 1
+#: and 2 of a live alignment. So before each step that slews or syncs, the
+#: ladder asks whether one of these is live, and waits, saying why. Read at call
+#: time, so a test can shrink the two numbers.
+LADDER_OPERATOR_LANES = ("polar", "goto")
+LADDER_MOUNT_WAIT_POLL_S = 2.0
+#: How long the ladder waits before it holds (and the caller's ten-minute retry
+#: follows): longer than an alignment (about two minutes) and a slew.
+LADDER_MOUNT_WAIT_MAX_S = 900.0
 
 
 def window_open(session: Session, site, twilight_deg: float, now: float) -> bool:
@@ -593,6 +656,11 @@ def resume_expected_tonight(hub, now: float | None = None) -> Session | None:
         return None
     if armed is None:
         return None
+    # AN ARM THE TICK IS HOLDING FOR THE OPERATOR IS NOT EXPECTED (#1448):
+    # ``ResumeArm.tick`` starts nothing for a stale arm, so the wind-down must
+    # not hold the cooler cold for a resume that will not come.
+    if stale_arm_days(armed, SERVER_STARTED) is not None:
+        return None
     from ..site_gate import site_is_set
     site = getattr(hub, "site", None) or {}
     if not site_is_set(site):
@@ -654,21 +722,34 @@ UNSAFE_STOP_WAIT_WORDS = ("the run stopped as unsafe, so auto-resume waits "
 NO_WAIT_STOP_KINDS = frozenset({STOP_LINK})
 
 
-def set_for_tonight_words(candidates: list[Target]) -> str:
-    """The refusal when EVERY target the resume could still run has set below
-    its start floor and cannot come back above it tonight (#1308). Words
-    only, like every reason ``_recover`` returns (#233): "has set" is a fact
-    about the sky that the line's appearance already tells, and neither an
-    altitude nor an angle stands in it. One target is named; several are
-    counted, and the one that would have run next is named, so the line
-    says what was checked and not only the panel it happens to print."""
+def set_for_tonight_words(candidates: list[Target],
+                          all_set: bool = True) -> str:
+    """The refusal when EVERY target the resume could still run is out of
+    reach of its start floor for tonight (#1308). Words only, like every
+    reason ``_recover`` returns (#233): "has set" is a fact about the sky that
+    the line's appearance already tells, and neither an altitude nor an angle
+    stands in it. One target is named; several are counted, and the one that
+    would have run next is named, so the line says what was checked and not
+    only the panel it happens to print.
+
+    ``all_set`` False is the case where at least one candidate is still
+    RISING and will not reach its floor before tonight ends (#1455): "has
+    set" would be wrong for it, so the words say it does not reach the floor
+    tonight, and the attempts end the same way."""
     first = candidates[0].name
-    if len(candidates) == 1:
-        return (f"{first} has set below its floor for tonight, so "
+    if all_set:
+        if len(candidates) == 1:
+            return (f"{first} has set below its floor for tonight, so "
+                    f"auto-resume stops trying until the next night")
+        return (f"all {len(candidates)} remaining targets have set below "
+                f"their floors for tonight ({first} was next), so "
                 f"auto-resume stops trying until the next night")
-    return (f"all {len(candidates)} remaining targets have set below their "
-            f"floors for tonight ({first} was next), so auto-resume stops "
-            f"trying until the next night")
+    if len(candidates) == 1:
+        return (f"{first} does not reach its floor tonight, so auto-resume "
+                f"stops trying until the next night")
+    return (f"none of the {len(candidates)} remaining targets reaches its "
+            f"floor tonight ({first} was next), so auto-resume stops trying "
+            f"until the next night")
 
 
 def _owes(target: Target, remaining: dict[str, int]) -> bool:
@@ -897,7 +978,7 @@ def _past_meridian_first(panels: list[Target], site,
 
 
 def _gating_state(target: Target, site, twilight_deg: float,
-                  now: float) -> str:
+                  now: float, *, never_attempted: bool = False) -> str:
     """``schedule.gating_status``'s state for ``target`` at ``now``, the
     window resolved at ``now`` as the run resolves and freezes it at its
     start, which follows the ladder within moments.
@@ -915,7 +996,22 @@ def _gating_state(target: Target, site, twilight_deg: float,
     with the except narrowed to ``except ZeroDivisionError`` on a byte
     backup — all 366 still passed, through ``site_lat_lon``'s ``None``
     instead of the catch. Removed rather than kept defensive, because a
-    branch no test can reach is a branch nobody will notice rot."""
+    branch no test can reach is a branch nobody will notice rot.
+
+    A TARGET NEVER ATTEMPTED HAS NO ``max_run_min`` CAP YET (#164, #1454).
+    ``gating_status`` resolves the window with the cap anchored at the
+    window's own start, which for a ``start_mode`` of "now" or a dusk long
+    past is a cap already spent, so a capped target the run has not touched
+    was dropped as ``window_closed`` or ``never_rises``. The engine anchors
+    the cap at a target's first attempt; with ``never_attempted`` the window
+    is resolved the same way (``max_run_from=None``: only the dawn or clock
+    stop applies). A target that has run, or any target without a cap, is
+    asked exactly as before."""
+    if never_attempted and getattr(target.schedule, "max_run_min", 0):
+        window = schedule.resolve_window(target.schedule, site, twilight_deg,
+                                         now, max_run_from=None)
+        return schedule.gating_status(target, site, twilight_deg, now,
+                                      window=window)["state"]
     return schedule.gating_status(target, site, twilight_deg, now)["state"]
 
 
@@ -991,7 +1087,10 @@ def recentre_candidates(session: Session, night: str,
         if not gate:
             return "ready"
         if t.id not in states:
-            states[t.id] = _gating_state(t, site, twilight_deg, now)
+            # NEVER ATTEMPTED = no frame of it in the ledger (#164).
+            states[t.id] = _gating_state(
+                t, site, twilight_deg, now,
+                never_attempted=t.id not in last_ts)
         return states[t.id]
 
     plan = session.plan
@@ -1143,9 +1242,66 @@ def end_of_tonight(target: Target, site, twilight_deg: float,
     if night is None:
         return None
     end = night[1]
+    # NO ``max_run_min`` ANCHOR (#1454). The default anchors the cap at the
+    # window's own start, which for ``start_mode="now"`` is NOW: a target never
+    # yet attempted would then end tonight at now + its cap and read as spent
+    # when it comes back above its floor a minute after. ``resolve_window``'s
+    # own ruling (#164) is that a target never attempted has no cap yet, only
+    # its dawn or clock stop; ``max_run_from=None`` asks exactly that.
     own_stop = schedule.resolve_window(target.schedule, site, twilight_deg,
-                                       now)[1]
+                                       now, max_run_from=None)[1]
     return end if own_stop is None else min(end, own_stop)
+
+
+#: The two ways a target below its start floor can be out of reach for the
+#: rest of tonight (``floor_outlook``): it has SET (falling, and not back at
+#: the floor before tonight ends), or it is still RISING and will not get there
+#: before tonight ends (#1455).
+OUTLOOK_SET = "set"
+OUTLOOK_UNREACHED = "unreached"
+
+
+def floor_outlook(target: Target, site, twilight_deg: float,
+                  now: float) -> str | None:
+    """Can ``target`` reach its start floor before tonight ends (#1455)?
+
+    ONE QUESTION for the arm's attempts, ``spent_tonight`` and the hold's
+    ``site_detail`` note: is the target below the floor its plan asks for, and
+    does the scheduler's own gate-crossing search (``_time_to_gate``) find no
+    crossing over the rest of the night (``end_of_tonight``)?
+
+    Answers ``OUTLOOK_SET`` when it is also falling (altitude ten minutes on
+    is lower), ``OUTLOOK_UNREACHED`` when it is rising or level, and None
+    when it can still run: above its floor, or back at it before tonight
+    ends. The altitude ten minutes on tells the two apart for WORDS only; the
+    end of the attempts does not depend on it.
+
+    NOBODY CAN SAY IS NOT OUT OF REACH, as in the floor check of ``_recover``
+    (#121): no floor, an unset site, an altitude that cannot be computed or a
+    night that cannot be placed all answer None, so the refusal that follows
+    is today's.
+    """
+    floor = float(getattr(getattr(target, "schedule", None),
+                          "min_altitude_deg", 0.0) or 0.0)
+    if floor <= 0:
+        return None
+    from ..site_gate import site_lat_lon
+    from .engine import _frame_altitude
+    latlon = site_lat_lon(site)
+    if latlon is None:
+        return None
+    alt = _frame_altitude(target, site, now)
+    if alt is None or alt >= floor:
+        return None
+    end = end_of_tonight(target, site, twilight_deg, now)
+    if end is None:
+        return None
+    if schedule._time_to_gate(target, *latlon, floor, now, end) is not None:
+        return None
+    ahead = _frame_altitude(target, site, now + _SET_LOOKAHEAD_S)
+    if ahead is None:
+        return None
+    return OUTLOOK_SET if ahead < alt else OUTLOOK_UNREACHED
 
 
 def has_set_for_tonight(target: Target, site, twilight_deg: float,
@@ -1153,46 +1309,29 @@ def has_set_for_tonight(target: Target, site, twilight_deg: float,
     """Has ``target`` set below its start floor for tonight (#1308)?
 
     All three: it is below the floor its plan asks for, it is falling, and it
-    does not climb back to that floor before tonight ends. Rising and setting
-    are told apart by the altitude ten minutes on, and "cannot come back" by
-    the scheduler's own gate-crossing search (``_time_to_gate``) over the rest
-    of the night (``end_of_tonight``). A target that is rising keeps today's
-    ten minute retry even if the floor is not reached before dawn: it has not
-    set, and the words would be wrong.
+    does not climb back to that floor before tonight ends
+    (``floor_outlook`` is ``OUTLOOK_SET``). A target that is RISING and will
+    not reach its floor before dawn has not set, and the words would be wrong
+    for it; it is ``OUTLOOK_UNREACHED`` and ends the attempts all the same
+    (``every_candidate_out_of_reach``, #1455).
 
     NOBODY CAN SAY IS NOT SET, as in the floor check of ``_recover`` (#121): no
     floor, an unset site, an altitude that cannot be computed or a night that
     cannot be placed all answer False, so the refusal that follows is today's.
     """
-    floor = float(getattr(getattr(target, "schedule", None),
-                          "min_altitude_deg", 0.0) or 0.0)
-    if floor <= 0:
-        return False
-    from ..site_gate import site_lat_lon
-    from .engine import _frame_altitude
-    latlon = site_lat_lon(site)
-    if latlon is None:
-        return False
-    alt = _frame_altitude(target, site, now)
-    if alt is None or alt >= floor:
-        return False
-    ahead = _frame_altitude(target, site, now + _SET_LOOKAHEAD_S)
-    if ahead is None or ahead >= alt:
-        return False
-    end = end_of_tonight(target, site, twilight_deg, now)
-    if end is None:
-        return False
-    return schedule._time_to_gate(target, *latlon, floor, now, end) is None
+    return floor_outlook(target, site, twilight_deg, now) == OUTLOOK_SET
 
 
 def every_candidate_has_set(candidates: list[Target], site,
                             twilight_deg: float, now: float) -> bool:
-    """True when there is a candidate and every one has set for tonight
-    (``has_set_for_tonight``): the question ``ResumeArm._recover`` ends the
+    """True when there is a candidate and every one is out of reach tonight
+    (``floor_outlook`` says it has set, or is rising and does not get there
+    before tonight ends, #1455): the question ``ResumeArm._recover`` ends the
     night on, asked here by ``spent_tonight`` as well so the two cannot
-    drift (#1352)."""
+    drift (#1352). The name is the #1308 one; the question is wider."""
     return bool(candidates) and all(
-        has_set_for_tonight(c, site, twilight_deg, now) for c in candidates)
+        floor_outlook(c, site, twilight_deg, now) is not None
+        for c in candidates)
 
 
 def _a_centring_set_aside_holds_a_panel(session: Session, site,
@@ -1447,6 +1586,9 @@ class ResumeArm:
         #: ``_ladder_step`` is one of ``LADDER_STEPS``; ``_stop_why`` is the
         #: reason a stop was asked for, or None, and it is what the ladder
         #: reads between steps.
+        #: What step 2.0's automatic home answered in the attempt under way
+        #: (#1464, item 5), or None. ``_with_home_note`` reads it.
+        self._auto_home_result: AutoHomeResult | None = None
         self._ladder: asyncio.Task | None = None
         self._ladder_session: Session | None = None
         self._ladder_step: str | None = None
@@ -1523,6 +1665,13 @@ class ResumeArm:
         #: DUSK window cannot be placed with no site saved (#527): one line
         #: per session, not one per minute (`_dusk_without_a_site`).
         self._dusk_no_site_said: set[str] = set()
+        #: When this arm was made, i.e. when this server started, in wall
+        #: time like a session file's ``updated_ts`` (#1448). ``stale_arm``
+        #: reads it; a test that wants a restart a month later sets it.
+        self._born = SERVER_STARTED
+        #: The sessions already told that a stale arm waits for the
+        #: operator (#1448): one line per session, not one per minute.
+        self._stale_said: set[str] = set()
         #: True when this tick's ``_recover`` refused because every target
         #: it could run has set below its start floor for tonight (#1308).
         #: Set there, cleared by ``tick`` before each ladder, and kept off
@@ -1976,6 +2125,21 @@ class ResumeArm:
         twilight = cfg.safety.twilight_deg if cfg else -12.0
         return window_open(session, self.hub.site, twilight, now)
 
+    def stale_arm(self, session: Session) -> float | None:
+        """How many days older than this server the arm of ``session`` is
+        when that is past ``STALE_ARM_S``, else None (#1448).
+
+        THE ARM IS WHAT WAS LAST WRITTEN, not what was last intended: a file
+        whose ``updated_ts`` is more than a week before this server started
+        has not been touched by a run, a re-arm or an edit since, and the
+        operator who wrote it may not be the one standing at the mount.
+        An arm made or touched after this server started is never stale, so
+        a crash-resume of a live run (its ``boot_sweep`` save is fresh) and a
+        re-arm (``PATCH auto_resume``) both clear it. NOT keyed to an
+        unexpected shutdown: that is the case auto-resume exists for.
+        Words only; the count of days is not a site value."""
+        return stale_arm_days(session, self._born)
+
     def _dusk_without_a_site(self, session: Session) -> str:
         """The names of ``session``'s DUSK-windowed targets, when no site is
         saved and every target it would shoot opens on the Sun (#527); ""
@@ -2090,6 +2254,25 @@ class ResumeArm:
                             f"to resume tonight.", "sequence")
             else:
                 self._quiet_note_for = None
+            return
+        # AN ARM OLDER THAN THIS SERVER BY A WEEK WAITS FOR THE OPERATOR
+        # (#1448). Said once and held on the reason; nothing moves, no retry
+        # is scheduled, and the arm is confirmed by arming the session again
+        # (any save of it moves ``updated_ts``) or by starting the run by hand.
+        # Before the window check so the hold reads the same by day.
+        stale = self.stale_arm(armed)
+        if stale is not None:
+            self._set_hold(armed, f"auto-resume was armed {stale:.0f} days "
+                                  f"before this server started, so it waits "
+                                  f"for you: arm the session again to confirm "
+                                  f"it, or start the run by hand")
+            if armed.id not in self._stale_said:
+                self._stale_said.add(armed.id)
+                bus.log("warning",
+                        f"auto-resume is NOT starting '{armed.name}': it was "
+                        f"armed {stale:.0f} days before this server started "
+                        f"and nobody has touched it since. Arm it again to "
+                        f"confirm, or start the run by hand.", "sequence")
             return
         if not self._window_open(armed, now):
             # A NO-LIGHT SPELL NEVER OUTLIVES THE NIGHT (#251). The optic
@@ -2379,7 +2562,7 @@ class ResumeArm:
         self._recovering = True
         self._ladder = asyncio.ensure_future(self._recover(armed))
         try:
-            refusal = await self._ladder
+            refusal = self._with_home_note(await self._ladder)
         except asyncio.CancelledError:
             # TWO THINGS CANCEL THIS AWAIT, and only one is ours to absorb.
             # ``stop_recovery`` cancels the ladder task alone, and the tick
@@ -2827,6 +3010,17 @@ class ResumeArm:
             bus.log("error", f"could not stow the rig after giving up: {e} — "
                              f"THE MOUNT MAY STILL BE TRACKING", "sequence")
 
+    def _with_home_note(self, reason: str | None) -> str | None:
+        """``reason`` with " Automatic Home failed." added when this attempt's
+        position-unknown home (step 2.0) could not clear the latch and it is
+        still set (#1464, item 5). ``tick`` applies it to the ladder's
+        refusal, so every hold the position-unknown latch causes says so,
+        whichever step produced the words. Words only."""
+        if (reason is not None and failed_suffix(self._auto_home_result)
+                and not self._mount_position_known()):
+            return reason + failed_suffix(self._auto_home_result)
+        return reason
+
     async def _recover(self, session) -> str | None:
         """Re-establish what the rig cannot simply assume after a restart.
 
@@ -2871,6 +3065,7 @@ class ResumeArm:
         from ..devices import fingerprint as _fp
 
         cfg = config_store.cfg()
+        self._auto_home_result = None
 
         # WHAT THE RUN WILL SHOOT TONIGHT, from the ledger alone (#159). Asked
         # first because it touches no device: a session with nothing to shoot
@@ -2907,7 +3102,9 @@ class ResumeArm:
         if every_candidate_has_set(candidates, getattr(self.hub, "site", None),
                                    twilight, now):
             self._ladder_set_tonight = True
-            return set_for_tonight_words(candidates)
+            return set_for_tonight_words(candidates, all(
+                has_set_for_tonight(c, getattr(self.hub, "site", None),
+                                    twilight, now) for c in candidates))
 
         # 0. IS IT SAFE TO BE OUT AT ALL — before anything moves.
         #
@@ -3083,6 +3280,29 @@ class ResumeArm:
         #    exactly the case where moving is a gamble.
         if self._must_stop():
             return None
+        # THE OPERATOR'S MOUNT (#1445): the blind solve syncs and step 3 slews,
+        # and the automatic Home below moves the mount too.
+        waited = await self._wait_for_the_operators_mount("the pointing check")
+        if waited is not None:
+            return None if waited == "stop" else waited
+        if self._must_stop():
+            return None
+        # 2.0 THE MOUNT'S OWN GO-HOME, BEFORE ANY SOLVE OR SLEW (#1464, item 5;
+        #     the owner's ruling of 2026-12-09: a person at the scope after a
+        #     power loss is a defect). Only with the position latch set, only
+        #     if ``safety.auto_home_when_position_unknown`` is on, and once
+        #     per episode (``auto_home``). A home that ends on the mount's
+        #     home sensor clears the latch and the ladder goes on from a known
+        #     position; one that fails leaves it set, and everything below
+        #     holds exactly as it did, with "Automatic Home failed." added.
+        if not self._mount_position_known():
+            self._ladder_step = "solve"
+            self._auto_home_result = await auto_home_if_position_unknown(
+                self.hub, who="auto-resume",
+                reason="the mount lost its position, a power loss or a reset",
+                cfg=cfg)
+            if self._must_stop():
+                return None
         #: True when step 2 did not measure the sky, so step 3's solve at the
         #: target is the first one (and owns the no-light verdict, D).
         unsolved_sky = False
@@ -3498,6 +3718,9 @@ class ResumeArm:
             # follow an operator's stop (#220). A stop that arrives once the
             # goto is under way cancels this await; see ``stop_recovery`` for
             # what that does and does not do to the mount.
+            waited = await self._wait_for_the_operators_mount("the re-centre")
+            if waited is not None:
+                return None if waited == "stop" else waited
             if self._must_stop():
                 return None
             # ASKED AGAIN, ON THE HAZARD'S CLOCK (#867). Step 2 asked the
@@ -3598,12 +3821,22 @@ class ResumeArm:
                 # A solve worked here (a refused sync is a solved field): the
                 # light reached the sensor, which ends a no-light spell.
                 self._ladder_light = "lit"
+            # A FIRST ERROR NO TOLERANCE ACCEPTS SAYS WHERE TO LOOK (#1448):
+            # said once as a warning whatever came of the re-centre, and
+            # added to the two holds below, whose own words name the sync.
+            far_off = (isinstance(centring, dict)
+                       and bool(centring.get("first_error_far_off")))
+            if far_off:
+                bus.log("warning", f"auto-resume: {FAR_OFF_POLE_WORDS}",
+                        "sequence")
             if isinstance(centring, dict) and centring.get("sync_refused"):
                 return await self._recentre_hold(
-                    REFUSED_SYNC_RECENTRE_WORDS, repark)
+                    REFUSED_SYNC_RECENTRE_WORDS
+                    + (f"; {FAR_OFF_POLE_WORDS}" if far_off else ""), repark)
             if isinstance(centring, dict) and centring.get("sync_unverified"):
                 return await self._recentre_hold(
-                    REFUSED_SYNC_UNVERIFIED_RECENTRE_WORDS, repark)
+                    REFUSED_SYNC_UNVERIFIED_RECENTRE_WORDS
+                    + (f"; {FAR_OFF_POLE_WORDS}" if far_off else ""), repark)
             # THE SWEEP THAT WAITED FOR THE MOUNT TO TRACK (#1361), taken
             # here and not earlier: every step-3 hold has returned above, so
             # a ladder that holds at the target never reaches it and never
@@ -3724,6 +3957,44 @@ class ResumeArm:
         """
         return bool(self.engine.running)
 
+    def _operator_mount_lanes(self) -> list[str]:
+        """The operator's mount lanes that are live now (#1445), from the hub's
+        own list (`Hub.busy_lanes`); empty for a hub that has none."""
+        fn = getattr(self.hub, "busy_lanes", None)
+        if not callable(fn):
+            return []
+        try:
+            return [n for n in fn() if n in LADDER_OPERATOR_LANES]
+        except Exception:               # noqa: BLE001 - unreadable is not busy
+            return []
+
+    async def _wait_for_the_operators_mount(self, step: str) -> str | None:
+        """Wait while an operator's alignment, goto or home has the mount, then
+        return None. Returns the string ``"stop"`` when the ladder was asked to
+        stop or a run took over meanwhile, and a sentence for the hold when the
+        mount stayed busy past ``LADDER_MOUNT_WAIT_MAX_S`` (#1445).
+
+        Said once on entry, with the lane, and once when it clears; the caller
+        asks `_must_stop` again straight after, so the no-await rule between
+        that question and the slew still holds."""
+        lanes = self._operator_mount_lanes()
+        if not lanes:
+            return None
+        bus.log("info", f"auto-resume: waiting before {step}: the operator has "
+                        f"the mount ({', '.join(lanes)} is running), and a "
+                        f"slew or sync now would corrupt it", "sequence")
+        polls = max(1, int(LADDER_MOUNT_WAIT_MAX_S / LADDER_MOUNT_WAIT_POLL_S))
+        for _ in range(polls):
+            await asyncio.sleep(LADDER_MOUNT_WAIT_POLL_S)
+            if self._must_stop():
+                return "stop"
+            if not self._operator_mount_lanes():
+                bus.log("info", f"auto-resume: the operator is done with the "
+                                f"mount; carrying on with {step}", "sequence")
+                return None
+        return (f"the operator still has the mount ({', '.join(lanes)}) after "
+                f"waiting {LADDER_MOUNT_WAIT_MAX_S / 60:.0f} min; not moving it")
+
     def _must_stop(self) -> bool:
         """Should the ladder stop before its next step? When an operator
         asked it to (``stop_recovery``, #220) or a run has taken over
@@ -3767,12 +4038,16 @@ class ResumeArm:
             twilight = cfg.safety.twilight_deg if cfg else -12.0
             end = end_of_tonight(target, site, twilight, now)
             eta = schedule._time_to_gate(target, *latlon, floor, now, end)
+            outlook = floor_outlook(target, site, twilight, now)
         except Exception:  # noqa: BLE001 - a missing ETA is not a failure
             return ""
         if eta is None:
             # With no placeable night (end None) the search ran a sidereal
-            # day and found nothing: no note, as before.
-            return (f" (it does not reach {floor:.0f} deg again tonight)"
+            # day and found nothing: no note, as before. "AGAIN" IS FOR A
+            # TARGET THAT HAS BEEN ABOVE ITS FLOOR (#1455): one that is still
+            # rising has not, and does not reach it tonight.
+            word = "" if outlook == OUTLOOK_UNREACHED else " again"
+            return (f" (it does not reach {floor:.0f} deg{word} tonight)"
                     if end is not None else "")
         if eta <= 0:
             return ""

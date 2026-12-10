@@ -80,7 +80,7 @@ from astrodeck.sequence import SequenceEngine
 from astrodeck.sequence.engine import SlewRefused, _frame_altitude
 from astrodeck.sequence.models import (ExposureStep, Schedule, SequencePlan,
                                        Target, TargetGroup)
-from astrodeck.sequence.resume_arm import ResumeArm
+from astrodeck.sequence.resume_arm import ResumeArm, floor_outlook
 from astrodeck.sequence.session import Session, SessionFrame
 
 #: NGC 604 in M33, the target the rig tried to re-centre on at nine degrees
@@ -1047,7 +1047,13 @@ async def test_with_no_shootable_candidate_it_refuses_in_the_first_ones_words(
     assert rig.gotos == [], rig.gotos
 
     rig.refuse.clear()
+    # A CLOCK AT WHICH NGC 604 CAN STILL REACH ITS FLOOR TONIGHT (#1455): a
+    # target rising that never gets there before dawn is out of reach, and
+    # the arm refuses the night in other words, not these.
     t2 = _when(rig.hub.site, (a, 5.0, 20.0), (b, 5.0, 20.0))
+    while floor_outlook(a, rig.hub.site, -12.0, t2) is not None:
+        t2 = _when(rig.hub.site, (a, 5.0, 20.0), (b, 5.0, 20.0),
+                   t0=t2 + 300.0)
     arm2 = rig.arm(t2)
     refusal = await arm2._recover(_session([a, b]))
 

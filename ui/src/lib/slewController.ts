@@ -135,8 +135,11 @@ export function fastestRungIndex(rates: readonly SlewRateOption[]): number {
 // and neither UI gates its goto on it), but it is aimed from the position the
 // mount believes. If the tube is not really at home, the goto lands somewhere
 // unknown, and that is how a tube meets a pier. The safe order is: if the tube
-// really is at home, TRUST POSITION. If it is not, hold a pad key and bring it
-// home by eye first (hold-to-move computes no destination), then TRUST POSITION.
+// really is at home, TRUST POSITION. If it is not, press Home (the AM5 finds its
+// own home sensor, #1464, so Home is not aimed from the believed position and
+// clears the state when it ends on that sensor). Failing that, hold a pad key and
+// bring it home by eye first (hold-to-move computes no destination), then TRUST
+// POSITION.
 // Only after that does going to a target away from the pole, and solving and
 // syncing there, refine the pointing.
 //
@@ -239,9 +242,10 @@ export function believedRaDec(
  *  arrows call them nudges; both are a move measured from the believed position. */
 export const POSITION_UNKNOWN_STEPS_REASON =
   "Steps and nudges are measured from where the mount thinks it points, and it "
-  + "does not know: it is reporting its home position. If the tube really is at "
-  + "home, TRUST POSITION unlocks them. If it is not, hold a pad key to bring it "
-  + "home by eye first, then use TRUST POSITION.";
+  + "does not know: it is reporting its home position. Press Home first: the "
+  + "mount finds its own home sensor, and that unlocks them. If the tube really "
+  + "is at home, TRUST POSITION unlocks them. If it is not, hold a pad key to "
+  + "bring it home by eye first, then use TRUST POSITION.";
 
 /** The note over the pad. Says what the mount is doing (ordinary after any
  *  power-up) and what teaches it where it is. It does not say what the pad
@@ -289,7 +293,8 @@ export const TRUST_POSITION_CONFIRM_BODY =
   "You are saying the tube is physically at the mount's home or park position, "
   + "the one it reports after a power-up. The mount's coordinates are then taken "
   + "as true: moves measured from them unlock, and manual moves check the Sun "
-  + "against them. If the tube is anywhere else, cancel and hold a pad key to "
+  + "against them. Press Home instead if you can: the mount finds its own home "
+  + "sensor. If the tube is anywhere else, cancel and hold a pad key to "
   + "bring it home by eye first: a move to a target now would be aimed from the "
   + "wrong position.";
 export const TRUST_POSITION_CONFIRM_LABEL = "The tube is at home";

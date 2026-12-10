@@ -115,11 +115,13 @@ export const NO_ALIGNMENT_TO_STOP = "No alignment is running - nothing to stop."
 // `position_unknown`, #888) and its refusal advises TRUST POSITION or a pad
 // key. The attestation is hosted HERE, on the sheet that is refused; the pad
 // is one step back on MOUNT, and the way out for a tube that is not at home is
-// a pad key held by eye, never a slew.
+// FIND HOME there (the AM5's own sensor, #1464) and, failing that, a pad key
+// held by eye, never a slew.
 export const POLAR_POSITION_UNKNOWN_NOTE =
   "The mount is reporting its home position, as it does after any power-up or "
   + "reset, so it does not know where the tube points, and every leg of the "
-  + "alignment is aimed from there. If the tube is at its home or park position "
+  + "alignment is aimed from there. Press FIND HOME on MOUNT first: the mount "
+  + "finds its own home sensor. If the tube is at its home or park position "
   + `now, press ${TRUST_POSITION_LABEL}. If it is anywhere else, go back to MOUNT, `
   + `hold a pad key to bring it home by eye, then press ${TRUST_POSITION_LABEL} there.`;
 
