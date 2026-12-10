@@ -13410,11 +13410,15 @@ class SequenceEngine:
                         "sequence")
 
     async def _capture(self, step, target: Target | None, *, exposure_s=None,
-                       save: bool = True) -> dict:
+                       save: bool = True, probe: bool = False) -> dict:
         """Bounded ``hub.capture`` (P0-2). The timeout is exposure-relative: the
         exposure itself plus a generous fixed margin for download/save/detect, so
         a wedged camera/transport can never hang on an unbounded await — it
         escalates through the abort+park path like any other stuck device I/O.
+
+        ``probe`` (#1392) marks a frame taken to be measured, not looked at (a
+        cloud hold's probe, the sky pre-check): ``hub.capture`` keeps it off
+        the preview and the "save last frame" buffer. Only a probe passes it.
 
         ``exposure_s`` overrides ``step.exposure_s`` (PRO-5: a solved flat
         exposure); None keeps the step's fixed exposure (every existing path).
@@ -13448,7 +13452,8 @@ class SequenceEngine:
         info = await _bounded(
             self.hub.capture(exp, step.gain, step.offset, step.binning,
                              save=save, target=target.name if target else "",
-                             frame_type=step.frame_type, **panel_kw),
+                             frame_type=step.frame_type, **panel_kw,
+                             **({"probe": True} if probe else {})),
             budget, f"capture {exp:g}s")
         # AN EXPOSURE THAT RETURNED ENDS A STREAK of transport failures
         # (`_heal_failed_exposure`).
@@ -13500,7 +13505,7 @@ class SequenceEngine:
         for _ in range(FLAT_METER_MAX_S):
             info = await _bounded(
                 self.hub.capture(exp, step.gain, step.offset, step.binning,
-                                 save=False, frame_type="Flat"),
+                                 save=False, frame_type="Flat", probe=True),
                 float(exp) + CAPTURE_MARGIN_S, "flat metering capture")
             med = float(info["stats"]["median"])
             st = solver.update(med)
@@ -18318,7 +18323,7 @@ class SequenceEngine:
             # Match the interrupted light's exposure, gain, binning and filter.
             # A short probe loses faint stars even when the sky has cleared.
             # It is a measurement, not another science frame in the library.
-            info = await self._capture(step, target, save=False)
+            info = await self._capture(step, target, save=False, probe=True)
         except Exception as e:                    # noqa: BLE001 - reported
             cam = self.hub.devices.get("camera")
             if cam is not None and not getattr(cam, "connected", True):
@@ -21552,7 +21557,8 @@ class SequenceEngine:
                         "sequence")
                 self._pre_recovery_blind = True
                 return False
-            info = await self._capture(probe_step, target, save=False)
+            info = await self._capture(probe_step, target, save=False,
+                                       probe=True)
         except SafetyAbort:
             raise
         except Exception as e:                    # noqa: BLE001 - reported

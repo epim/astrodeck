@@ -1265,6 +1265,12 @@ class Hub:
         self.previews: dict[int, PreviewEntry] = {}   # id -> ring slot
         self.preview_thumbs: dict[int, bytes] = {}    # id -> thumb (kept longer)
         self.last_frame = None                  # most recent CameraFrame
+        #: Where the focuser sat when an autofocus last succeeded (#1350,
+        #: #1364): the position this rig was last judged in focus at. In
+        #: memory only (a restart forgets it, and "unknown" is a safe answer:
+        #: ``FrameContext.defocused`` is then False). Written by
+        #: ``note_focus_position``.
+        self.focus_position: int | None = None
         # ONE frame per role, replaced on every capture: a 26 MP uint16 frame
         # is ~50 MB on a Pi, so a queue of them is a queue of out-of-memory
         # kills. The bound is the feature's shape, not a limitation of it -
@@ -4491,8 +4497,16 @@ class Hub:
                       binning: int = 1, save: bool = False, target: str = "",
                       frame_type: str = "Light", request_id: str | None = None,
                       mosaic: str | None = None,
-                      panel: str | None = None) -> dict:
+                      panel: str | None = None,
+                      probe: bool = False) -> dict:
         """Expose one frame, publish it and, with ``save``, write it.
+
+        ``probe`` (#1392) marks a frame taken to be MEASURED, not looked at: a
+        cloud hold's probe, the sky pre-check, a flat-metering trial. It comes
+        back with its statistics, star count and cloud verdict like any frame,
+        but it is not published as a preview, does not take the preview ring's
+        or the live stack's place, and does not become the frame "save last
+        frame" would write. It is never saved, so ``save`` with it is an error.
 
         ``mosaic`` and ``panel`` say that the frame is a mosaic panel (#189
         U-08): ``mosaic`` is ``naming.mosaic_label(group.name, group.id)`` and
@@ -4500,6 +4514,8 @@ class Hub:
         ``MOSAIC`` and ``PANEL`` cards and the ``$$PANEL$$`` token. Unset (the
         default, and every caller but a mosaic's), the frame's header and path
         are exactly what they always were."""
+        if probe and save:
+            raise ValueError("a probe frame is a measurement and is never saved")
         cam: Camera = self.require("camera")
         # Serialize the exposure against every other capture path (loop / single /
         # autofocus / sequence / solve) so two coroutines can't poll the shared
@@ -4549,7 +4565,7 @@ class Hub:
         # expose() and the frame already carries its saved_path.
         local_save_path: Path | None = None
         snap: CaptureSnapshot | None = None
-        if not remote_save:
+        if not remote_save and not probe:
             # THE RIG, READ ONCE, ON THE EXPOSURE'S OWN TIMELINE - for the
             # unsaved frame as well, because that is the frame
             # ``promote_last_frame`` may be asked to write minutes and one slew
@@ -4571,8 +4587,10 @@ class Hub:
         if save and snap is not None:
             local_save_path = await self._save_captured_frame(frame, snap)
 
-        info = await self._publish_preview(frame, wheel_slot=wheel_slot,
-                                          **({"capture_request_id": request_id} if request_id else {}))
+        info = await self._publish_preview(
+            frame, wheel_slot=wheel_slot,
+            **({"capture_request_id": request_id} if request_id else {}),
+            **({"probe": True} if probe else {}))
         if save and isinstance(info, dict):
             # UX #1: hand the RESOLVED filter (same value the FITS card carries)
             # back to the caller. The sequence engine records THIS, not the plan's
@@ -5536,9 +5554,18 @@ class Hub:
 
     async def _publish_preview(self, frame, *,
                                wheel_slot: int | None = ...,
-                               capture_request_id: str | None = None) -> dict:
+                               capture_request_id: str | None = None,
+                               probe: bool = False) -> dict:
         """Build + publish the ``preview`` event = the PreviewInfo contract
         (live-preview spec §4.5/§6). Two corrected paths:
+
+        ``probe`` (#1392): the frame is a measurement, not a picture (a cloud
+        hold's probe, the sky pre-check, a flat-metering trial). It is judged
+        exactly as any frame is (statistics, star count, HFR, the cloud
+        verdict) but never reaches the operator: no ``preview`` event, no entry
+        in the preview ring, no live-stack sub, and none of the encodes (JPEG,
+        PNG, thumbnail, histograms), which are what a probe's only reader
+        never looks at. ``info["id"]`` is None, and ``info["probe"]`` is True.
 
         * **NINA** — pre-rendered (auto-stretched) JPEG used verbatim; histogram
           is display-domain (``data_is_linear=False``); no lossless/linear
@@ -5547,8 +5574,11 @@ class Hub:
           AND the star overlay; display JPEG via the auto-stretch; both a display
           histogram and a true linear histogram; a lossless PNG + the linear
           array kept for the latest 1–2 frames only (Pi memory)."""
-        self.preview_seq += 1
-        pid = self.preview_seq
+        if probe:
+            pid = None
+        else:
+            self.preview_seq += 1
+            pid = self.preview_seq
         data = frame.data
         source = self._preview_source()
         binning = int(getattr(frame, "binning", 1) or 1)
@@ -5584,11 +5614,17 @@ class Hub:
         # the last slew and the mount has said nothing recent either — an absence
         # the UI reads as "not identified yet" and explains, rather than a block
         # saying "unknown". Cached on the solve, so this costs a dict copy.
-        field = self._field_block(pid)
+        field = self._field_block(pid) if not probe else None
         if field is not None:
             info["field"] = field
+        if probe:
+            info["probe"] = True
 
-        if is_nina:
+        if is_nina and probe:
+            # NINA hands over no linear pixels and no star list: a probe's
+            # statistics are all there is to read, and they are in `info`.
+            entry = None
+        elif is_nina:
             # display = NINA's rendered bytes verbatim; histogram is of the
             # decoded 8-bit copy, honestly labeled display-domain.
             display, mime = frame.rendered_bytes, frame.rendered_mime
@@ -5631,7 +5667,7 @@ class Hub:
             # frame (#1350). detect_stars / measure_stars / cloud_score stay on
             # the sub below. No-op when unarmed.
             ls_info = None
-            if self.live_stacker is not None:
+            if self.live_stacker is not None and not probe:
                 outcome = await asyncio.to_thread(
                     self.live_stacker.add, sub, frame.exposure_s, stars=measured)
                 mean = self.live_stacker.mean()
@@ -5663,14 +5699,18 @@ class Hub:
                            "clipped": outcome.clipped,
                            "dx": round(outcome.dx, 2),
                            "dy": round(outcome.dy, 2)}
-            black, mid, white = await asyncio.to_thread(auto_levels, data)
-            jpeg, dw, dh = await asyncio.to_thread(
-                to_jpeg, data, black=black, mid=mid, white=white)
-            lossless = await asyncio.to_thread(to_png, data)
-            thumb = await asyncio.to_thread(to_thumb, data)
-            # display-domain histogram (handles have travel) + the true linear one
-            stretched = await asyncio.to_thread(stretch_with, data, black, mid, white)
-            hist_display = await asyncio.to_thread(display_histogram, stretched)
+            if not probe:
+                black, mid, white = await asyncio.to_thread(auto_levels, data)
+                jpeg, dw, dh = await asyncio.to_thread(
+                    to_jpeg, data, black=black, mid=mid, white=white)
+                lossless = await asyncio.to_thread(to_png, data)
+                thumb = await asyncio.to_thread(to_thumb, data)
+                # display-domain histogram (handles have travel) + the true
+                # linear one
+                stretched = await asyncio.to_thread(
+                    stretch_with, data, black, mid, white)
+                hist_display = await asyncio.to_thread(
+                    display_histogram, stretched)
             # EVERY per-frame quality number, from the one detection pass above
             # (`stars`), in the one place the engine's gate can also be pointed
             # at: hfr / stars / star_list / star_flux_median / ecc / tilt. See
@@ -5679,16 +5719,21 @@ class Hub:
             grade = await asyncio.to_thread(
                 grade_frame, sub, full_well=info["full_well"], stars=measured)
             hfr, count = grade.get("hfr"), grade.get("stars")
-            info.update({
-                "histogram": hist_display,
-                "histogram_linear": await asyncio.to_thread(compute_histogram, sub),
-                "histogram_domain": "display",
-                "display_width": dw, "display_height": dh,
-                "mime": "image/jpeg", "has_lossless": True,
-                "auto_levels": {"black": round(black, 4), "mid": round(mid, 4),
-                                "white": round(white, 4)},
-                "star_list": grade["star_list"],
-            })
+            if probe:
+                info["star_list"] = grade["star_list"]
+            else:
+                info.update({
+                    "histogram": hist_display,
+                    "histogram_linear": await asyncio.to_thread(
+                        compute_histogram, sub),
+                    "histogram_domain": "display",
+                    "display_width": dw, "display_height": dh,
+                    "mime": "image/jpeg", "has_lossless": True,
+                    "auto_levels": {"black": round(black, 4),
+                                    "mid": round(mid, 4),
+                                    "white": round(white, 4)},
+                    "star_list": grade["star_list"],
+                })
             # Absolute per-SUB SNR input (polish grab-bag (b)): the median
             # background-subtracted flux of the SAME trusted mid-bright stars the
             # marks come from, over the same single detection pass. The client
@@ -5741,7 +5786,7 @@ class Hub:
             # and only on linear subs (the Radon fit needs unstretched pixels).
             # Reuses the single detect_stars pass above (center on the brightest
             # star); a no-op when disarmed so the preview path stays byte-identical.
-            if self.bahtinov is not None and data_is_linear:
+            if self.bahtinov is not None and data_is_linear and not probe:
                 from .imaging import analyze_bahtinov
                 res = await asyncio.to_thread(
                     lambda: analyze_bahtinov(sub, None, stars=measured,
@@ -5768,7 +5813,7 @@ class Hub:
             # is 2268 px across - run coarse focus first". The star list from
             # the single detection pass above is handed over so the wrapper's
             # screen costs no second scan.
-            if data_is_linear:
+            if data_is_linear and not probe:
                 from .imaging.defocus import measure_defocus
                 blob = await asyncio.to_thread(
                     measure_defocus, sub, stars=measured)
@@ -5783,10 +5828,11 @@ class Hub:
             # Bounded to the latest PREVIEW_LINEAR_KEEP frames by _trim_previews
             # (same memory policy as `lossless`); NINA display-domain frames have
             # no linear pixels, so they keep linear=None.
-            entry = PreviewEntry(display=jpeg, mime="image/jpeg", thumb=thumb,
-                                 lossless=lossless,
-                                 linear=(sub if data_is_linear else None),
-                                 meta=info)
+            entry = (None if probe else
+                     PreviewEntry(display=jpeg, mime="image/jpeg", thumb=thumb,
+                                  lossless=lossless,
+                                  linear=(sub if data_is_linear else None),
+                                  meta=info))
 
         # backend-measured HFR/stars override (NINA carries its own)
         if getattr(frame, "hfr", None) is not None:
@@ -5797,6 +5843,10 @@ class Hub:
         if capture_request_id:
             info["capture_request_id"] = capture_request_id
             info["capture_saved"] = bool(saved_path)
+        if probe:
+            # NOT PUBLISHED, NOT KEPT (#1392): the operator's preview, the LIVE
+            # badge and the ring "save last frame" reads from never see it.
+            return info
         self.previews[pid] = entry
         self.preview_thumbs[pid] = entry.thumb
         self._trim_previews()
@@ -11017,6 +11067,34 @@ class Hub:
             return None, False
         return probe.result(), True
 
+    def note_focus_position(self, position: int | None) -> None:
+        """Record where an autofocus left the focuser, in focus (#1350)."""
+        try:
+            self.focus_position = None if position is None else int(position)
+        except (TypeError, ValueError):
+            self.focus_position = None
+
+    async def _frame_context(self):
+        """What the focuser says about the frame just taken, as a
+        ``FrameContext`` (#1350, #1364), or None when it says nothing: no
+        position remembered since the last autofocus, no focuser, or a read
+        that failed or did not return in ``STATUS_DEVICE_READ_TIMEOUT_S``
+        (unreadable is not a verdict). Nothing but the focuser's step count
+        is read, so no pointing is involved."""
+        reference = self.focus_position
+        foc = self.devices.get("focuser")
+        if reference is None or foc is None or not getattr(foc, "connected", False):
+            return None
+        try:
+            position = int(await asyncio.wait_for(
+                foc.get_position(), STATUS_DEVICE_READ_TIMEOUT_S))
+        except asyncio.CancelledError:
+            raise
+        except Exception:                      # noqa: BLE001 - no verdict
+            return None
+        from .imaging.frame_class import FrameContext
+        return FrameContext(focuser_position=position, focus_position=reference)
+
     async def _solve_frame_keys(self, exc: BaseException) -> dict:
         """What the frame a failed solve ran on showed (#1182): its
         `imaging.frame_class` verdict as ``solve_frame_class``, the class's
@@ -11037,7 +11115,8 @@ class Hub:
         exc.solve_frame = None
         from .imaging.frame_class import classify
         try:
-            cls = await asyncio.to_thread(classify, frame)
+            context = await self._frame_context()
+            cls = await asyncio.to_thread(classify, frame, context)
         except Exception as e:      # noqa: BLE001
             self.say_swallowed("judging the frame a failed solve ran on", e)
             return {}

@@ -18,6 +18,7 @@ import collections
 import contextlib
 import logging
 import math
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -227,6 +228,28 @@ GOTO_E14_STATE_REASON = ("not in a state to move: a limit, or a slew "
 #: ladder writes into a hold reason, carries none (#618).
 GOTO_UNKNOWN_REFUSAL_REASON = ("the mount refused the goto; its altitude, "
                                "meridian or park limits are the usual reasons")
+#: Fixed words for ``GotoRefused.reason`` when the DRIVER refuses a goto
+#: because a guide pulse is outstanding (#1446). No digit: it becomes a hold
+#: reason (#618). The mount answered ``e3`` to a goto sent beside guide pulses
+#: and to an unpark sent while the guider was still pulsing, so none of the
+#: three is sent until the pulse has ended.
+GOTO_PULSE_REASON = ("a guide pulse is still outstanding; the guider must be "
+                     "stopped before the mount is told to move")
+#: How long ``slew``, ``unpark`` and ``find_home`` wait for an outstanding
+#: guide pulse to end before refusing (#1446). A pulse is capped at
+#: ``_PULSE_MAX_MS`` (15 arcsec of travel, under a second), so a pulse that is
+#: merely finishing, or a guider whose stop is still unwinding, is waited out;
+#: one still outstanding after this is a guider that is not being stopped.
+PULSE_WAIT_S = 3.0
+#: Poll step of that wait.
+_PULSE_WAIT_POLL_S = 0.02
+#: What a refused unpark or home says for the same cause.
+PULSE_OUTSTANDING_WORDS = ("a guide pulse is still outstanding after "
+                           "waiting for it to end; stop the guider first")
+#: The shape of a ``:GU#`` status word that may be logged: letters and digits
+#: only, short. Anything else (a half reply, bytes) is reported as unreadable
+#: and never quoted (#863).
+_STATUS_WORD_RE = re.compile(r"[A-Za-z0-9]{1,24}")
 #: Floor between attempts to reopen a dropped link. An abandoned exchange can
 #: leave a worker thread parked inside a blocking read on the OS handle, and
 #: Windows refuses a second open of a COM port while that handle lives — so the
@@ -750,6 +773,12 @@ class ZwoAm5Telescope(Telescope):
         #: for ten seconds with nothing moving, and a park is the safety
         #: path, so the probe watches this and gives the lock up.
         self._park_waiting = 0
+        #: Guide pulses that have entered ``pulse_guide`` and not left it
+        #: (running, or queued for ``_pulse_park_lock``): the driver's own
+        #: knowledge that the guider is on the wire (#1446). ``slew``,
+        #: ``unpark`` and ``find_home`` refuse while it is above zero, because
+        #: the mount answered ``e3`` to motion commands sent beside pulses.
+        self._pulses_outstanding = 0
         #: Commands that change the mount's MODEL or its DRIVE since this
         #: driver started (#1071): a sync, a goto start, a halt, a tracking
         #: change, a park, an unpark, a home. The AM5's reported coordinates
@@ -949,9 +978,43 @@ class ZwoAm5Telescope(Telescope):
         except Exception:  # noqa: BLE001 - probe is advisory only
             pass
         words = GOTO_E14_PARKED_REASON if parked else GOTO_E14_STATE_REASON
+        await self._note_refusal_status("goto", "reply 'e14'")
         return GotoRefused(
             f"{self.name}: goto rejected ({words}; reply 'e14')",
             code=lx200.REFUSED, reason=words)
+
+    async def _pulses_outlast_the_wait(self) -> bool:
+        """Wait up to ``PULSE_WAIT_S`` for every outstanding guide pulse to
+        end (#1446); True when one is STILL outstanding after that. Sends
+        nothing. Read per call so a test can patch the bound."""
+        if self._pulses_outstanding <= 0:
+            return False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PULSE_WAIT_S
+        while self._pulses_outstanding > 0 and loop.time() < deadline:
+            await asyncio.sleep(_PULSE_WAIT_POLL_S)
+        return self._pulses_outstanding > 0
+
+    async def _refuse_while_pulsing(self, what: str) -> None:
+        """Raise ``DeviceError`` for ``what`` (a motion command) when a guide
+        pulse is still outstanding after ``PULSE_WAIT_S`` (#1446), before a
+        byte of it is sent. The words name the cause, so the operator is not
+        told to look at limits."""
+        if await self._pulses_outlast_the_wait():
+            raise DeviceError(
+                f"{self.name}: {what} refused: {PULSE_OUTSTANDING_WORDS}")
+
+    async def _note_refusal_status(self, what: str, said: str) -> None:
+        """Log the mount's own ``:GU#`` status word beside a refusal (#1446),
+        so a first sighting of an unexplained code explains itself. Words and
+        flags only: no position is read or quoted. Best effort and bounded by
+        the link's own timeout; a refusal is never masked by it."""
+        word = await self._home_probe_status()
+        shown = (word if _STATUS_WORD_RE.fullmatch(word or "") else
+                 "unreadable")
+        bus.log("warning",
+                f"{self.name}: the mount's status word at the {what} refusal "
+                f"({said}): {shown}", "mount")
 
     def _note_model_change(self, name: str) -> None:
         """Count a command that changes the mount's model or its drive, and
@@ -1332,6 +1395,16 @@ class ZwoAm5Telescope(Telescope):
         return (await self._get("Gps")).startswith("2")
 
     async def unpark(self) -> None:
+        # REFUSED while a guide pulse is outstanding (#1446): the mount
+        # answered '0' to an unpark sent 16 s into a home with the guider
+        # still pulsing. Before the park record is touched or a byte is sent.
+        await self._refuse_while_pulsing("unpark")
+        await self._unpark_now()
+
+    async def _unpark_now(self) -> None:
+        """``unpark`` without the pulse check, for ``find_home``, which has
+        made it once at its start and must not fail a finished home on a
+        pulse that began after."""
         # Idempotent (at-scope finding 2026-07-20): :Spu# on an ALREADY-unparked
         # mount replies '0', which is not a failure — there is simply no park to
         # cancel. Check state first; only a parked mount gets the command.
@@ -1371,10 +1444,13 @@ class ZwoAm5Telescope(Telescope):
 
         Only status words and seconds are logged or raised, never a
         coordinate (#140, #863)."""
+        # REFUSED while a guide pulse is outstanding (#1446), before the
+        # latch, the park record or the model count is touched.
+        await self._refuse_while_pulsing("home")
         self._home_confirmed = False        # until the wait ends on H
         self._clear_park_record()
         self._note_model_change("find_home")
-        await self.unpark()        # a parked mount refuses motion commands
+        await self._unpark_now()   # a parked mount refuses motion commands
         loop = asyncio.get_running_loop()
         distinct: list[str] = []
         homed = False
@@ -1425,7 +1501,7 @@ class ZwoAm5Telescope(Telescope):
                         f"{' > '.join(distinct) or 'none'}); the mount was "
                         f"told to stop")
             elapsed = loop.time() - sent_at
-        await self.unpark()        # idempotent; leave it usable, not parked
+        await self._unpark_now()   # idempotent; leave it usable, not parked
         bus.log("info",
                 f"{self.name}: home sent with the mount's own go-home command "
                 f"(:hC#): status words {' > '.join(distinct) or 'none'}, "
@@ -2108,7 +2184,18 @@ class ZwoAm5Telescope(Telescope):
         centring loop) must not lose the run to one dropped reply now.
 
         ``e14`` is ``GotoRefused`` with the parked probe's words, like ``e6``.
-        No message carries a coordinate; a separation is allowed."""
+        No message carries a coordinate; a separation is allowed.
+
+        WAITS up to ``PULSE_WAIT_S`` for an outstanding guide pulse to end,
+        then REFUSES, before a byte is sent, if one still is (#1446):
+        ``GotoRefused`` with ``GOTO_PULSE_REASON``. The mount
+        answered ``e3`` to a goto sent beside pulses, and a refusal that names
+        the true cause beats one that blames limits. Every refusal the mount
+        itself gives is logged with its ``:GU#`` status word."""
+        if await self._pulses_outlast_the_wait():
+            raise GotoRefused(
+                f"{self.name}: goto refused: {PULSE_OUTSTANDING_WORDS}",
+                code="busy", reason=GOTO_PULSE_REASON)
         self._clear_park_record()
         await self._set_target(ra_hours, dec_deg)
         # Snapshot BEFORE :MS#: a stop that lands while :MS# is in flight
@@ -2158,6 +2245,7 @@ class ZwoAm5Telescope(Telescope):
             # (#863): it is an attribute a caller may print.
             code, said = _reply_words(reply)
             words = _goto_refusal_words(code)
+            await self._note_refusal_status("goto", said)
             # The MESSAGE keeps the words and the code; the REASON is fixed
             # words only, because the resume ladder makes it a hold reason.
             raise GotoRefused(
@@ -2507,6 +2595,7 @@ class ZwoAm5Telescope(Telescope):
             reason = ("the mount refused the sync; no meaning is known for "
                       "this reply")
         code, said = _sync_reply(reply)
+        await self._note_refusal_status("sync", said)
         where = ("" if residual is None else
                  f"; its reported position is {residual:.2f} deg from the "
                  "synced coordinates")
@@ -2673,6 +2762,17 @@ class ZwoAm5Telescope(Telescope):
         if d not in "nsew":
             raise DeviceError(f"{self.name}: bad guide direction {direction!r}")
         self._clear_park_record()
+        self._pulses_outstanding += 1
+        try:
+            await self._pulse_guide_locked(d, direction, ms)
+        finally:
+            self._pulses_outstanding -= 1
+
+    async def _pulse_guide_locked(self, d: str, direction: str,
+                                  ms: int) -> None:
+        """The body of ``pulse_guide`` once the pulse is counted as
+        outstanding (#1446): everything from taking ``_pulse_park_lock`` to
+        the stop's verdict."""
         async with self._pulse_park_lock:
             secs = self._capped_ms(direction, ms) / 1000.0
             if d == "e" and await self.get_tracking():
