@@ -610,6 +610,15 @@ def window_open(session: Session, site, twilight_deg: float, now: float) -> bool
     for t in session.plan.targets:
         if t.calibration:
             return True
+    # A DAWN STOP CLOSES THE WINDOW UNTIL THE NEXT DUSK (#1482). Everything
+    # below recomputes the window from ``now``, and a stop that has already
+    # passed re-anchors to tomorrow's dawn, so a target stopped at its own
+    # (darker) twilight angle read as open again while the rig's angle still
+    # said dark: auto-resume unparked and slewed 18 s after the dawn stop. The
+    # engine records the stop on the session; this is where it is honoured.
+    closed_until = getattr(session, "window_closed_until", None)
+    if closed_until is not None and now < closed_until:
+        return False
     if not schedule.dark_enough(site, twilight_deg, now):
         return False
     for t in session.plan.targets:

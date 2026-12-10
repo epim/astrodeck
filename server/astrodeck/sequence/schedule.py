@@ -209,6 +209,26 @@ def observing_night(site: "dict | Any", twilight_deg: float | None = None,
     return dusk, dawn
 
 
+def next_dusk(site: "dict | Any", twilight_deg: float | None = None,
+              after: float | None = None) -> float | None:
+    """The next time the Sun sets through the imaging twilight angle after
+    ``after``: the earliest the rig's window can open again once a dawn has
+    closed it (#1482). The SAME angle `dark_enough` reads, so "the window may
+    open" and "it is dark enough" are one threshold. None when no site is
+    saved or the Sun never crosses (polar): the caller then records no
+    not-before and the ordinary checks stand."""
+    from ..config import config_store
+    from ..site_gate import site_lat_lon
+    latlon = site_lat_lon(site)
+    if latlon is None:
+        return None
+    if twilight_deg is None:
+        cfg = config_store.cfg()
+        twilight_deg = cfg.safety.twilight_deg if cfg else -12.0
+    t0 = time.time() if after is None else after
+    return next_sun_event(latlon[0], latlon[1], twilight_deg, t0, rising=False)
+
+
 def dark_enough(site: "dict | Any", twilight_deg: float | None = None,
                 now: float | None = None) -> bool:
     """Is the Sun below the operator's imaging twilight RIGHT NOW?
