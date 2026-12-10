@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 from .config import (
     RelayConfig,
+    load_alert_url,
     load_device_tokens,
     load_home_labels,
     load_rig_page_key,
@@ -56,6 +57,7 @@ from .config import (
 from .connection import ScopeConnection
 from .headers import transform_request_headers, transform_response_headers
 from .landing import render_landing_page, single_home_redirect_path
+from .outage_alert import OutageWatcher, make_poster
 from .rig_status import render_rig_page
 from .principal import PrincipalSigner
 from .protocol import (
@@ -122,6 +124,12 @@ class RelayState:
         self.home_labels = load_home_labels()
         # The password of ``GET /rig/{home_id}`` (#606); "" means no such page.
         self.rig_page_key = load_rig_page_key()
+        # The alert for a home that drops mid-run and stays away (#125). Off
+        # (a logged warning at the moment it would send) without the URL.
+        alert_url = load_alert_url()
+        self.outage = OutageWatcher(
+            self.registry.ping_entries,
+            make_poster(alert_url) if alert_url else None)
         self.oidc_signer = _make_signer(load_seed("RELAY_OIDC_SEED_FILE"),
                                         kid="oidc")
         self.viewer_signer = _make_signer(load_seed("RELAY_VIEWER_SEED_FILE"),
@@ -477,6 +485,7 @@ async def _scope_endpoint(state: RelayState, ws: "WebSocket") -> None:
 
         prior = state.connections.get(home_id)
         state.connections[home_id] = conn
+        state.outage.home_connected(home_id)
         if prior is not None and prior is not conn:
             # Generation fencing must evict the physical socket, not merely set
             # the transport-free flag. Otherwise its read/ping tasks linger.
@@ -522,6 +531,10 @@ async def _scope_endpoint(state: RelayState, ws: "WebSocket") -> None:
         # (a higher-generation redial may have replaced us).
         if state.connections.get(home_id) is conn:
             state.connections.pop(home_id, None)
+            # The home's live tunnel is gone and nothing replaced it: if its
+            # last word was a run in progress, start timing the outage (#125).
+            with contextlib.suppress(Exception):
+                state.outage.tunnel_closed(home_id)
         await tunnel.close_socket(1012)
         await conn.close()
 
@@ -1038,6 +1051,7 @@ def create_app(cfg: Optional[RelayConfig] = None) -> "Starlette":
             state.housekeeping_task.cancel()
             with contextlib.suppress(BaseException):
                 await state.housekeeping_task
+            await state.outage.close()
 
     app = Starlette(routes=routes, lifespan=_lifespan)
     app.state.relay = state

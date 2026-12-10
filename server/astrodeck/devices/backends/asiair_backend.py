@@ -89,6 +89,7 @@ import asyncio
 import io
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -1370,6 +1371,7 @@ class AsiairCamera(_AsiairDevice, Camera):
         Camera.__init__(self, name)
         self._save_dir = DEFAULT_SAVE_DIR
         self._cleanup_previews = True
+        self._trust_lone_new_file = False
         self._controls: set[str] = set()
         self._target_c: float | None = None
         self._download: asyncio.Future | None = None
@@ -1377,13 +1379,16 @@ class AsiairCamera(_AsiairDevice, Camera):
         self.can_report_cooler_power = False
 
     def configure(self, extra: dict | None) -> None:
-        """Apply ``ConnSpec.extra`` options (``save_dir``, ``cleanup_previews``)."""
+        """Apply ``ConnSpec.extra`` options (``save_dir``, ``cleanup_previews``,
+        ``trust_lone_new_file``: see :func:`attribute_new_file`)."""
         extra = extra or {}
         save_dir = str(extra.get("save_dir") or "").strip()
         if save_dir:
             self._save_dir = save_dir if save_dir.endswith("/") else save_dir + "/"
         if "cleanup_previews" in extra:
             self._cleanup_previews = bool(extra["cleanup_previews"])
+        if "trust_lone_new_file" in extra:
+            self._trust_lone_new_file = bool(extra["trust_lone_new_file"])
 
     async def connect(self) -> None:
         cam = self._link.client.camera
@@ -1594,6 +1599,17 @@ class AsiairCamera(_AsiairDevice, Camera):
                 # than leaving the camera busy, then report the real reason.
                 await self.abort_exposure()
                 raise
+            # The listing that bounds our save: anything new after this one
+            # appeared while we were saving (#1367). A box that cannot be
+            # listed here leaves attribution to the name alone.
+            try:
+                pre_save: set[str] | None = set(await self._link.call(
+                    images.list_filenames, self._save_dir,
+                    what="list save directory"))
+            except AsiairCallError as exc:
+                if exc.cause_kind == "link":
+                    raise
+                pre_save = None
             save_issued = True
             try:
                 await self._link.call(images.save_current, what="save frame")
@@ -1602,7 +1618,7 @@ class AsiairCamera(_AsiairDevice, Camera):
                 # not save, so a new file in the folder is not ours.
                 save_refused = exc.cause_kind != "link"
                 raise
-            path = await self._find_new_file(before)
+            path = await self._find_new_file(before, pre_save, frame_type)
             raw = await self._download_fits(path)
             data, hdr = await asyncio.to_thread(_decode_fits, raw)
             decoded = True
@@ -1625,7 +1641,8 @@ class AsiairCamera(_AsiairDevice, Camera):
             # delete.
             elif (path is None and save_issued and not save_refused
                   and self._wants_cleanup(save)):
-                self._spawn_cleanup(self._remove_unnamed_preview(before))
+                self._spawn_cleanup(
+                    self._remove_unnamed_preview(before, pre_save, frame_type))
         # A throwaway frame's file on the box is the one we just wrote, and
         # keeping it would fill the user's card at one file per preview tick.
         # Best-effort: a failed delete is logged, never an exposure failure (we
@@ -1661,14 +1678,17 @@ class AsiairCamera(_AsiairDevice, Camera):
         self._cleanups.add(task)
         task.add_done_callback(self._cleanups.discard)
 
-    async def _remove_unnamed_preview(self, before: set[str]) -> None:
+    async def _remove_unnamed_preview(self, before: set[str],
+                                      pre_save: set[str] | None,
+                                      frame_type: str) -> None:
         """Delete the file this exposure wrote when its name was never learned.
 
-        Attribution is ``_find_new_file``'s rule and nothing looser: exactly one
-        name in the save directory that was not in the listing taken before the
-        exposure. No new name, or more than one (another client is saving
-        there), deletes nothing. If the box cannot be listed nothing more is
-        attempted. Never raises."""
+        Attribution is :func:`attribute_new_file`'s, and for a DELETE only its
+        strongest proof: a name that appeared after the listing taken just
+        before our save command, exactly one of them. A file that appeared
+        earlier in the exposure is never removed on a name alone. No such name,
+        or more than one (another client is saving there), deletes nothing. If
+        the box cannot be listed nothing more is attempted. Never raises."""
         images = self._link.client.images
         try:
             after = await asyncio.wait_for(
@@ -1680,13 +1700,18 @@ class AsiairCamera(_AsiairDevice, Camera):
                          "interrupted save, nothing was removed (%s)",
                          exc or "timed out")
             return
-        new = set(after) - set(before)
-        if len(new) > 1:
+        verdict = attribute_new_file(before, after, pre_save, frame_type,
+                                     delete_grade=True)
+        if verdict.kind == "ambiguous":
             _log.warning("asiair: an interrupted save left %d new files in "
                          "the save folder and AstroDeck cannot tell which is "
-                         "its own, nothing was removed", len(new))
-        elif new:
-            await self._remove_preview(f"{self._save_dir}{new.pop()}")
+                         "its own, nothing was removed", verdict.count)
+        elif verdict.kind == "unproven":
+            _log.warning("asiair: an interrupted save left a new file in the "
+                         "save folder that is not shown to be AstroDeck's "
+                         "own, nothing was removed")
+        elif verdict.name is not None:
+            await self._remove_preview(f"{self._save_dir}{verdict.name}")
 
     async def _remove_preview(self, path: str) -> bool:
         """Delete our preview file from the box, bounded. True when it is gone.
@@ -1758,33 +1783,129 @@ class AsiairCamera(_AsiairDevice, Camera):
                     "exposure should have finished")
             await asyncio.sleep(POLL_S)
 
-    async def _find_new_file(self, before: set[str]) -> str:
-        """Identify OUR frame by diffing the save directory, or raise.
+    async def _find_new_file(self, before: set[str],
+                             pre_save: set[str] | None = None,
+                             frame_type: str = "light") -> str:
+        """Identify OUR frame in the save directory, or raise.
 
-        Never guesses. Zero new files and more-than-one new file are both
-        errors with a stated reason, because picking one would risk handing the
-        caller somebody else's frame and calling it ours."""
+        Never guesses (#1367). A name is ours only when :func:`attribute_new_file`
+        can show it: it appeared while our save command ran, or, for a box
+        that files the frame earlier, it carries our frame type in its name.
+        A stranger's file that merely appeared during the exposure is neither,
+        and is refused rather than downloaded (and, for a throwaway, deleted)
+        as ours."""
         images = self._link.client.images
-        new: set[str] = set()
+        verdict = attribute_new_file(before, set(), pre_save, frame_type)
         for _ in range(10):
             after = await self._link.call(images.list_filenames, self._save_dir,
                                           what="list save directory")
-            new = set(after) - set(before)
-            if new:
+            verdict = attribute_new_file(
+                before, set(after), pre_save, frame_type,
+                trust_lone=self._trust_lone_new_file)
+            if verdict.kind in ("ours", "ambiguous"):
                 break
             await asyncio.sleep(POLL_S)
-        if not new:
+        if verdict.kind == "none":
             raise DeviceError(
                 f"{self.name}: the exposure finished but no new file appeared "
-                f"in the ASIAIR's {self._save_dir} folder — the frame was not "
+                f"in the ASIAIR's {self._save_dir} folder - the frame was not "
                 "saved, so there is nothing to download.")
-        if len(new) > 1:
+        if verdict.kind == "ambiguous":
             raise DeviceError(
-                f"{self.name}: {len(new)} new files appeared in the ASIAIR's "
-                f"{self._save_dir} folder ({sorted(new)}) — another client is "
-                "saving there too, so AstroDeck cannot tell which frame is "
-                "its own. Refusing to guess.")
-        return f"{self._save_dir}{new.pop()}"
+                f"{self.name}: {verdict.count} new files appeared in the ASIAIR's "
+                f"{self._save_dir} folder ({sorted(verdict.names)}) - another "
+                "client is saving there too, so AstroDeck cannot tell which "
+                "frame is its own. Refusing to guess.")
+        if verdict.kind == "unproven":
+            raise DeviceError(
+                f"{self.name}: a new file appeared in the ASIAIR's "
+                f"{self._save_dir} folder during the exposure, but nothing "
+                "shows it is this exposure's: it did not appear while the "
+                "frame was being saved and its name does not carry the "
+                f"frame type ({frame_type}). It may be another client's "
+                "file, so it was not taken. If this box files its frames "
+                "under other names, set trust_lone_new_file on the camera.")
+        assert verdict.name is not None
+        return f"{self._save_dir}{verdict.name}"
+
+
+@dataclass(frozen=True)
+class FileVerdict:
+    """What :func:`attribute_new_file` decided. ``kind`` is ``ours`` (``name``
+    is the file), ``none`` (no new name at all), ``ambiguous`` (``count`` names
+    could each be ours), or ``unproven`` (new names, none shown to be ours)."""
+
+    kind: str
+    name: str | None = None
+    names: tuple[str, ...] = ()
+    count: int = 0
+
+
+def attribute_new_file(before: set[str], after: set[str],
+                       pre_save: set[str] | None, frame_type: str, *,
+                       trust_lone: bool = False,
+                       delete_grade: bool = False) -> FileVerdict:
+    """Which new name in the ASIAIR's save folder is this exposure's? ONE rule,
+    used by the download path and the cleanup path so they cannot drift (#1367).
+
+    ``before`` is the listing taken before the exposure, ``pre_save`` the one
+    taken after the capture finished and just before our save command (None
+    when that listing failed), ``after`` the listing now. The box lists names
+    only, with no times, and its real file-name pattern is not known, so the
+    proof is built from what the listings show:
+
+    1. STRONG: a name that is in ``after`` but not in ``pre_save`` appeared
+       while our save command was running. If exactly one did, it is ours. If
+       several did, the ones whose name carries our frame type are tried
+       (``Light_0001.fit`` for a light); still not exactly one is ambiguous.
+    2. NAME: when nothing appeared during the save (a box that writes the file
+       when the capture ends, or ``pre_save`` unknown), the names new since
+       ``before`` are narrowed to those carrying our frame type. Exactly one is
+       ours; several are ambiguous. None carrying it is ``unproven``: a lone
+       stranger's file is refused, not taken, unless ``trust_lone`` (the
+       camera's ``trust_lone_new_file``) says this box names its frames some
+       other way.
+
+    ``delete_grade`` allows only rule 1: a file is never DELETED on a name
+    alone, because a leftover file costs less than someone else's file gone.
+
+    What this does not close: a stranger's file written inside the save call
+    itself, while our own save wrote nothing, still reads as ours. Only a file
+    time or the box's real name pattern can close that; neither is known."""
+    fresh = set(after) - set(before)
+    if not fresh:
+        return FileVerdict("none")
+    word = str(frame_type or "").lower()
+
+    def carries(name: str) -> bool:
+        return bool(word) and word in name.lower()
+
+    during_save = fresh - set(pre_save) if pre_save is not None else set()
+    if during_save:
+        if len(during_save) == 1:
+            return FileVerdict("ours", name=next(iter(during_save)))
+        named = {n for n in during_save if carries(n)}
+        if len(named) == 1:
+            return FileVerdict("ours", name=next(iter(named)))
+        pool = named or during_save
+        return FileVerdict("ambiguous", names=tuple(sorted(pool)),
+                           count=len(pool))
+    if delete_grade:
+        return FileVerdict("unproven", names=tuple(sorted(fresh)),
+                           count=len(fresh))
+    named = {n for n in fresh if carries(n)}
+    if len(named) == 1:
+        return FileVerdict("ours", name=next(iter(named)))
+    if len(named) > 1:
+        return FileVerdict("ambiguous", names=tuple(sorted(named)),
+                           count=len(named))
+    if trust_lone and len(fresh) == 1:
+        return FileVerdict("ours", name=next(iter(fresh)))
+    if trust_lone:
+        return FileVerdict("ambiguous", names=tuple(sorted(fresh)),
+                           count=len(fresh))
+    return FileVerdict("unproven", names=tuple(sorted(fresh)),
+                       count=len(fresh))
 
 
 def _set_bin(cam: Any, value: int) -> None:
