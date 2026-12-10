@@ -250,6 +250,10 @@ _NON_SERVICE_HOSTS = {
     "example.com", "www.example.com", "hc-ping.com",
     # RFC 2606 reserved test name: the relay landing tests' fake Host (#686).
     "relay.test",
+    # The same reserved TLD: the fake alert endpoint in the relay outage-alert
+    # tests. The product's real alert URL is operator-set, never a fixed host
+    # in the source.
+    "monitor.test",
     "open-meteo.com", "www.astrospheric.com", "www.open-meteo.com",
     "eccc-msc.github.io", "core.telegram.org", "developers.google.com",
     "mesonet.agron.iastate.edu.", "doi.org",

@@ -10101,8 +10101,10 @@ class Hub:
                               dec_deg) <= tolerance_deg):
                         _rot_keys["seconds_since_field_solved"] = max(
                             0.0, time.time() - float(prior_solve[2]))
-            except (TypeError, ValueError, IndexError):
-                pass
+            except (TypeError, ValueError, IndexError) as exc:
+                self.say_swallowed(
+                    "working out the seconds since this field was last "
+                    "solved", exc)
 
         # What became of the LATEST centring slew (#860): empty when it
         # arrived, else ``goto_not_arrived`` and the driver's words. Merged

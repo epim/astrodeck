@@ -179,6 +179,7 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
     return () => clearTimeout(t);
   }, [starting, running, polar.state]);
   const live = running || starting;
+  const driftHoldLockedReason = "The hold is fixed while an alignment run is in progress; change it after the run ends.";
 
   // The status says the mount does not know where it points, or a start that
   // raced the status was just refused for it (#1013). Either way the sheet hosts
@@ -706,10 +707,16 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
             className="nx-input"
             style={{ maxWidth: 140 }}
             value={holdS}
-            disabled={live}
+            aria-disabled={live ? true : undefined}
+            data-locked={live ? "true" : undefined}
+            title={live ? driftHoldLockedReason : undefined}
             aria-label="Drift hold per field"
             data-testid="polar-drift-hold"
-            onChange={(e) => setHoldS(Number(e.target.value))}
+            onChange={(e) => {
+              // A select has no readOnly: refuse the change and say why.
+              if (live) { explain(driftHoldLockedReason); return; }
+              setHoldS(Number(e.target.value));
+            }}
           >
             {DRIFT_HOLDS.map((h) => <option key={h.seconds} value={h.seconds}>{h.label}</option>)}
           </select>
