@@ -54,7 +54,7 @@ Use the telescope's location for real observing. For an isolated tutorial, a cle
 4. Press the capture button. Its label includes the count, exposure and filter, beginning with **CAPTURE**.
 5. Wait for the preview. It is a simulated image, not a photograph from connected equipment.
 
-Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet (#630). A simulator connection and one exposure do not prove those engines are installed or that an unattended hardware session is ready. Standalone plate solving needs a separately installed ASTAP executable and star database.
+Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet (#1073). A simulator connection and one exposure do not prove those engines are installed or that an unattended hardware session is ready. Standalone plate solving needs a separately installed ASTAP executable and star database.
 
 ## Next steps
 

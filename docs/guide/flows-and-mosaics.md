@@ -4,7 +4,7 @@ These steps use the alternative interface. Open `#/next`, then open **SESSION** 
 
 A flow is a saved graph of stages and wires. The compiler translates it into a sequence plan; its checks and the connected rig determine what can run.
 
-Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)). A connected device alone does not supply that engine.
+Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)). A connected device alone does not supply that engine.
 
 ## Create and review a flow
 

@@ -21,11 +21,12 @@ python tools/licence/audit_dependencies.py
 python tools/licence/mutate_gates.py
 ~~~
 
-audit_artifact.py --build is not in that list: it builds a tarball and then
-reports every native source, licence text and application file the registry and
-the ledger have not been shown (163 findings on a clean checkout, with the
-PlayerOne policy among them), so it can only fail. The gate that decides a
-release is audit_release.py --kind source-tar, run by release.yml; to inspect a
+audit_artifact.py --build is not in that list, and it is an advisory report,
+not a gate (#1390): it builds a tarball and then reports every native source,
+licence text and application file the registry and the ledger have not been
+shown (163 findings on a clean checkout, with the PlayerOne policy among them),
+so it can only fail. Its output says so, before and after the findings. The gate
+that decides a release is audit_release.py --kind source-tar, run by release.yml; to inspect a
 tarball you already have, use audit_artifact.py --archive <tarball>, and
 audit_artifact.py --image <image.tar> inventories a container image.
 
