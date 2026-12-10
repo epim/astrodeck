@@ -50,6 +50,26 @@ Six clear frames of the same field scatter by 1 percent (flux, rich) to 4
 percent (count, sparse). The two bars below sit at a transparency of about 0.6
 to 0.65, ten times the clear scatter away from the reference.
 
+REPLAY, astrotown 2026-12-09 M37 lights (#1467, 255 real lights): the lowest
+flux ratios of the clear sky were two G frames at 0.63 and 0.64 (a seeing dip,
+stars 10 to 25 percent lower in peak, nothing else different), so 0.65 flagged
+clear sky; the cloud frames ran 0.29 to 0.57. ``FLUX_LOW_FRACTION`` is therefore
+0.60. A first Oiii light after the Ha to Oiii change read 0.58 with fatter
+stars (focus not settled), which the bar alone cannot tell from cloud; the
+settle rule below holds that one back.
+
+NOT DONE, ON PURPOSE: excusing a flux drop by a rise in the frame's median HFR.
+``star_flux_median`` is the INTEGRATED flux in a box, not a peak, so a 1/HFR^2
+scaling is not its physics, and the median HFR RISES under thin cloud (the
+fainter stars measure larger): the excuse fought the very signal and cleared a
+sustained run of 0.52 to 0.64 frames at the onset of the night's cloud.
+
+SETTLE AFTER A CHANGE. The first light of a key that follows a run of lights of
+a different key (a filter change, or a new exposure or target) is not judged:
+the focus offset the change applied has not settled in it, and the reference it
+would be held to belongs to a different optical state. The next frame of the
+key is judged normally.
+
 Pure: no clock, no device, no I/O. The engine owns one.
 """
 from __future__ import annotations
@@ -59,8 +79,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 #: A frame is LOW when its median star flux is under this share of the
-#: reference. The rich-field signal; about transparency 0.65.
-FLUX_LOW_FRACTION = 0.65
+#: reference. The rich-field signal; about transparency 0.6. Not 0.65: on the
+#: 2026-12-09 M37 replay the two lowest clear-sky ratios were 0.63 and 0.64
+#: (seeing), and the cloud frames ran 0.29 to 0.57.
+FLUX_LOW_FRACTION = 0.60
 
 #: ...or its star count is under this share of the reference, on a field whose
 #: count the detector's cap does not hide. The sparse-field signal.
@@ -78,6 +100,11 @@ MIN_WINDOW = 4
 #: baseline), a high percentile stays at the sky the run started with. Clear
 #: scatter is a few percent, so 75 does not make a clear frame look low.
 REFERENCE_PERCENTILE = 75.0
+
+#: A change of key only exempts a first light when the key before it was seen
+#: for at least this many lights in a row, so that filters interleaved one frame
+#: at a time (every frame is "after a change") do not switch the gate off.
+SETTLE_AFTER_RUN = 2
 
 #: Fewer reference stars than this and the median flux is the median of a
 #: handful: not a reading.
@@ -109,10 +136,15 @@ class TransparencyBaseline:
     window: int = WINDOW
     _flux: dict = field(default_factory=dict, repr=False)
     _count: dict = field(default_factory=dict, repr=False)
+    #: The key of the last light folded in by ``add``, and how many in a row.
+    _last_key: object = field(default=None, repr=False)
+    _run: int = field(default=0, repr=False)
 
     def reset(self) -> None:
         self._flux.clear()
         self._count.clear()
+        self._last_key = None
+        self._run = 0
 
     @staticmethod
     def _reading(info: dict | None) -> tuple[int, float | None] | None:
@@ -139,6 +171,11 @@ class TransparencyBaseline:
         flux_win = self._flux.get(key, [])
         count_win = self._count.get(key, [])
         if reading is None or len(count_win) < MIN_WINDOW:
+            return None
+        if (self._last_key is not None and key != self._last_key
+                and self._run >= SETTLE_AFTER_RUN):
+            # First light after a run of another key: not judged (see module
+            # docstring). ``add`` moves ``_last_key``, so the next one is.
             return None
         count, flux = reading
         ref_count = float(np.percentile(count_win, REFERENCE_PERCENTILE))
@@ -172,6 +209,8 @@ class TransparencyBaseline:
         if reading is None:
             return
         count, flux = reading
+        self._run = self._run + 1 if key == self._last_key else 1
+        self._last_key = key
         counts = self._count.setdefault(key, [])
         counts.append(float(count))
         del counts[:-self.window]
