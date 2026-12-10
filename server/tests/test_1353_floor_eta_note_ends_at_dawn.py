@@ -12,7 +12,8 @@ way.
 THE FIX. The search stops where tonight ends (``end_of_tonight``: the dawn
 that closes the dark window or the target's own stop, whichever is first, as
 ``has_set_for_tonight`` asks), and a search that finds nothing says so:
-"it does not reach N deg again tonight". The note is still site-derived: it
+"it does not reach N deg again tonight" ("tonight" alone for a target that is
+still rising, #1455). The note is still site-derived: it
 goes to ``site_detail`` and never into the hold's words or the log line.
 
 THE CLOCKS AND THE SITE. 40 N 105 W, not anybody's rig; the clock is the
@@ -87,7 +88,8 @@ def test_a_setting_target_does_not_quote_tomorrows_rise():
 
 def test_a_target_that_rises_after_dawn_does_not_quote_the_daytime_rise():
     note = _arm()._floor_eta_note(_target_at(0.0, 55.0), 55.0)
-    assert note == " (it does not reach 55 deg again tonight)"
+    # A RISING TARGET HAS NOT BEEN ABOVE ITS FLOOR TONIGHT: no "again" (#1455).
+    assert note == " (it does not reach 55 deg tonight)"
 
 
 def test_a_target_that_rises_tonight_keeps_its_time():
@@ -107,8 +109,10 @@ def test_a_target_whose_own_stop_comes_first_does_not_reach_its_floor():
                         stop_time=_hhmm(_mid() + 3600.0))
     stop = schedule.resolve_window(target.schedule, SITE, -12.0, _mid())[1]
     assert _mid() + 3000.0 < stop < _mid() + 3700.0, "premise: the target's own stop"
+    # Rising towards a floor it would reach after its own stop: no "again"
+    # (#1455).
     assert (_arm()._floor_eta_note(target, 40.0)
-            == " (it does not reach 40 deg again tonight)")
+            == " (it does not reach 40 deg tonight)")
 
 
 def test_no_site_gives_no_note():
