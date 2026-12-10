@@ -33,6 +33,7 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { ApiError } from "../../../../../api";
 import { applyUpdate, checkUpdate, setUpdateConfig } from "../../../../../api/backends";
 import { useCan } from "../../../../../lib/caps";
+import { engineLine } from "../../../../../lib/engineBehind";
 import { isLocalOnly, LOCAL_ONLY_REASON } from "../../../../lib/gate";
 import { useLock } from "../../../../lib/gateHook";
 import { appVersion } from "../../../../lib/versions";
@@ -276,6 +277,11 @@ export function UpdateEditor(): JSX.Element {
           <div className="nx-sys-row">
             <span className="nx-sys-grow">
               <Mono size={10.5}>{`Last checked: ${fmtTime(status?.last_check_ts)}`}</Mono>
+              {engineLine(status?.engine) && (
+                <p className="nx-sys-warn" data-testid="update-engine-behind">
+                  {engineLine(status?.engine)}
+                </p>
+              )}
               {supervised === false && (
                 <p className="nx-sys-warn" data-testid="update-unsupervised">{UNSUPERVISED_NOTE}</p>
               )}

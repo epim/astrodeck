@@ -14,6 +14,7 @@ import PolarSolveRing from "../components/PolarSolveRing";
 import CameraDial from "../components/ui/CameraDial";
 import { cameraDialCategories } from "../components/ui/CameraPickers";
 import type { PolarState } from "../types";
+import { staleAgeLabel } from "../lib/polarStale";
 import { useEffect, useState } from "react";
 import { useExperience } from "../guided/experience";
 import { useGuidedSetup, stepBlocker } from "../guided/setup";
@@ -46,6 +47,9 @@ type NativePolar = Omit<PolarState, "state"> & {
      before that the count only reached the log, so a panel could sit frozen
      for half a minute while someone turned a bolt against it. */
   stale_updates?: number;
+  /* seconds since the reading on screen was solved, published with
+     `stale_updates` (null when the engine has no timestamp to age). */
+  stale_age_s?: number | null;
   /* what the native driver is doing THIS second — published around each solve
      frame so 15 s of ASTAP never looks like a hang (2026-08-07). */
   activity?: "exposing" | "solving" | null;
@@ -166,6 +170,9 @@ export default function PolarView() {
   // ended — so a panel could sit frozen for half a minute while someone turned
   // a bolt against a reading that had stopped responding to them.
   const staleUpdates = polar.stale_updates ?? 0;
+  // The number on screen is the OLD one while updates fail: grey it and say how
+  // old it is, so a reading that has stopped answering never looks current.
+  const staleAge = staleUpdates > 0 ? staleAgeLabel(polar.stale_age_s) : null;
 
   const sourceLabel = src === "nina" ? "NINA TPPA"
     : src === "native" ? "AstroDeck native"
@@ -318,10 +325,14 @@ export default function PolarView() {
           <Panel title="Total error">
             <div className="flex items-baseline gap-2 flex-wrap">
               <span className={`font-display font-semibold text-3xl mono tabular-nums ${
-                hasReading ? "text-accent" : "text-faint"}`}>
+                hasReading && staleUpdates === 0 ? "text-accent" : "text-faint"}`}
+                data-testid="polar-total" data-stale={staleUpdates > 0 ? "true" : undefined}>
                 {hasReading ? total.toFixed(1) : "—"}
               </span>
               <span className="text-dim text-sm">arcmin</span>
+              {staleAge && (
+                <span className="text-warn text-xs mono" data-testid="polar-stale-age">{staleAge}</span>
+              )}
               {hasReading && (
                 <span className="flex items-center gap-2 ml-auto">
                   {/* Unlabelled: the verdict printed beside it is its name. A
@@ -404,7 +415,7 @@ export default function PolarView() {
                 <span className="label w-16">Azimuth</span>
                 <span className="text-accent text-base w-4 text-center">{azHint?.arrow ?? ""}</span>
                 <span className="text-dim text-xs">{azHint?.text ?? "az bolt"}</span>
-                <span className="mono text-sm tabular-nums ml-auto">
+                <span className={`mono text-sm tabular-nums ml-auto ${staleUpdates > 0 ? "text-faint" : ""}`}>
                   {hasReading ? `${Math.abs(az).toFixed(1)}′` : "—"}
                 </span>
               </div>
@@ -412,7 +423,7 @@ export default function PolarView() {
                 <span className="label w-16">Altitude</span>
                 <span className="text-accent text-base w-4 text-center">{altHint?.arrow ?? ""}</span>
                 <span className="text-dim text-xs">{altHint?.text ?? "alt bolt"}</span>
-                <span className="mono text-sm tabular-nums ml-auto">
+                <span className={`mono text-sm tabular-nums ml-auto ${staleUpdates > 0 ? "text-faint" : ""}`}>
                   {hasReading ? `${Math.abs(alt).toFixed(1)}′` : "—"}
                 </span>
               </div>
@@ -560,6 +571,26 @@ export default function PolarView() {
                   Stop
                 </HonestButton>
               </div>
+              {/* STOP THE MOUNT ITSELF (#1474). Ends the alignment session
+                  first (so it cannot re-issue motion), then sends the mount's
+                  own `POST /api/mount/stop`, the one the Mount page has beside
+                  Home and Park. Gated on who you are and nothing else. */}
+              <button className="btn text-bad" data-testid="polar-stop-mount"
+                disabled={!canMount}
+                title={canMount
+                  ? "Stop all mount motion now: zeroes both axes."
+                  : "Stopping the mount needs control of the mount."}
+                onClick={() => {
+                  // The session first, so it cannot re-issue motion, then the
+                  // mount's own stop.
+                  void run(async () => {
+                    await api.post("/api/polar/stop");
+                    setStarting(false);
+                    await api.post("/api/mount/stop");
+                  });
+                }}>
+                Stop mount
+              </button>
             </div>
             {/* WHAT ACTUALLY HAPPENED, not merely that it stopped happening.
                 "done" is the terminal state for every ending the drivers have:

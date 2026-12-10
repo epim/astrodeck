@@ -627,6 +627,10 @@ WAIT_TEARDOWN_S = 120.0
 #: is asked sixty times an hour rather than seven hundred. The warning
 #: promises "about once a minute" in words, so change the two together.
 IDLE_STOP_RETRY_S = 60.0
+#: The lanes of the operator's own mount work that a tracking-stop retry
+#: waits out (#1474): the same two the resume ladder waits for
+#: (``resume_arm.LADDER_OPERATOR_LANES``).
+OPERATOR_MOUNT_LANES = ("polar", "goto")
 #: How long the end of a run waits for the idle stop's FIRST ATTEMPT to
 #: finish before it asks the mount itself (#247; H3 orchestrator ruling 5,
 #: spec "Still waiting on the owner" item 14; `SequenceEngine._finish_idle_
@@ -9147,11 +9151,42 @@ class SequenceEngine:
         first attempt to make: the close made its own stop. Only the mount is
         asked, never the guider (#210), and every ask is held by
         ``fence``."""
+        said = False
         while True:
             await asyncio.sleep(IDLE_STOP_RETRY_S)
+            # AN OPERATOR'S ALIGNMENT OR SLEW HAS THE MOUNT (#1474): a stop
+            # sent now lands between its points. This ask is skipped, not
+            # given up: the next one comes a minute on, and the spell's own
+            # ending still completes the stop (`_finish_idle_stop`).
+            if self._operator_holds_the_mount():
+                if not said:
+                    said = True
+                    self._say_retry_waits_for_the_operator()
+                continue
             await self._stop_tracking_quietly(fence=fence)
             if await self._tracking_now() is False:
                 return
+
+    def _operator_holds_the_mount(self) -> bool:
+        """Is an operator's polar alignment or goto/home live on the hub now
+        (#1474)? The lanes the resume ladder waits for
+        (``LADDER_OPERATOR_LANES``, `_wait_for_the_operators_mount`), asked
+        of the hub's own list. A hub with no such list is not busy. Never
+        raises."""
+        fn = getattr(self.hub, "busy_lanes", None)
+        if not callable(fn):
+            return False
+        try:
+            return any(n in OPERATOR_MOUNT_LANES for n in fn())
+        except Exception:               # noqa: BLE001 - unreadable is not busy
+            return False
+
+    @staticmethod
+    def _say_retry_waits_for_the_operator() -> None:
+        bus.log("info", "the tracking stop is waiting: the operator's "
+                        "alignment or slew has the mount, and a stop sent "
+                        "now would land in the middle of it; it is asked "
+                        "again once that ends", "sequence")
 
     def _rearm_idle_stop(self) -> None:
         """Start the idle stop's retries again after an auto-reopen roof
@@ -11453,10 +11488,20 @@ class SequenceEngine:
         2: a bound, then an escalation). Ends early, silently, once the
         position is known again: the operator has the mount then, and a
         tracking they turn on is theirs. Every ask is held by ``fence``."""
-        for _ in range(POSITION_UNKNOWN_STOP_ASKS):
+        said = False
+        asks = 0
+        while asks < POSITION_UNKNOWN_STOP_ASKS:
             await asyncio.sleep(IDLE_STOP_RETRY_S)
             if not self._position_unknown():
                 return
+            # An operator's alignment or slew has the mount (#1474): this ask
+            # is skipped and not counted against the bound.
+            if self._operator_holds_the_mount():
+                if not said:
+                    said = True
+                    self._say_retry_waits_for_the_operator()
+                continue
+            asks += 1
             await self._stop_tracking_quietly(fence=fence)
             if fence != self._idle_stop_epoch:
                 return

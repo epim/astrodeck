@@ -58,6 +58,7 @@ import { TRUST_POSITION_LABEL } from "../../../../lib/slewController";
 import PolarQuickBar from "../../../../components/PolarQuickBar";
 import PolarSolveRing from "../../../../components/PolarSolveRing";
 import GuideFramePreview from "../../../../components/GuideFramePreview";
+import { staleAgeLabel } from "../../../../lib/polarStale";
 import { fmtArcmin, fmtFlipIn } from "./mount";
 import type { DriverInfo, LogLine, PolarState } from "../../../../types";
 
@@ -77,6 +78,7 @@ type NativePolar = Omit<PolarState, "state"> & {
   flags?: string[];
   position_angle_spread_deg?: number | null;
   stale_updates?: number;
+  stale_age_s?: number | null;
   activity?: "exposing" | "solving" | null;
 };
 
@@ -207,6 +209,9 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
   const paSpread = polar.position_angle_spread_deg;
   const initialErrorLarge = polar.flags?.includes("initial_error_large") ?? false;
   const staleUpdates = polar.stale_updates ?? 0;
+  // The number on screen is the OLD one while updates fail: grey it and say how
+  // old it is (`stale_age_s`, published with `stale_updates`).
+  const staleAge = staleUpdates > 0 ? staleAgeLabel(polar.stale_age_s) : null;
   const isSimProvider = providers?.polar_align?.kind === "sim";
 
   // Local in-flight guard so a slow POST round trip stops a double-fire.
@@ -382,24 +387,28 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
                 style={{
                   fontFamily: "'IBM Plex Mono', monospace", fontSize: 24,
                   fontVariantNumeric: "tabular-nums",
-                  color: hasReading ? `var(--${verdict.tone})` : "var(--text-faint)",
+                  color: hasReading && staleUpdates === 0 ? `var(--${verdict.tone})` : "var(--text-faint)",
                 }}
                 data-testid="polar-total"
+                data-stale={staleUpdates > 0 ? "true" : undefined}
               >
                 {hasReading ? `${total.toFixed(1)}′` : "-"}
               </span>
               <Label size={10}>POLAR ERROR</Label>
+              {staleAge && (
+                <Mono size={10.5} tone="warn" data-testid="polar-stale-age">{staleAge}</Mono>
+              )}
             </div>
 
             {/* The arrow is a SHAPE channel, and it is the one that survives a
                 red-light screen where every hue collapses. It comes from
                 `knobHint`, which decodes the engine's own knob label and falls
                 back to the signed error's sense - never re-derived here. */}
-            <Mono size={11}>
+            <Mono size={11} tone={staleUpdates > 0 ? "dim" : undefined}>
               {`alt ${hasReading ? fmtSigned(alt) : "-"}`}
               {altHint ? ` ${altHint.arrow} ${altHint.text} the alt knob` : ""}
             </Mono>
-            <Mono size={11}>
+            <Mono size={11} tone={staleUpdates > 0 ? "dim" : undefined}>
               {`az ${hasReading ? fmtSigned(az) : "-"}`}
               {azHint ? ` ${azHint.arrow} ${azHint.text}` : ""}
             </Mono>
@@ -627,6 +636,25 @@ export function PolarSheet(_props: SheetProps): JSX.Element {
           </ActionButton>
         </span>
       </div>
+
+      {/* STOP THE MOUNT ITSELF (#1474). Ends the alignment session first (so
+          it cannot re-issue motion), then POST /api/mount/stop, the one the
+          Mount sheet has beside FIND HOME and PARK. Gated on who you are. */}
+      <ActionButton
+        kind="danger" full
+        lockedReason={base.lockedReason} onExplain={explain}
+        onPress={() => {
+          // The session first, so it cannot re-issue motion, then the mount.
+          void run(async () => {
+            await api.post("/api/polar/stop");
+            setStarting(false);
+            await api.post("/api/mount/stop");
+          });
+        }}
+        data-testid="polar-stop-mount"
+      >
+        STOP MOUNT
+      </ActionButton>
 
       {/* --------------------------------------------- session-ended summary */}
       {polar.state === "done" && !starting && (
