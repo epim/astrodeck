@@ -17853,7 +17853,10 @@ def test_5_6_says_the_last_panel_and_the_hops_count_as_s4_built_them():
     sites = (_engine_callers("_hop"), _engine_callers("_setup_target"))
     assert sites == (["_schedule_loop", "_visit_follower", "_visit_panel"],
                      ["_await_safe_and_reopen", "_hold_for_clear", "_hop",
-                      "_park_hold_pause"]), (
+                      "_park_hold_pause", "_reacquire_after_pause_park"]), (
+        # _reacquire_after_pause_park (W20 WP-20.1, #1388) is a fourth
+        # re-acquisition: it re-centres after a resume whose pause parked the
+        # mount, is no hop, and resets no recovery count.
         f"(the callers of _hop, the callers of _setup_target) = {sites}; 5.6 "
         f"step 7 says the three hop sites go through _hop and only the "
         f"re-acquisitions set up without it")

@@ -22,19 +22,22 @@ export interface DialOption<T> {
  *
  *  The 160 ms ease-out snap lives in `next.css` and is dropped entirely under
  *  `prefers-reduced-motion`. */
-export function Dial<T>({ label, hint, options, value, onChange, stopPx = 64, lockedReason = null, onExplain, className = "", ...rest }: {
+export function Dial<T>({ label, hint, options, value, onChange, stopPx = 64, dragPx, lockedReason = null, onExplain, className = "", ...rest }: {
   label: string;
   hint?: string;
   options: DialOption<T>[];
   value: T;
   onChange: (next: T) => void;
   stopPx?: number;
+  /** Px of horizontal drag that move the selection one stop. Defaults to `stopPx`; a dial with wide stops passes less, so one drag does not need the whole column (#1452). */
+  dragPx?: number;
   lockedReason?: string | null;
   onExplain?: (reason: string) => void;
   className?: string;
   "data-testid"?: string;
 }): JSX.Element {
   const at = Math.max(0, options.findIndex((o) => o.value === value));
+  const perStopDrag = Math.max(1, dragPx ?? stopPx);
   const drag = useRef<{ x: number; from: number; moved: boolean } | null>(null);
 
   // THE LOCK IS CHECKED HERE, not only at the entry points (review #75). A drag
@@ -75,7 +78,7 @@ export function Dial<T>({ label, hint, options, value, onChange, stopPx = 64, lo
     if (lockedReason) { drag.current = null; return; }
     const dx = e.clientX - d.x;
     if (Math.abs(dx) > 3) d.moved = true;
-    commit(d.from - Math.round(dx / stopPx));
+    commit(d.from - Math.round(dx / perStopDrag));
   };
 
   const endDrag = (e: RPointerEvent<HTMLDivElement>) => {

@@ -14,12 +14,17 @@ import PolarSolveRing from "../components/PolarSolveRing";
 import CameraDial from "../components/ui/CameraDial";
 import { cameraDialCategories } from "../components/ui/CameraPickers";
 import type { PolarState } from "../types";
+import { staleAgeLabel } from "../lib/polarStale";
 import { useEffect, useState } from "react";
 import { useExperience } from "../guided/experience";
 import { useGuidedSetup, stepBlocker } from "../guided/setup";
 import { AlignmentLesson } from "../guided/AlignmentLesson";
 import { AlignmentFinish } from "../guided/AlignmentFinish";
 import { AlignmentCoach } from "../guided/AlignmentCoach";
+import {
+  DEFAULT_DRIFT_HOLD_S, DRIFT_HOLDS, DRIFT_TITLE, driftAnswer, driftIntro, isDriftRun,
+  startPolarDrift,
+} from "../api/polarDrift";
 import { GuidedTrustPosition, usePositionGate } from "../guided/GuidedTrustPosition";
 
 /* Fields the native TPPA engine (server/astrodeck/polar/native.py) adds to the
@@ -46,6 +51,9 @@ type NativePolar = Omit<PolarState, "state"> & {
      before that the count only reached the log, so a panel could sit frozen
      for half a minute while someone turned a bolt against it. */
   stale_updates?: number;
+  /* seconds since the reading on screen was solved, published with
+     `stale_updates` (null when the engine has no timestamp to age). */
+  stale_age_s?: number | null;
   /* what the native driver is doing THIS second — published around each solve
      frame so 15 s of ASTAP never looks like a hang (2026-08-07). */
   activity?: "exposing" | "solving" | null;
@@ -113,12 +121,20 @@ export default function PolarView() {
   const az = polar.az_error, alt = polar.alt_error, total = polar.total_error;
   const src = polar.source as string | null;
 
+  // A DRIFT run (#1449) publishes on the same event, but its error numbers are
+  // zeros that mean nothing: the answer is the words in `polar.drift`. Every
+  // reading below is gated on this, so a finished drift run can never be read
+  // as "aligned to 0.0'" by the verdict, the readout or the session summary.
+  const drift = isDriftRun(polar);
+  const driftDone = driftAnswer(polar);
+  const [holdS, setHoldS] = useState(DEFAULT_DRIFT_HOLD_S);
+
   // A fitted error exists once we've left the measuring phase (native emits
   // phase:"measuring" during the 3 solves; NINA/sim leave phase undefined and
   // just start streaming a non-zero error).
-  const hasReading =
+  const hasReading = !drift &&
     polar.phase !== "measuring" && (total > 0 || polar.state === "done");
-  const measuring = polar.phase === "measuring";
+  const measuring = !drift && polar.phase === "measuring";
   // `hasReading` deliberately admits a terminal "done" with no number so the
   // readout stops saying "waiting"; a CLAIM about the alignment needs the
   // stronger test — a session that ended before any fit has nothing to report.
@@ -132,7 +148,7 @@ export default function PolarView() {
       ? Math.min(3, (polar.point_index ?? -1) + 1)
       : hasReading ? 3 : 0;
   const adjusting = polar.phase === "adjusting" || (polar.phase === undefined && hasReading);
-  const showPhase = polar.state !== "idle";
+  const showPhase = polar.state !== "idle" && !drift;
 
   // Tiered verdict (spec §HERO2): <2′ excellent · 2–10′ good · >10′ keep going.
   const tier = polarTier(total);
@@ -166,6 +182,9 @@ export default function PolarView() {
   // ended — so a panel could sit frozen for half a minute while someone turned
   // a bolt against a reading that had stopped responding to them.
   const staleUpdates = polar.stale_updates ?? 0;
+  // The number on screen is the OLD one while updates fail: grey it and say how
+  // old it is, so a reading that has stopped answering never looks current.
+  const staleAge = staleUpdates > 0 ? staleAgeLabel(polar.stale_age_s) : null;
 
   const sourceLabel = src === "nina" ? "NINA TPPA"
     : src === "native" ? "AstroDeck native"
@@ -318,10 +337,14 @@ export default function PolarView() {
           <Panel title="Total error">
             <div className="flex items-baseline gap-2 flex-wrap">
               <span className={`font-display font-semibold text-3xl mono tabular-nums ${
-                hasReading ? "text-accent" : "text-faint"}`}>
+                hasReading && staleUpdates === 0 ? "text-accent" : "text-faint"}`}
+                data-testid="polar-total" data-stale={staleUpdates > 0 ? "true" : undefined}>
                 {hasReading ? total.toFixed(1) : "—"}
               </span>
               <span className="text-dim text-sm">arcmin</span>
+              {staleAge && (
+                <span className="text-warn text-xs mono" data-testid="polar-stale-age">{staleAge}</span>
+              )}
               {hasReading && (
                 <span className="flex items-center gap-2 ml-auto">
                   {/* Unlabelled: the verdict printed beside it is its name. A
@@ -352,7 +375,8 @@ export default function PolarView() {
                 <span className="text-sm text-dim">
                   {measuring ? "Measuring axis…"
                     : starting ? "Starting — the mount is committed."
-                      : "Waiting for solve…"}
+                      : drift ? "Measuring drift — the status line above shows the step."
+                        : "Waiting for solve…"}
                 </span>
               </div>
             ) : (
@@ -404,7 +428,7 @@ export default function PolarView() {
                 <span className="label w-16">Azimuth</span>
                 <span className="text-accent text-base w-4 text-center">{azHint?.arrow ?? ""}</span>
                 <span className="text-dim text-xs">{azHint?.text ?? "az bolt"}</span>
-                <span className="mono text-sm tabular-nums ml-auto">
+                <span className={`mono text-sm tabular-nums ml-auto ${staleUpdates > 0 ? "text-faint" : ""}`}>
                   {hasReading ? `${Math.abs(az).toFixed(1)}′` : "—"}
                 </span>
               </div>
@@ -412,7 +436,7 @@ export default function PolarView() {
                 <span className="label w-16">Altitude</span>
                 <span className="text-accent text-base w-4 text-center">{altHint?.arrow ?? ""}</span>
                 <span className="text-dim text-xs">{altHint?.text ?? "alt bolt"}</span>
-                <span className="mono text-sm tabular-nums ml-auto">
+                <span className={`mono text-sm tabular-nums ml-auto ${staleUpdates > 0 ? "text-faint" : ""}`}>
                   {hasReading ? `${Math.abs(alt).toFixed(1)}′` : "—"}
                 </span>
               </div>
@@ -560,6 +584,26 @@ export default function PolarView() {
                   Stop
                 </HonestButton>
               </div>
+              {/* STOP THE MOUNT ITSELF (#1474). Ends the alignment session
+                  first (so it cannot re-issue motion), then sends the mount's
+                  own `POST /api/mount/stop`, the one the Mount page has beside
+                  Home and Park. Gated on who you are and nothing else. */}
+              <button className="btn text-bad" data-testid="polar-stop-mount"
+                disabled={!canMount}
+                title={canMount
+                  ? "Stop all mount motion now: zeroes both axes."
+                  : "Stopping the mount needs control of the mount."}
+                onClick={() => {
+                  // The session first, so it cannot re-issue motion, then the
+                  // mount's own stop.
+                  void run(async () => {
+                    await api.post("/api/polar/stop");
+                    setStarting(false);
+                    await api.post("/api/mount/stop");
+                  });
+                }}>
+                Stop mount
+              </button>
             </div>
             {/* WHAT ACTUALLY HAPPENED, not merely that it stopped happening.
                 "done" is the terminal state for every ending the drivers have:
@@ -569,7 +613,7 @@ export default function PolarView() {
                 print a green "✓ aligned to 25.3′" directly under a red "Keep
                 going" — the one line on the screen a user reads as permission to
                 walk away from the mount. */}
-            {polar.state === "done" && !starting && (measuredTotal ? (
+            {polar.state === "done" && !starting && !drift && (measuredTotal ? (
               tier === "excellent" ? (
                 <p className="text-good text-xs mono mt-3">✓ aligned to {total.toFixed(1)}′ total error</p>
               ) : (
@@ -584,6 +628,50 @@ export default function PolarView() {
                 Session ended before any error was measured — nothing was aligned.
               </p>
             ))}
+
+            {/* THE DRIFT METHOD (#1449). Not in the guided flow: its lesson and
+                its finish both certify a three-point reading, and a drift run
+                has none to certify. */}
+            {!guided && (
+              <div className="mt-4 border-t border-line pt-3" data-polar-drift>
+                <p className="label">{DRIFT_TITLE}</p>
+                <p className="text-xs text-dim mt-1 mb-2 leading-relaxed">{driftIntro(holdS)}</p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="text-xs text-dim" htmlFor="polar-drift-hold">Hold each field</label>
+                  <select id="polar-drift-hold" className="input" value={holdS} disabled={live}
+                    onChange={(e) => setHoldS(Number(e.target.value))}>
+                    {DRIFT_HOLDS.map((h) => <option key={h.seconds} value={h.seconds}>{h.label}</option>)}
+                  </select>
+                  <button className="btn" data-polar-drift-start
+                    disabled={!canMount || live || busy || position.needed}
+                    title={position.needed ? "The mount does not know where it points: use Trust position above first." : undefined}
+                    onClick={() => {
+                      setStarting(true);
+                      void act(async () => {
+                        try { await startPolarDrift(holdS); }
+                        catch (e) { setStarting(false); if (!position.refusedBy(e)) throw e; }
+                      });
+                    }}>
+                    Measure by drift
+                  </button>
+                </div>
+                {driftDone && (
+                  <div className="mt-3 flex flex-col" data-polar-drift-result>
+                    {([["Azimuth", "az", driftDone.az], ["Altitude", "alt", driftDone.alt]] as const).map(([name, axis, a]) => {
+                      const hint = a ? knobHint(a.direction as KnobDir | null, 0, axis) : null;
+                      return (
+                        <div key={axis} className="flex items-center gap-3 border-t border-line py-1.5">
+                          <span className="label w-16">{name}</span>
+                          <span className="text-accent text-base w-4 text-center">{hint?.arrow ?? ""}</span>
+                          <span className="text-xs">{a?.words}</span>
+                        </div>
+                      );
+                    })}
+                    <p className="text-xs text-dim mt-2 leading-relaxed">{driftDone.note}</p>
+                  </div>
+                )}
+              </div>
+            )}
           </Panel>
 
           {/* Guide view so the user can watch the field during alignment. */}

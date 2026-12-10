@@ -26,7 +26,7 @@
 import assert from 'node:assert/strict';
 import { PRIOR_SD_PCT } from '../focal';
 import { angleBetweenDeg, qinv, qmul } from '../rotation';
-import { SG, SpyFocal, fenceAtStart, lockedAt, run, yawError } from './synth/closureRig';
+import { SG, SpyFocal, fenceAtStart, lockedAt, noRefresh, run, yawError } from './synth/closureRig';
 import type { Run } from './synth/closureRig';
 
 let passed = 0, failed = 0;
@@ -37,7 +37,7 @@ function test(name: string, fn: () => void) {
 
 /** A ring through a fence of `periodDeg`, the focal locked at f_true / (1 + s_g) from the first frame. */
 const fenceRing = (periodDeg: number) => run({
-  scene: fenceAtStart(periodDeg, 40), priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 },
+  scene: fenceAtStart(periodDeg, 40), priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, makeTracker: noRefresh,
   makeFocal: p => lockedAt(new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })),
 });
 /** How far the closure edge is from the truth, degrees: the angle between its rotation and the true one. NaN with no closure. */

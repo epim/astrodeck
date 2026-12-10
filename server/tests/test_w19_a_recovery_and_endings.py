@@ -36,6 +36,7 @@ import astrodeck.hub as hub_module
 import astrodeck.sequence.engine as engine_mod
 from astrodeck.alerting import AlertDispatcher
 from astrodeck.config import AppConfig
+import astrodeck.devices.base as device_base
 from astrodeck.devices.alpaca import AlpacaCamera, AlpacaConnection
 from astrodeck.devices.base import DeviceError
 from astrodeck.events import Event, EventBus, bus
@@ -70,23 +71,39 @@ def _dead(error_type):
 @pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout,
                                      httpx.RemoteProtocolError])
 async def test_an_alpaca_exposure_that_loses_its_server_raises_a_device_error(
-        failure):
+        failure, monkeypatch):
     """The heal's two conditions in one camera: the exception is a
-    ``DeviceError`` and the camera now reads dropped. The transport's own words
-    are not in the message (the type's name is), the cause rides along.
+    ``DeviceError`` and the camera reads dropped once its silence bound has
+    passed. The transport's own words are not in the message (the type's name
+    is), the cause rides along.
+
+    Wave 20 (#1385) put a silence bound on the camera's ``connected``: a
+    failure INSIDE the bound still raises the ``DeviceError`` (this test's
+    first half) but leaves the camera reading connected; the next failure past
+    the bound marks it dropped (the second half). The clock is the test's.
 
     MUTANT "not wrapped" (the ``except httpx.TransportError`` clause in
     ``AlpacaCamera.expose`` narrowed to a type nothing raises): a raw
     ``httpx`` error leaves, so ``pytest.raises(DeviceError)`` fails."""
+    now = [1000.0]
+    monkeypatch.setattr(device_base, "link_clock", lambda: now[0])
     cam = _alpaca_camera(_dead(failure))
     try:
         with pytest.raises(DeviceError) as info:
             await cam.expose(0.01, 100, 30, binning=1)
         assert isinstance(info.value.__cause__, failure)
-        assert cam.connected is False
         assert "no answer from the fictional server" not in str(info.value)
         assert failure.__name__ in str(info.value)
         assert cam._exposing is False
+        # Inside the silence bound: raised, not yet marked dropped.
+        assert cam.connected is True
+        # Past it, the next lost exposure is also a DeviceError, and the
+        # camera now reads dropped.
+        now[0] += device_base.camera_silence_bound_s(0.01) + 1.0
+        with pytest.raises(DeviceError) as again:
+            await cam.expose(0.01, 100, 30, binning=1)
+        assert isinstance(again.value.__cause__, failure)
+        assert cam.connected is False
     finally:
         await cam.conn.close()
 

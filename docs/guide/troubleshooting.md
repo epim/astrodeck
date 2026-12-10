@@ -21,7 +21,7 @@ See [equipment and profiles](equipment-and-profiles.md) for assignment and conne
 
 ## Native autofocus, guiding or plate solving is unavailable
 
-Native autofocus and native guiding require `astrodeck_native`; current published releases do not contain it (#630). Check the selected task provider before treating this as a device fault. PHD2 can provide guiding; NINA can supply the task providers its backend advertises.
+Native autofocus and native guiding require `astrodeck_native`; current published releases do not contain it (#1073). Check the selected task provider before treating this as a device fault. PHD2 can provide guiding; NINA can supply the task providers its backend advertises.
 
 For ASTAP, install both its executable and a suitable star database. Set `ASTAP_PATH` before server launch when the executable is outside the discovery paths; `ASTAP_DATA` can identify the database directory. Check focal length and sensor details before retrying a solve.
 

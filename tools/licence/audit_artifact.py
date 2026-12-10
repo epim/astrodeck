@@ -10,6 +10,13 @@ fail closed. A source-tree registry alone never proves an archive's contents.
 or a flat `docker export` filesystem) without running it and inventories the
 merged filesystem: the native wheel, every installed Python distribution with its
 licence, and the base-image facts the wheel's compatibility rests on.
+
+--build is an ADVISORY report, not a gate (#1390). It builds a tarball and lists
+what this tool's own registry has not been shown; that registry is not the
+release ledger, and the findings are expected on a clean checkout. The gate that
+decides a release is tools/licence/audit_release.py --kind source-tar, which
+release.yml runs. Do not read an "Artifact gate: FAIL" from --build as a release
+verdict, and do not read a PASS as clearance.
 """
 from __future__ import annotations
 
@@ -28,6 +35,11 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.append(str(ROOT / "tools"))
 import licence_policy as policy
 
+ADVISORY_NOTE = (
+    "ADVISORY: --build is an advisory report, not a release gate. The gate that decides a release is "
+    "tools/licence/audit_release.py --kind source-tar (run by release.yml). The findings come from this "
+    "tool's own registry, which is not the release ledger.")
+
 CODE = {".py", ".h", ".js", ".css", ".html", ".toml"}
 METADATA = {
     "manifest.json", "server/astrodeck/vendor/manifest.json",
@@ -42,6 +54,15 @@ METADATA = {
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path, chunk: int = 1024 * 1024) -> str:
+    """The digest of a file read a chunk at a time: an exported image is hundreds of MB (#1155)."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(chunk), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 TEXT_SUFFIXES = {".txt", ".md", ".tsv", ".csv", ".json", ".rst"}
@@ -524,7 +545,7 @@ def image_main(args) -> int:
     credits_bytes = args.credits.read_bytes()
     findings, report = audit_image(image, json.loads(credits_bytes))
     report.update({
-        "artifact_sha256": sha256(image.read_bytes()), "findings": findings, "cleared": not findings,
+        "artifact_sha256": sha256_file(image), "findings": findings, "cleared": not findings,
         "scope": "Only this image filesystem as exported: installed Python distributions, the native wheel and the "
                  "base-image release. Other apt packages, the base image's own licence texts and anything outside "
                  "a Python distribution require separate evidence.",
@@ -541,7 +562,9 @@ def image_main(args) -> int:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--build", action="store_true")
+    parser.add_argument("--build", action="store_true",
+                        help="build a tarball and report on it. ADVISORY ONLY, not a release gate: "
+                             "audit_release.py --kind source-tar decides a release")
     parser.add_argument("--image", type=Path,
                         help="a container image archive: an OCI layout, a docker save archive or a docker export tar")
     parser.add_argument("--credits", type=Path, default=ROOT / "ui/src/credits.generated.json",
@@ -567,13 +590,17 @@ def main(argv=None):
     errors += findings
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps({
-        "artifact_sha256": sha256(archive.read_bytes()), "files": records,
+        "artifact_sha256": sha256_file(archive), "files": records,
         "findings": errors, "cleared": not errors,
         "scope": "Only this local tarball. ASTAP, dependency wheels, native wheels, other executables and containers require separate evidence.",
     }, indent=2) + "\n", encoding="utf-8")
+    if args.build:
+        print(ADVISORY_NOTE)
     for error in errors:
         print(error)
     print(f"Artifact gate: {'FAIL' if errors else 'PASS'} ({len(records)} files, {len(errors)} findings)")
+    if args.build:
+        print(ADVISORY_NOTE)
     return bool(errors)
 
 

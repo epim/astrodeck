@@ -354,8 +354,15 @@ async def test_a_pass_that_failed_on_an_obstruction_says_so(
     second line, and the sentence says it of every panel tried."""
     group_hub.last_frame = _frame(synth.stars_frame())
 
+    # The treeline frame is built and judged ONCE, as `_scripted` does, not on
+    # each of the 24 centring attempts of the pass: every attempt is handed the
+    # same frame, `classify` is deterministic, and building and classifying it
+    # 24 times was 8 of this test's 9 seconds (56 to 61 s on a CI runner, over
+    # the 60 s ceiling). The verdict each attempt carries is the same one.
+    judged = _judged(FAILED, synth.obstructed_frame())
+
     def goto(who, n, result):
-        return {**result, **_judged(FAILED, synth.obstructed_frame())}
+        return {**result, **judged}
 
     night = Night(group_hub, monkeypatch, goto=goto)
     try:

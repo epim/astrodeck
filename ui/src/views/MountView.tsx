@@ -247,6 +247,17 @@ export default function MountView() {
   // takes the switch out of service, with the reason in the row beside it.
   const trackingBlocked = !canMount || !m || pending !== null || laneBusy;
 
+  /** STOP THE MOUNT (#1474): `POST /api/mount/stop`, which cancels a goto or
+   *  solve in flight and zeroes both axes. Beside Home and Park and not gated
+   *  on the lane or on a request in flight: its whole job is to be pressable
+   *  while the mount is moving. The access floor is the only gate. */
+  const stopMount = () => {
+    void (async () => {
+      try { await api.post("/api/mount/stop"); }
+      catch (e) { showToast("error", (e as Error).message); }
+    })();
+  };
+
   /** Fire one of the three motions that share the `goto` lane.
    *
    *  `arm()` runs only AFTER the server accepts: the local latch exists to cover
@@ -537,6 +548,13 @@ export default function MountView() {
                   {homing ? "Homing…" : "Home"}
                 </button>
               )}
+              <button className="btn tap min-h-[44px] text-bad"
+                data-testid="mount-stop"
+                disabled={!canMount}
+                title={canMount
+                  ? "Stop all mount motion now: cancels a goto or solve in flight and zeroes both axes."
+                  : "Stopping the mount needs control of the mount."}
+                onClick={stopMount}>Stop</button>
               {m?.parked ? (
                 <button className="btn tap min-h-[44px]" disabled={!canMount || pending !== null}
                   onClick={() => void act("unpark", () => api.post("/api/mount/unpark"))}>Unpark</button>

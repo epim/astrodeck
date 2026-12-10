@@ -1201,13 +1201,19 @@ async def run_autofocus(camera: Camera, focuser: Focuser, *,
             if not NATIVE_AVAILABLE:
                 raise DeviceError("native engine not installed")
             from .native import run_native_autofocus
-            return await run_native_autofocus(
+            res = await run_native_autofocus(
                 camera, focuser, exposure_s=exposure_s, gain=gain, step=step,
                 steps_each_side=steps_each_side, binning=binning,
                 expose_guard=expose_guard, tracking_check=tracking_check,
                 min_probe_stars=min_probe_stars,
                 frame_context=frame_context, span_memory=span_memory,
                 span_key=span_key)
+            # WHERE THE RIG WAS LAST IN FOCUS (#1350): a frame taken far from
+            # it is not read as stars on the strength of a ring's rim.
+            note = getattr(hub, "note_focus_position", None)
+            if getattr(res, "success", False) and callable(note):
+                note(res.best_position)
+            return res
 
     # --- legacy path (no provider context) ----------------------------------
     if getattr(focuser, "supports_native_autofocus", False):

@@ -21,11 +21,12 @@ python tools/licence/audit_dependencies.py
 python tools/licence/mutate_gates.py
 ~~~
 
-audit_artifact.py --build is not in that list: it builds a tarball and then
-reports every native source, licence text and application file the registry and
-the ledger have not been shown (163 findings on a clean checkout, with the
-PlayerOne policy among them), so it can only fail. The gate that decides a
-release is audit_release.py --kind source-tar, run by release.yml; to inspect a
+audit_artifact.py --build is not in that list, and it is an advisory report,
+not a gate (#1390): it builds a tarball and then reports every native source,
+licence text and application file the registry and the ledger have not been
+shown (163 findings on a clean checkout, with the PlayerOne policy among them),
+so it can only fail. Its output says so, before and after the findings. The gate
+that decides a release is audit_release.py --kind source-tar, run by release.yml; to inspect a
 tarball you already have, use audit_artifact.py --archive <tarball>, and
 audit_artifact.py --image <image.tar> inventories a container image.
 
@@ -53,6 +54,27 @@ findings; matching its bytes never produces release clearance. A new platform
 or changed executable requires a new evidence review, not a copied baseline
 hash. Native wheels, container images and appliance images need their own
 inspection; the existing reports state which were and were not available.
+
+Why a frozen leg fails, and what each class needs (issue 1073). A failed leg
+keeps its `gate-<platform>` artifact: `frozen-gate.json` (the findings) and
+`frozen-provenance.json` (what the collector read). A PROVENANCE finding names
+its cause: `no-toc-input` (the retained TOCs name no input), `toc-input-bytes-differ`
+(the build changed the file after collecting it) or `input-not-owned/<place>`
+(the bytes match an input that no package RECORD, repository path or reviewed
+runtime row owns; the place is `repo-probe-scratch` for a PyInstaller scratch copy).
+The interpreter's own standard library is the largest class. It clears only through
+tools/licence/release-reviewed-runtime.json, which runtime_manifest.py writes from
+the failed leg's `frozen-provenance.json` and the CPython source release for that
+exact interpreter version, whose SHA-256 the operator copies from python.org:
+
+~~~text
+python tools/licence/runtime_manifest.py --provenance frozen-provenance.json --cpython-source Python-3.12.X.tgz --tarball-sha256 <hex>
+~~~
+
+Rows exist only for files byte-identical to the source release; a runner that moves
+to a new CPython patch release needs the command run again. Native payload rights
+(NATIVE_UNREVIEWED, NATIVE_RIGHTS_OPEN), the ELF and Mach-O envelope, and the
+macOS code-signed bytes need review or owner rulings that no tool here can give.
 
 ## Updating evidence
 

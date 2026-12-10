@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from ..aio import reap
 from ..devices.base import Camera, DeviceError, Telescope
 from .. import tracking_probe
-from ..events import bus
+from ..events import bus, night_key
 from ..providers import NATIVE_AVAILABLE
 from .base import GUIDE_TRACE_S, Guider, GuideStats
 from .flight_recorder import FlightRecorder
@@ -721,6 +721,40 @@ def _folded_ortho_deg(cal: dict) -> float:
     return abs(math.degrees(folded))
 
 
+def _night_now() -> str:
+    """The night key of now: the one place the guider reads the clock for the
+    far-off-pole latch (a test pins it)."""
+    return night_key(time.time())
+
+
+def stars_without_trails(stars):
+    """``stars`` (``guide_star_find``'s dicts, brightest first) minus every
+    detection on a satellite or aircraft trail (#1473), by the same rule that
+    keeps a trail out of registration (``imaging.registration.without_trails``,
+    #1450). A trail's peaks each pass the find and are as bright as stars, so
+    the brightest-first list the host picks the calibration star from, and
+    checks "is there a star at all" against, could be filled by them: a frame
+    holding only a trail read as a frame with a guide star. The order of the
+    survivors is kept; a frame with no such line comes back as it came in.
+
+    The host's selections go through this. The engine's own acquisition
+    (``select_primary`` in the Rust wheel) reads the raw frame and is not
+    changed here."""
+    if not stars:
+        return stars
+    from ..imaging.registration import without_trails
+    from ..imaging.stars import Star
+    proxies = [Star(x=float(s["x"]), y=float(s["y"]),
+                    flux=float(s.get("mass") or 0.0),
+                    hfr=float(s.get("hfd") or 0.0),
+                    peak=float(s.get("peak") or 0.0)) for s in stars]
+    kept = without_trails(proxies)
+    if len(kept) == len(proxies):
+        return stars
+    keep = {id(p) for p in kept}
+    return [s for s, p in zip(stars, proxies) if id(p) in keep]
+
+
 def _nearest_within(stars: list[tuple[float, float]],
                     origin: tuple[float, float],
                     radius: float) -> tuple[float, float] | None:
@@ -910,6 +944,13 @@ class NativeGuider(Guider):
     _scope_dec_rad: float = _UNKNOWN_DECLINATION
     _caps: dict | None = None
     _needs_cal_said: tuple | None = None
+    #: #1384: the one reopen of a dropped guide camera a START may ask for.
+    #: ``_reopen_armed`` is True only between the top of ``start_guiding`` and
+    #: the moment its guide loop is created (the start and its calibration walk,
+    #: never the loop); ``_camera_reopened`` is spent by the first ask.
+    #: Class-level for the same ``__new__`` reason.
+    _reopen_armed: bool = False
+    _camera_reopened: bool = False
     #: #1374/#1375: arcsec per UNBINNED guide pixel, and whether it was derived
     #: from optics (the hub may refresh it) or declared by the caller.
     #: Class-level for the same ``__new__`` reason.
@@ -1098,6 +1139,14 @@ class NativeGuider(Guider):
         # threw away. Cleared only by a calibration this session actually
         # established — a fresh walk, or a persisted cal genuinely reused.
         self._cal_discarded = False
+        # #1448: the night the mount was last judged FAR OFF THE POLE (the
+        # resume ladder's first centring error beyond any tolerance), or None.
+        # While it is tonight's key, ``_persist_calibration`` writes nothing: a
+        # calibration measured on a mount 7 degrees off the pole describes a
+        # geometry the next night will not have, and was saved and offered for
+        # reuse on the 2026-12-07 resume. In memory only: a restart forgets it,
+        # and so does the night.
+        self._far_off_pole_night: str | None = None
 
         # #848: the calibration on probation (None when nothing is being
         # checked), and how many times the calibration has been discarded,
@@ -1405,6 +1454,8 @@ class NativeGuider(Guider):
                 # is exactly what Stop means — and nothing between this line and the
                 # loop may clear it again (``_abort_if_stopped`` is the only reader).
                 self._stop.clear()
+                self._reopen_armed = True
+                self._camera_reopened = False
                 self._lost = False
                 self._reacquire = 0
                 self._fault_frames = 0
@@ -1453,6 +1504,9 @@ class NativeGuider(Guider):
                 # #210: the engine is rebuilt just below, so nothing has fed
                 # ITS model yet. A reuse-path restore re-seeds this.
                 self._gp_fed_at = None
+                # #1384: a guide camera that already reads dropped is reopened
+                # once, before a walk that could only fail on it.
+                await self._reopen_dropped_camera()
                 rates = await self._read_guide_rates()
                 # Anything another thread's collector parked is ours to drop,
                 # and this is the thread, before one more engine is made.
@@ -1560,6 +1614,7 @@ class NativeGuider(Guider):
                             bus.publish("guide", **self.stats().__dict__)
                             frame = await self._expose()
                             stars, _meta = _native.guide_star_find(frame.data)
+                            stars = stars_without_trails(stars)
                             if not stars:
                                 raise DeviceError(
                                     "native guider: no guide star found — cannot "
@@ -1639,6 +1694,7 @@ class NativeGuider(Guider):
                 # engine dict / _active) — clear the hint so a stale
                 # "finding"/"calibrating" never outlives the transition it named.
                 self._phase_hint = None
+                self._reopen_armed = False      # the loop never reopens (#1384)
                 self._active = True
                 self._reuse_pulse_pending = reused
                 self._probation = _Probation(discard_epoch=self._discard_epoch,
@@ -1667,6 +1723,7 @@ class NativeGuider(Guider):
                 # it owns the phase and this must not touch it.
                 if not self._active:
                     self._phase_hint = None
+                self._reopen_armed = False
                 raise
 
     async def stop_guiding(self) -> None:
@@ -1800,6 +1857,7 @@ class NativeGuider(Guider):
             bus.publish("guide", **self.stats().__dict__)
             frame = await self._expose()
             stars, _meta = _native.guide_star_find(frame.data)
+            stars = stars_without_trails(stars)
             if not stars:
                 raise DeviceError(
                     "native guider: no guide star found — cannot calibrate")
@@ -3224,7 +3282,8 @@ class NativeGuider(Guider):
             return None
         try:
             stars, _meta = _native.guide_star_find(frame.data)
-            return [(float(s["x"]), float(s["y"])) for s in (stars or [])]
+            return [(float(s["x"]), float(s["y"]))
+                    for s in stars_without_trails(stars or [])]
         except Exception:  # pragma: no cover - defensive; a miss is not fatal
             return None
 
@@ -3584,7 +3643,38 @@ class NativeGuider(Guider):
 
     # -------------------------------------------------------------- exposures
 
+    async def _reopen_dropped_camera(self) -> bool:
+        """Ask the hub to reopen the guide camera, ONCE per start, when it
+        reads dropped (#1384, owner ruling (a): the guider's start and
+        calibration, no hub-level heal). Armed only inside ``start_guiding``.
+        The hub applies the ``escalation.reconnect_resume`` gate and does the
+        reopen (``Hub.reopen_guide_camera_once``). True only when the camera
+        was reopened. Never raises."""
+        if not self._reopen_armed or self._camera_reopened:
+            return False
+        if getattr(self.cam, "connected", True) is not False:
+            return False
+        self._camera_reopened = True
+        try:
+            from .. import hub as _hubmod
+            return bool(await _hubmod.hub.reopen_guide_camera_once(self.cam))
+        except asyncio.CancelledError:
+            raise
+        except Exception:                   # noqa: BLE001 - the start's own error says what failed
+            return False
+
     async def _expose(self):
+        """One guide frame, as ``_expose_retrying`` takes it, with one more
+        round of attempts after a reopen of a camera that dropped during the
+        start or its calibration walk (#1384)."""
+        try:
+            return await self._expose_retrying()
+        except DeviceError:
+            if not await self._reopen_dropped_camera():
+                raise
+            return await self._expose_retrying()
+
+    async def _expose_retrying(self):
         """Expose one guide frame, absorbing a transient camera fault (A1;
         final-branch-review I2): retry up to _EXPOSE_RETRIES times with
         _EXPOSE_BACKOFF_S backoff. Exhausted retries raise DeviceError, which
@@ -3883,6 +3973,7 @@ class NativeGuider(Guider):
                 raise DeviceError("native guider: Guiding Assistant cancelled")
             frame = await self._expose()
             stars, _meta = _native.guide_star_find(frame.data)
+            stars = stars_without_trails(stars)
             if not stars:
                 no_star_streak += 1
                 if no_star_streak >= _REACQUIRE_BUDGET:
@@ -3930,6 +4021,7 @@ class NativeGuider(Guider):
                           _PHASE_B_MSG)
                 frame = await self._expose()
                 stars, _meta = _native.guide_star_find(frame.data)
+                stars = stars_without_trails(stars)
                 if not stars:
                     # A dropped star mid-walk: treat as out-of-data, stop the
                     # walk and estimate from what we have.
@@ -4285,6 +4377,14 @@ class NativeGuider(Guider):
         stop's PPEC save alongside it)."""
         if not self.profile_id:
             return
+        if (self._far_off_pole_night is not None
+                and self._far_off_pole_night == _night_now()):
+            bus.log("warning",
+                    "native guider: not saving the calibration: the mount was "
+                    "judged far off the pole tonight, so it was measured on a "
+                    "geometry that will not hold; check polar alignment, and "
+                    "the next start calibrates fresh", "guide")
+            return
         if self._cal_discarded:
             bus.log("debug",
                     "native guider: not saving the calibration — it was "
@@ -4313,6 +4413,15 @@ class NativeGuider(Guider):
         except Exception as e:  # pragma: no cover - best effort
             bus.log("warning",
                     f"native guider: could not persist calibration: {e}", "guide")
+
+    def note_far_off_pole(self, far_off: bool) -> None:
+        """Record that the mount is, or is no longer, judged far off the pole
+        tonight (#1448). The resume ladder says so after a re-centre whose
+        first error no tolerance accepts (``hub.CENTERING_FAR_OFF_ARCMIN``),
+        and again, False, after one that centred clean. While it stands,
+        ``_persist_calibration`` refuses to save, so a calibration taken
+        there is used for the run and not kept for the next night."""
+        self._far_off_pole_night = _night_now() if far_off else None
 
     def clear_calibration(self) -> bool:
         """Delete this profile's persisted calibration AND its persisted PPEC

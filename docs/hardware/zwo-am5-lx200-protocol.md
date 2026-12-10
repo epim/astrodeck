@@ -127,6 +127,9 @@ The driver (`_GOTO_REFUSALS` in `server/astrodeck/devices/backends/zwo_am5.py`) 
 marked "as the INDIGO driver reads it" unless this rig confirmed it (e6 and e14). e11 and e12 were seen
 on syncs and fit the table; e3 came twice but not as "not initialized": both times a second command
 was on the wire. A sync refused with e12 says its limit lies between 3.9 and 6.7 degrees.
+The driver logs the mount's own `:GU#` status word (a word, never a position) beside every refusal the
+mount gives, so a first sighting explains itself, and it waits up to 3 s (`PULSE_WAIT_S`) for an outstanding
+guide pulse to end before sending a goto, an unpark or a home, refusing with its own words if one still is.
 
 **`e11#` = seen in answer to `:CM#` (sync) at the HOME position (bench, 2026-10-08,
 fw 1.8.8).** Every sync sent with the tube at home was refused: all but one answered

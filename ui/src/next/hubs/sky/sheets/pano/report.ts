@@ -96,6 +96,7 @@ const SHAPE: Desc<ReportInput> = {
         gyroSeenNonZero: 'bool',
         staleRefusals: 'num',
         staleLimitMs: STATS,
+        relativeGaps: { object: { n: 'num', held: 'num', ms: STATS } },
         latency: { object: { priorMs: 'num', tauMs: 'num', sigmaMs: 'num', pairs: 'num', applied: 'bool' } },
       },
     },
@@ -103,6 +104,9 @@ const SHAPE: Desc<ReportInput> = {
       object: {
         source: 'str', state: 'str', fNorm: 'num', sdPct: 'num', ratios: 'num', shortFovDeg: 'num',
         closurePct: 'num', gyroScale: 'num', ultraWideSuspected: 'bool',
+        lockRefreshes: {
+          array: { object: { turnedDeg: 'num', fromF: 'num', toF: 'num', why: 'str', passes: 'num', calls: 'num' } },
+        },
       },
     },
     loop: {

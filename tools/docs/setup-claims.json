@@ -459,7 +459,7 @@
   },
   {
     "page": "docs/guide/getting-started.md",
-    "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet (#630). A simulator connection and one exposure do not prove those engines are installed or that an unattended hardware session is ready. Standalone plate solving needs a separately installed ASTAP executable and star database.",
+    "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet (#1073). A simulator connection and one exposure do not prove those engines are installed or that an unattended hardware session is ready. Standalone plate solving needs a separately installed ASTAP executable and star database.",
     "source": "ui/src/next/hubs/rig/capture/CaptureScreen.tsx",
     "line": 282,
     "verified_by": "source-trace",
@@ -767,7 +767,7 @@
   },
   {
     "page": "docs/guide/install-binary.md",
-    "claim": "Native guiding and native autofocus require `astrodeck_native`, absent from published releases pending #630. ASTAP and its star database are a separate installation. Do not infer their presence from a working browser interface.",
+    "claim": "Native guiding and native autofocus require `astrodeck_native`, absent from published releases pending #1073. ASTAP and its star database are a separate installation. Do not infer their presence from a working browser interface.",
     "source": "packaging/entry.py",
     "line": 38,
     "verified_by": "source-trace",
@@ -1826,7 +1826,7 @@
   },
   {
     "page": "docs/guide/windows-rig.md",
-    "claim": "Install ASTAP and its star database separately for standalone solving. Native guiding and native autofocus also need `astrodeck_native`; that extension is not in published releases yet (#630). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. Check the selected provider in the UI.",
+    "claim": "Install ASTAP and its star database separately for standalone solving. Native guiding and native autofocus also need `astrodeck_native`; that extension is not in published releases yet (#1073). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. Check the selected provider in the UI.",
     "source": "ui/src/components/settings/ProfileList.tsx",
     "line": 552,
     "verified_by": "source-trace",
@@ -2184,7 +2184,7 @@
   },
   {
     "page": "docs/guide/orange-pi-appliance.md",
-    "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#630](https://github.com/epim/astrodeck/issues/630)). ASTAP and its star database are a separate installation. An Orange Pi running AstroDeck is not, by itself, evidence that either is present.",
+    "claim": "Native guiding and native autofocus require `astrodeck_native`, which published releases do not include yet ([#1073](https://github.com/epim/astrodeck/issues/1073)). ASTAP and its star database are a separate installation. An Orange Pi running AstroDeck is not, by itself, evidence that either is present.",
     "source": "packaging/astrodeck.spec",
     "line": 74,
     "verified_by": "source-trace",
@@ -2599,7 +2599,7 @@
   },
   {
     "page": "docs/guide/equipment-and-profiles.md",
-    "claim": "Native guiding and native autofocus require `astrodeck_native`. Published releases do not include it yet (#630). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. ASTAP is a separate executable and star-database installation for standalone solving.",
+    "claim": "Native guiding and native autofocus require `astrodeck_native`. Published releases do not include it yet (#1073). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. ASTAP is a separate executable and star-database installation for standalone solving.",
     "source": "ui/src/components/settings/OpticsPanel.tsx",
     "line": 255,
     "verified_by": "source-trace",
@@ -4318,7 +4318,7 @@
   },
   {
     "page": "docs/guide/troubleshooting.md",
-    "claim": "Native autofocus and native guiding require `astrodeck_native`; current published releases do not contain it (#630). Check the selected task provider before treating this as a device fault. PHD2 can provide guiding; NINA can supply the task providers its backend advertises.",
+    "claim": "Native autofocus and native guiding require `astrodeck_native`; current published releases do not contain it (#1073). Check the selected task provider before treating this as a device fault. PHD2 can provide guiding; NINA can supply the task providers its backend advertises.",
     "source": "server/astrodeck/solve/astap.py",
     "line": 18,
     "verified_by": "source-trace",
@@ -4851,7 +4851,7 @@
   },
   {
     "page": "docs/overview.md",
-    "claim": "Native guiding and native autofocus depend on `astrodeck_native`, which published releases do not yet package (#630). Standalone ASTAP solving needs a separate executable and star database. The Atlas has an offline schematic sky; survey tiles can be fetched for personal use, but AstroDeck distributes none.",
+    "claim": "Native guiding and native autofocus depend on `astrodeck_native`, which published releases do not yet package (#1073). Standalone ASTAP solving needs a separate executable and star database. The Atlas has an offline schematic sky; survey tiles can be fetched for personal use, but AstroDeck distributes none.",
     "source": "server/astrodeck/devices/base.py",
     "line": 4,
     "verified_by": "source-trace",
@@ -6378,7 +6378,7 @@
   },
   {
     "page": "README.md",
-    "claim": "The simulator renders a real star field that answers to where the mount points,\nwhere the focuser sits and which filter is in the light path. The simulator lets you exercise imaging and planning without hardware. Native\nautofocus and native guiding need `astrodeck_native`, which published releases\ndo not include yet (#630); standalone ASTAP solving needs a separate executable\nand star database. Put the blackout filter in and the\nframe goes dark, because the simulator knows what a blackout filter does.",
+    "claim": "The simulator renders a real star field that answers to where the mount points,\nwhere the focuser sits and which filter is in the light path. The simulator lets you exercise imaging and planning without hardware. Native\nautofocus and native guiding need `astrodeck_native`, which published releases\ndo not include yet (#1073); standalone ASTAP solving needs a separate executable\nand star database. Put the blackout filter in and the\nframe goes dark, because the simulator knows what a blackout filter does.",
     "source": "server/astrodeck/devices/base.py",
     "line": 1,
     "verified_by": "source-trace",
@@ -7829,7 +7829,7 @@
   },
   {
     "page": "README.md",
-    "claim": "- **Native engine packaging is incomplete (#630).** Published releases omit",
+    "claim": "- **Native engine packaging is incomplete (#1073).** Published releases omit",
     "source": "server/astrodeck/devices/base.py",
     "line": 1,
     "verified_by": "source-trace",

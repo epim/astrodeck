@@ -7,8 +7,9 @@ bare ``pass``, so an abort that never arrived left no line in any log. Each
 handler now logs one warning, in words only (no host, no device text, #906),
 and still does not raise for what it caught, so a wind-down completes.
 
-NINA's handler is not widened: a raw transport error from NINA still
-propagates out of ``abort_exposure`` exactly as before.
+Wave 20 ruling: NINA's handler IS widened to a transport failure. It is
+logged as "(link error)" and does not raise, and the cancel of a cancelled
+exposure proceeds.
 """
 from __future__ import annotations
 
@@ -130,16 +131,47 @@ async def test_a_nina_abort_that_nina_refuses_says_so(monkeypatch):
         await http.aclose()
 
 
-async def test_a_nina_transport_failure_in_the_abort_still_propagates(monkeypatch):
-    """Control (the ruling): NINA's handler is not widened."""
+async def test_a_nina_transport_failure_in_the_abort_is_logged_and_does_not_raise(monkeypatch):
+    """Wave 20 ruling (#1436): a transport failure in the NINA abort is caught
+    and logged, in fixed words (no device text, no address), and the abort
+    returns so a wind-down completes."""
     def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused", request=request)
+        raise httpx.ConnectError("refused by nina.invalid:1888", request=request)
 
     lines = _record_nina_log(monkeypatch)
     cam, http = _nina(handler)
     try:
-        with pytest.raises(httpx.ConnectError):
-            await cam.abort_exposure()
-        assert lines == []
+        await cam.abort_exposure()
+        assert lines == [("warning", "the camera abort was not delivered (link error)",
+                          "camera")]
+        assert "nina.invalid" not in lines[0][1]
+    finally:
+        await http.aclose()
+
+
+async def test_a_cancelled_nina_exposure_still_raises_the_cancel_when_the_abort_cannot_reach_nina(
+        monkeypatch):
+    """The cancel proceeds (#1436): the abort's transport failure no longer
+    replaces the ``CancelledError`` the cancelled exposure owes its caller."""
+    started = asyncio.Event()
+
+    async def hang_then_abort_fails(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/capture"):
+            started.set()
+            await asyncio.sleep(30)
+        if request.url.path.endswith("/abort-exposure"):
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json={"Success": True, "Response": {}})
+
+    lines = _record_nina_log(monkeypatch)
+    cam, http = _nina(hang_then_abort_fails)
+    try:
+        task = asyncio.ensure_future(cam.expose(5.0, 100, 10))
+        await asyncio.wait_for(started.wait(), 5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert ("warning", "the camera abort was not delivered (link error)",
+                "camera") in lines
     finally:
         await http.aclose()

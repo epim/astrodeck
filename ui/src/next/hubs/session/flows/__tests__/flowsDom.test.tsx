@@ -242,6 +242,18 @@ g.fetch = async (url: string, init?: { method?: string; body?: string }) => {
     json: async () => data,
   });
 
+  if (url === "/api/flows/import/nina" && method === "POST") {
+    return ok({
+      flow: { name: "LRGB M31", graph: { nodes: [], edges: [] } },
+      warnings: [
+        { code: "engine_does_it", level: "note", type: "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
+          path: "", text: "ParkScope: every run parks the mount." },
+        { code: "cooling_not_carried", level: "warn", type: "NINA.Sequencer.SequenceItem.Camera.CoolCamera",
+          path: "", text: "CoolCamera: cooling is not carried." },
+      ],
+      summary: { targets: 1, frames: 10, nodes: 3, wires: 2, warn: 1, note: 1, lines: ["1 target, 10 frames in all."] },
+    });
+  }
   if (url === "/api/flows") {
     if (libraryFails) {
       return {
@@ -674,6 +686,45 @@ await testAsync("the two creation cells open their sheets", async () => {
   click(tid("flows-quick"));
   await settle();
   eq(win.location.hash, "#/session/flows/flowQuick", "QUICK FLOW must open the quick sheet");
+});
+
+await testAsync("IMPORT NINA SEQUENCE is in the library and reviews a file before anything is saved", async () => {
+  seed("admin", ADMIN);
+  await mountAt("#/session/flows");
+  const chip = tid("flows-nina");
+  assert(chip != null, "the #/next library has no IMPORT NINA SEQUENCE entry");
+  eq(chip.textContent.trim(), "IMPORT NINA SEQUENCE", "and it is named as the classic library names it");
+  const input = container.querySelector("input[data-nina-file]");
+  assert(input != null, "no file picker beside it");
+  let opened = 0;
+  input.addEventListener("click", () => { opened++; });
+  click(chip);
+  eq(opened, 1, "pressing the entry must open the file picker");
+
+  const before = asked.length;
+  Object.defineProperty(input, "files", {
+    configurable: true,
+    value: [{ name: "night.json", text: async () => "NINA-FILE-TEXT" }],
+  });
+  await act(async () => { input.dispatchEvent(new win.Event("change", { bubbles: true })); });
+  await settle();
+  const post = asked.slice(before).find((a) => a.url === "/api/flows/import/nina");
+  assert(post != null, "the chosen file was not sent to the import route");
+  eq(post!.body.text, "NINA-FILE-TEXT", "the route must get the file's text");
+  const levels = Array.from(container.querySelectorAll("[data-nina-level]"))
+    .map((r: any) => r.getAttribute("data-nina-level")).join(",");
+  eq(levels, "warn,note", "the review sheet lists WARN before NOTE");
+  assert(!asked.slice(before).some((a) => a.method === "POST" && a.url === "/api/flows"),
+    "looking at the review must not save the flow");
+  click(tid("flows-nina-cancel"));
+  await settle();
+  eq(tid("flows-nina-review"), null, "CANCEL must close the review");
+});
+
+await testAsync("a viewer's IMPORT NINA SEQUENCE is locked and names the capability", async () => {
+  seed("viewer", ["view.status", "view.preview"]);
+  await settle();
+  eq(tid("flows-nina").getAttribute("aria-disabled"), "true", "importing a flow needs control.capture");
 });
 
 await testAsync("a library that could not be read says so and offers a RETRY that refetches", async () => {

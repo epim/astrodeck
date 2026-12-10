@@ -85,11 +85,16 @@ function fullInput(): ReportInput {
       gyroSeenNonZero: true,
       staleRefusals: 2,
       staleLimitMs: stats(2, 50, 150, 150),
+      relativeGaps: { n: 3, held: 2, ms: stats(3, 66, 130, 130) },
       latency: { priorMs: 80, tauMs: 74.5, sigmaMs: 6.25, pairs: 88, applied: true },
     },
     focal: {
       source: 'default', state: 'closed', fNorm: 1.2694, sdPct: 0.139, ratios: 9, shortFovDeg: 61.5,
       closurePct: 0.8, gyroScale: 0.0151, ultraWideSuspected: false,
+      lockRefreshes: [
+        { turnedDeg: 91.5, fromF: 1.25, toF: 1.1875, why: 'adopted', passes: 3, calls: 57 },
+        { turnedDeg: 181, fromF: 1.1875, toF: null, why: 'not-converged', passes: 6, calls: 228 },
+      ],
     },
     loop: {
       closed: true, method: 'image', preDeg: [0.5, -1.25, 6.75], postDeg: 0.04,

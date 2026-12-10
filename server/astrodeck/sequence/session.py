@@ -176,6 +176,13 @@ class SessionFrame(BaseModel):
     #: scale, so the frame passed only the pixel floor); None when the
     #: guider was not guiding, and for ledgers written before the field.
     guide_verdict: str | None = None
+    #: Set when the engine opened a cloud hold within minutes of this banked
+    #: light (``cloud_hold``, #1467): the frame may have been shot through
+    #: cloud the grader missed. A mark and never a rejection: the frame stays
+    #: accepted and counted, and a reader (the gallery, the stacker) decides
+    #: what to do with it. None for every other frame and for ledgers written
+    #: before the field.
+    suspect: str | None = None
 
     @model_serializer(mode="wrap")
     def _without_the_grades_it_lacks(self, handler):
@@ -185,7 +192,7 @@ class SessionFrame(BaseModel):
         budget (``test_s7_ledger_cost.py``). Read back, the defaults put
         them back."""
         data = handler(self)
-        for key in ("reject_reason", "guide_verdict"):
+        for key in ("reject_reason", "guide_verdict", "suspect"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

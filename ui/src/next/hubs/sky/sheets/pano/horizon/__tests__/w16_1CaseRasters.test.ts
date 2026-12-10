@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs';
 import { decodePng } from '../../../__sim__/png';
 import { BinState, PANO_H, PANO_W, type BandPanoramaLike } from '../../types';
 import { tracer } from '../horizonTrace';
-import { binProfile } from '../profile';
+import { HEDGE_STRIP_DEG, binProfile, hedgeProfile } from '../profile';
 
 let passed = 0;
 function test(name: string, fn: () => void) { fn(); passed++; console.log(`PASS ${name}`); }
@@ -50,7 +50,7 @@ const PINNED: Record<string, Counts & { bins: number[] }> = {
 
 const FIXTURES = new URL('./fixtures/', import.meta.url);
 
-function countsOf(id: string): Result {
+function countsOf(id: string, hedge = false): Result {
   const png = decodePng(readFileSync(new URL(`${id}.panorama.png`, FIXTURES)));
   const rgba = new Uint8ClampedArray(png.pixels);
   const rowAlt = (y: number) => 90 - y * 100 / (PANO_H - 1);
@@ -64,7 +64,8 @@ function countsOf(id: string): Result {
     return { topAlt: rowAlt(top), bottomAlt: rowAlt(bottom) };
   });
   const pano = { rgba, sigma: new Uint8Array(PANO_W * PANO_H).fill(5), observedRun: (x: number) => runs[x] } as unknown as BandPanoramaLike;
-  const draft = binProfile(tracer.extract(pano, { focalSdPct: 0.6, axisAltDeg: 23 }));
+  const traced = binProfile(tracer.extract(pano, { focalSdPct: 0.6, axisAltDeg: 23 }));
+  const draft = hedge ? hedgeProfile(traced, HEDGE_STRIP_DEG) : traced;
   const truth = (JSON.parse(readFileSync(new URL(`${id}.truth720.json`, FIXTURES), 'utf8')) as { bins: number; alt: number[] }).alt;
   assert.equal(truth.length, 720);
   const out: Result = { falseOpen: 0, measured: 0, low: 0, unknown: 0, falseOpenBins: [] };
@@ -102,6 +103,29 @@ for (const id of Object.keys(PINNED)) {
       const way = got[key] < want ? 'down' : 'up';
       assert.equal(got[key], want, `${id} ${key} is ${got[key]}, pinned ${want}: it moved ${way}, ${MEANING[key][got[key] < want ? 0 : 1]}`);
     }
+  });
+}
+
+// #1058: the same three panoramas with the profile hedged by the strip the scanner publishes with (2.5 degrees): no false-open Measured bin is left on
+// any of them, the 10 registration bins of the stabilised chart yard (48 to 50, 583 to 585, 620 to 622 and the roof's 213 to 217, which the strip also
+// covers) and bin 506 of the stabiliser-free one (#1408) included. The price is in Measured: each bin beside a Tall, Unknown or Low bin is Low, with the
+// traced altitude offered. Pinned both ways, as above: a hedge that reaches zero by closing less sky moves Measured up, one that lets a bin through moves
+// false-open up. Measured by `scratchpad hedge.ts` on this tree (strip 0 is the pinned set above, 0.5 / 1 / 2 / 2.5 degrees:
+// chart yard false-open 10 / 6 / 1 / 0, Measured 353 / 333 / 296 / 278; treeline 0 / 0 / 0 / 0, 664 / 637 / 587 / 563).
+const HEDGED: Record<string, Counts> = {
+  'chartyard-pan1-41': { falseOpen: 0, measured: 278, low: 116, unknown: 36 },
+  'treeline-pan1-41': { falseOpen: 0, measured: 563, low: 142, unknown: 12 },
+  'chartyard-pan1-41-noeis': { falseOpen: 0, measured: 272, low: 135, unknown: 30 },
+};
+for (const id of Object.keys(HEDGED)) {
+  test(`${id}, hedged by the strip: no false-open Measured bin, and the Measured, Low and Unknown counts are the pinned numbers`, () => {
+    const got = countsOf(id, true);
+    assert.deepEqual(got.falseOpenBins, [], `${id} hedged: bins ${got.falseOpenBins.join(' ')} are published open under a structure`);
+    for (const key of ['falseOpen', 'measured', 'low', 'unknown'] as (keyof Counts)[]) {
+      assert.equal(got[key], HEDGED[id][key], `${id} hedged ${key} is ${got[key]}, pinned ${HEDGED[id][key]}`);
+    }
+    // The hedge only closes or raises: no bin of the tracer's own profile is published lower or more open than the tracer left it.
+    assert.ok(got.measured <= countsOf(id).measured, 'the hedge never opens a bin');
   });
 }
 

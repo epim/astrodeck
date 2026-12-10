@@ -80,6 +80,61 @@ export function binProfile(c: ColumnHorizon): HorizonDraft {
   return { alt, suggested, state, reason, top, lowLight: c.lowLight };
 }
 
+/** The strip a Measured edge is hedged by, degrees (#1058): the scan's own stated azimuth uncertainty, `north.sigmaDeg`, which the simulator's cases
+ *  put at 2.0, rounded up to 2.5 for the half-degree bins and as a floor. A scan that states a larger uncertainty hedges by that. */
+export const HEDGE_STRIP_DEG = 2.5;
+/** An edge is hedged only where the strip holds a boundary this much higher than the bin's own: a smaller step is inside the tolerance every
+ *  measured bin is graded to anyway (the simulator's 2 degree false-open limit), and hedging it would raise the whole profile by a hair. */
+export const HEDGE_RISE_DEG = 2;
+
+/** The strip to hedge by for a scan whose north estimate states `sigmaDeg` (null when it states none). */
+export function hedgeStripDeg(sigmaDeg: number | null | undefined): number {
+  return typeof sigmaDeg === 'number' && Number.isFinite(sigmaDeg) && sigmaDeg > HEDGE_STRIP_DEG ? sigmaDeg : HEDGE_STRIP_DEG;
+}
+
+/**
+ * Hedge the published profile by the scan's azimuth uncertainty (#1058, ruled with the strip at its recommended width). A panorama carries the
+ * stabiliser's offset, a constant lateral shift of up to 1.8 degrees in the simulator, and the tracer is right about the picture it is given:
+ * beside every tall edge there is a strip where the picture shows sky and the truth is an obstruction. The scan already states its azimuth to
+ * `stripDeg` (north.sigmaDeg), where the rule that decides Measured tests a sigma of a sixth of a degree with no azimuth term. So a bin is
+ * published as far as the scan can place it, within `stripDeg` of azimuth either side (the nearest ceil(stripDeg x 2) bins):
+ *   * a Measured bin with a Tall, Unknown or Low bin in its strip is no longer Measured: it becomes Low, blocked at 90 with the highest altitude
+ *     traced in its strip as the suggestion, for the person to accept (the review list). Its `reason` is Low. The edge of a wall whose top the camera
+ *     could not place is the one place a hedge cannot be a number.
+ *   * otherwise a Measured bin publishes the highest altitude any Measured bin in its strip publishes, when that is more than HEDGE_RISE_DEG above
+ *     its own. It stays Measured: the altitude is one the camera measured, within the stated uncertainty of this azimuth, and higher is the safe direction.
+ * Every decision is read from the draft as it came in, so a bin that this makes Low does not make its neighbours Low in turn. The draft is not written;
+ * a draft with nothing to hedge is returned as it is. The simulator grades a hedged scan against the truth's maximum over the same strip (`hedge_deg`
+ * in horizon.json).
+ */
+export function hedgeProfile(d: HorizonDraft, stripDeg: number): HorizonDraft {
+  const w = Math.ceil(stripDeg * BINS_PER_DEG - 1e-9);
+  if (!(w >= 1)) return d;
+  const blocker = (i: number) => d.state[i] === BinState.Low || d.state[i] === BinState.Unknown || d.state[i] === BinState.Tall;
+  let out: HorizonDraft | null = null;
+  for (let i = 0; i < PROFILE_BINS; i++) {
+    if (d.state[i] !== BinState.Measured) continue;
+    let blocked = false, rise = d.alt[i], traced = d.suggested[i];
+    for (let k = -w; k <= w; k++) {
+      const j = (i + k + PROFILE_BINS) % PROFILE_BINS;
+      if (blocker(j)) blocked = true;
+      else if (d.state[j] === BinState.Measured) {
+        if (d.alt[j] > rise) rise = d.alt[j];
+        if (d.suggested[j] > traced || !Number.isFinite(traced)) traced = d.suggested[j];
+      }
+    }
+    if (blocked) {
+      out ??= cloneDraft(d);
+      out.state[i] = BinState.Low; out.reason[i] = ColState.Low; out.alt[i] = BLOCKED_ALT;
+      out.suggested[i] = Number.isFinite(traced) ? Math.max(traced, rise) : rise;
+    } else if (rise - d.alt[i] > HEDGE_RISE_DEG) {
+      out ??= cloneDraft(d);
+      out.alt[i] = rise;
+    }
+  }
+  return out ?? d;
+}
+
 function cloneDraft(d: HorizonDraft): HorizonDraft {
   return { alt: d.alt.slice(), suggested: d.suggested.slice(), state: d.state.slice(), reason: d.reason.slice(), top: d.top.slice(), lowLight: d.lowLight };
 }

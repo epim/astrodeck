@@ -19,7 +19,7 @@
     {
       "id": "guide-native-runtime",
       "page": "docs/guide/README.md",
-      "claim": "Native autofocus and guiding require the optional native engine; its current release packaging gap is tracked in [#630](https://github.com/epim/astrodeck/issues/630).",
+      "claim": "Native autofocus and guiding require the optional native engine; its current release packaging gap is tracked in [#1073](https://github.com/epim/astrodeck/issues/1073).",
       "sources": [
         {
           "path": "server/astrodeck/focus/native.py",

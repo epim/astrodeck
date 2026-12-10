@@ -41,7 +41,7 @@ On a fresh disconnected setup, **Simulator** assigns simulator devices. It is a 
 
 Device drivers and task engines are separate. The **Tasks** panel lets you select **Autofocus**, **Polar align**, and **Plate solve** providers. Read the resolved provider and its reason instead of assuming that an installed camera driver supplies every task.
 
-Native guiding and native autofocus require `astrodeck_native`. Published releases do not include it yet (#630). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. ASTAP is a separate executable and star-database installation for standalone solving.
+Native guiding and native autofocus require `astrodeck_native`. Published releases do not include it yet (#1073). PHD2 can provide guiding; NINA can supply the task providers its backend advertises. ASTAP is a separate executable and star-database installation for standalone solving.
 
 <a id="the-imaging-train-focal-length-and-the-scopes-name"></a>
 

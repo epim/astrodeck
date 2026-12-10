@@ -523,9 +523,9 @@ async def test_it_holds_the_cooler_while_one_target_has_set_and_another_can_run(
 async def test_it_holds_the_cooler_while_a_panel_is_waiting_out_its_centring_set_aside(
         rig, bus_lines):
     """The mixed shape (#1352 ruling, #1434): a set target beside a panel that
-    is only waiting out its 45 minute centring set-aside. The arm ends the
-    night for it, but the panel is due back in 35 minutes, so the cooler is
-    held exactly as ``spent_tonight`` always held it."""
+    is only waiting out its 45 minute centring set-aside. The panel is due back
+    in 35 minutes (the arm holds for it, #1434), so the cooler is held as
+    ``spent_tonight`` always held it."""
     _h, engine, warms, clock = rig
     panel = _high("Waiting panel")
     _arm_with([_floored("Set", 13.0, 40.0), panel], at=clock["t"],

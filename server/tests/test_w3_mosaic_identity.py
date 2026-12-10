@@ -142,7 +142,7 @@ def test_a_dark_joins_the_row_of_its_own_panel_by_id():
     assert report.frames_captured == 3
 
 
-def test_the_ids_survive_a_write_a_read_and_a_resume():
+def test_the_ids_survive_a_write_and_a_read():
     r = SessionReporter(SequencePlan(name="Veil"))
     for fr in _two_same_named_mosaics():
         r.record_frame(fr)
@@ -152,15 +152,10 @@ def test_the_ids_survive_a_write_a_read_and_a_resume():
     assert {(t.mosaic_id, t.panel_id) for t in loaded.targets} == {
         ("mosaic-A", "panel-A-1-1"), ("mosaic-A", "panel-A-1-2"),
         ("mosaic-B", "panel-B-1-1"), ("mosaic-B", "panel-B-1-2")}
-    # A crash-resume rebuilds the running totals from the persisted header:
-    # one more frame of B's panel 1-1 lands on B's row, not on a row of A's.
-    resumed = SessionReporter.attach_existing(r.id)
-    resumed.record_frame(_light(8, "B", "1-1"))
-    report = resumed.finalize("complete")
-    rows = {(t.mosaic_id, t.panel_id): t.frames for t in report.targets}
+    rows = {(t.mosaic_id, t.panel_id): t.frames for t in loaded.targets}
     assert rows == {("mosaic-A", "panel-A-1-1"): 2,
                     ("mosaic-A", "panel-A-1-2"): 1,
-                    ("mosaic-B", "panel-B-1-1"): 2,
+                    ("mosaic-B", "panel-B-1-1"): 1,
                     ("mosaic-B", "panel-B-1-2"): 2}
 
 

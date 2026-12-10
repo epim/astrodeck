@@ -22,6 +22,7 @@ import { libraryFailedIn } from "./flowsSlice";
 import { EmptyState } from "../ui";
 import { Icon } from "../icons";
 import { FlowLibraryCard, NewFlowCard, QuickFlowCard } from "./FlowLibraryCard";
+import NinaImport from "./NinaImportSheet";
 
 /** Mirrors `MY_FLOWS_FOLDER` in server/astrodeck/flows/models.py:35. The two
  *  creation cells close THIS grid and no other, because this is where a wizard,
@@ -228,6 +229,14 @@ export function FlowLibrary() {
           >
             QUICK FLOW
           </button>
+          {/* A NINA sequence file as a flow, reviewed before it is saved (#766).
+              Beside the other two ways to make one, in the quieter chrome. */}
+          <NinaImport
+            className="flex-none min-h-[40px] px-2.5 rounded-[10px] border border-line2
+                       bg-transparent text-dim font-display font-semibold
+                       text-[11px] tracking-[0.08em] whitespace-nowrap cursor-pointer
+                       transition-colors hover:border-accent hover:text-accent"
+          />
         </div>
         <div className="mt-2 flex flex-wrap gap-[7px]">
           {CHIPS.map((c) => {

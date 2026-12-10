@@ -14,7 +14,9 @@ names the cause, from the frame's pixels and the little the caller knows.
 THE CLASSES (``FrameClass``):
 
   * ``STARS``: the frame holds enough stars to measure; nothing is wrong with
-    the light path.
+    the light path. Not given to a frame the caller knows was taken far from
+    focus (``FrameContext.defocused``, #1350): a defocused ring counts as
+    stars and is not, and such a frame reads ``UNKNOWN`` instead.
   * ``OBSTRUCTED``: something in the foreground blocks part of the view: a
     smooth dark region with a SHARP edge against a lit sky, with the stars in
     the sky side only (a tree line, a roof, a wall). The #1093 signature.
@@ -100,11 +102,42 @@ class FrameContext:
     no ``NO_LIGHT``.
 
     ``stars``: the ``imaging.stars.detect_stars`` result, when the caller
-    already ran it on this frame. Saves a second detection pass."""
+    already ran it on this frame. Saves a second detection pass.
+
+    ``focuser_position`` and ``focus_position`` (#1350): where the focuser sat
+    when the frame was exposed, and where it was last judged to be in focus.
+    Both integer focuser steps; either unknown is None. A frame taken
+    ``DEFOCUS_MIN_STEPS`` or more from the focus has stars blown past the
+    detector's cutout, and ``classify`` does not call such a frame ``STARS``
+    (see ``defocused``). With either missing the focuser says nothing and the
+    classification is what it always was."""
     solver_missing: bool = False
     reference: Reference | None = None
     stars: list[Star] | None = None
+    focuser_position: int | None = None
+    focus_position: int | None = None
 
+    @property
+    def defocused(self) -> bool:
+        """True when the focuser is known to sit ``DEFOCUS_MIN_STEPS`` or more
+        from the position last judged in focus. False when either is unknown."""
+        if self.focuser_position is None or self.focus_position is None:
+            return False
+        return (abs(int(self.focuser_position) - int(self.focus_position))
+                >= DEFOCUS_MIN_STEPS)
+
+
+#: Focuser steps from the last in-focus position at which a frame is taken to
+#: be defocused (#1350). Derived, not guessed: the rig measures a defocused
+#: star growing at about 0.077 px per step from a 2.96 px focus
+#: (``focus.span``), so it fills the detector's ``HFR_BOX_PX`` (15 px) cutout
+#: at sqrt(15**2 - 2.96**2) / 0.077, about 190 steps. Past that the detector
+#: reports pieces of a ring rim as stars (focus_8900 to focus_10900 of the
+#: committed sweep, 600 to 1000 steps off, read ``STARS`` with 19 to 22 of
+#: them). A rig whose step is much finer or coarser than this one's passes
+#: its own limit by building the context with positions already scaled; the
+#: constant is one number for the one rig this was measured on.
+DEFOCUS_MIN_STEPS = 200
 
 #: Bright stars (``cloud_score``'s measure: peak at least 8 sigma over the
 #: background) a frame needs to be ``STARS``. The sparse-field line the
@@ -155,6 +188,15 @@ def classify(frame: Any, context: FrameContext | None = None) -> FrameClass:
     stars = ctx.stars if ctx.stars is not None else detect_stars(data)
     cloud = cloud_score(data, stars=stars)
     if not cloud.cloudy and cloud.bright_stars >= STARS_MIN_BRIGHT:
+        if ctx.defocused:
+            # A DEFOCUSED RING IS NOT STARS (#1350). The detector counts the
+            # pieces of a ring's rim and a field of donuts as stars, so the
+            # count alone cannot tell them from a focused field. The caller
+            # knows the focuser is far from its focus; believe that over the
+            # count. No class of its own (the owner's ruling): UNKNOWN names
+            # no cause, and every consumer already treats it as "do not
+            # proceed as though the stars were measurable".
+            return FrameClass.UNKNOWN
         return FrameClass.STARS
     if cloud.obstructed:
         return FrameClass.OBSTRUCTED

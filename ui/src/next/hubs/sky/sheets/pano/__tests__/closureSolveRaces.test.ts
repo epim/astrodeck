@@ -30,7 +30,7 @@ import { PRIOR_SD_PCT } from '../focal';
 import { expSO3, qmul } from '../rotation';
 import { Tracker } from '../tracker';
 import type { AlignResult, Edge, Keyframe, Quat } from '../types';
-import { SG, SpyFocal, lockedAt, run, worstYawError, yawError } from './synth/closureRig';
+import { SG, SpyFocal, lockedAt, noRefresh, run, worstYawError, yawError } from './synth/closureRig';
 import type { Run } from './synth/closureRig';
 
 let passed = 0, failed = 0;
@@ -98,14 +98,18 @@ class Drifting extends Watching {
   }
 }
 const EXPOSURE = (n: number): [number, number, number] => [1 + 0.004 * n, 1 + 0.003 * n, 1 + 0.002 * n];
+// Every ring here runs with the lock refresh off (`noRefresh`, #1201 stage 2b, as the closure siblings do): what these cases grade is the closure
+// solve in flight, its drop and the two races, none of which involve the refresh (it starts no later than REFRESH_UNTIL_DEG, before the closing
+// commit). With it on, each ring costs three more refresh solves of REFRESH_CALLS_PER_TICK aligner calls a tick, and this file ran past the 60 s
+// per-file limit on the slower Linux runner. The sweep in lockRefresh.test.ts runs the refresh.
 const real = (extra: Partial<Parameters<typeof run>[0]> = {}): Run => run({
-  priorScale: 1.0, frameGain: EXPOSURE, makeFocal: p => new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }), ...extra,
+  priorScale: 1.0, frameGain: EXPOSURE, makeTracker: noRefresh, makeFocal: p => new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }), ...extra,
 });
 const level = (extra: Partial<Parameters<typeof run>[0]> = {}): Run => run({
-  priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, makeFocal: p => lockedAt(new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })), ...extra,
+  priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 }, makeTracker: noRefresh, makeFocal: p => lockedAt(new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT })), ...extra,
 });
-const watching = (o: ConstructorParameters<typeof Tracker>[0]) => new Watching(o);
-const drifting = (o: ConstructorParameters<typeof Tracker>[0]) => new Drifting(o);
+const watching = (o: ConstructorParameters<typeof Tracker>[0]) => new Watching({ ...o, refreshLock: false });
+const drifting = (o: ConstructorParameters<typeof Tracker>[0]) => new Drifting({ ...o, refreshLock: false });
 const inFlight = (t: Tracker) => t.closing;
 /** Pump with no frames until the solve has ended (no keyframe is committed meanwhile). */
 const runOut = (t: Tracker) => { for (let guard = 0; t.closing && guard < 2000; guard++) t.pump(30); };

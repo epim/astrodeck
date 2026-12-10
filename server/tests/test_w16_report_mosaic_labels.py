@@ -10,21 +10,13 @@ from a target that happens to share its name. ``FrameRecord`` and
 both additive and None for every frame that is not a group member's light.
 
 WHAT IS PINNED HERE is the report's own half: a labelled frame labels its
-target row, a row keeps its label through a dark that carries none and through
-a crash-resume (``_Totals.from_report``), and a report written before the
-fields loads unchanged. WHO LABELS A FRAME (a group member's light frames and
+target row, a row keeps its label through a dark that carries none, and a report
+written before the fields loads unchanged. WHO LABELS A FRAME (a group member's light frames and
 nothing else, the FITS cards' rule) is the engine's ``_reporter_record``, which
 this work package does not own: see the hand-off in the work package's return.
 
 Mutants (each run from a byte backup of report.py, restored byte-identical
 and grepped gone; the failure is as pytest printed it):
-
-* ``from_report drops labels``: ``_Totals.from_report`` rebuilds each ``pt``
-  entry with ``"mosaic": None, "panel": None``. Reds
-  ``test_a_crash_resume_keeps_every_panels_label``::
-
-      AssertionError: ['Veil 1-1', 'Veil 1-2'] lost their labels over a
-      resume: [(None, None), (None, None)]
 
 * ``a later unlabelled frame overwrites``: ``_Totals.add`` writes the frame's
   label whatever it is (``if fr.mosaic:`` becomes ``if True:``). Reds
@@ -133,43 +125,3 @@ def test_a_dark_after_the_light_does_not_unlabel_its_panel():
     r.record_frame(_light(1.0, "Veil 1-1", mosaic="Veil", panel="1-1"))
     r.record_frame(_dark(2.0, "Veil 1-1"))
     assert _rows(r.finalize("complete")) == {"Veil 1-1": ("Veil", "1-1")}
-
-
-# ---------------------------------------------------------------- the resume
-
-def test_a_crash_resume_keeps_every_panels_label():
-    """``_Totals.from_report`` rebuilds the running totals from the persisted
-    header, and a resumed night then writes the report again from them. A
-    panel that gets no frame on the second pass must keep the label it was
-    written with, or the second write silently ungroups the mosaic."""
-    first = SessionReporter(SequencePlan(name="Veil"))
-    first.record_frame(_light(1.0, "Veil 1-1", mosaic="Veil", panel="1-1"))
-    first.record_frame(_light(2.0, "Veil 1-2", mosaic="Veil", panel="1-2"))
-    first.finalize("incomplete")
-
-    resumed = SessionReporter.attach_existing(first.id)
-    assert resumed is not None
-    # The second pass shoots an unrelated target only.
-    resumed.record_frame(_light(3.0, "M31"))
-    report = resumed.finalize("complete")
-
-    got = _rows(SessionReporter.load(first.id))
-    assert got["M31"] == (None, None)
-    lost = [n for n in ("Veil 1-1", "Veil 1-2") if got[n] == (None, None)]
-    assert not lost, (
-        f"{lost} lost their labels over a resume: "
-        f"{[got[n] for n in lost]}")
-    assert got["Veil 1-2"] == ("Veil", "1-2")
-    assert _rows(report) == got, "the returned report and the file agree"
-
-
-def test_a_resumed_panel_that_shoots_again_keeps_its_label_and_counts():
-    first = SessionReporter(SequencePlan(name="Veil"))
-    first.record_frame(_light(1.0, "Veil 1-1", mosaic="Veil", panel="1-1"))
-    first.finalize("incomplete")
-    resumed = SessionReporter.attach_existing(first.id)
-    resumed.record_frame(_light(2.0, "Veil 1-1", mosaic="Veil", panel="1-1"))
-    report = resumed.finalize("complete")
-    (row,) = report.targets
-    assert (row.mosaic, row.panel) == ("Veil", "1-1")
-    assert row.frames == 2 and row.integration_s == pytest.approx(600.0)

@@ -37,6 +37,7 @@ import asyncio
 import contextlib
 import math
 from collections.abc import Hashable
+from dataclasses import replace
 
 import numpy as np
 
@@ -122,6 +123,23 @@ SPARSE_FIELD_WARN = 15
 #: old reading, that a sweep which could not measure its points was too wide
 #: or too narrow.
 LIGHTLESS_CLASSES = frozenset({FrameClass.NO_LIGHT, FrameClass.OBSTRUCTED})
+
+def point_context(frame_context: FrameContext | None, position: int,
+                  start_position: int) -> FrameContext:
+    """The classifier's context for the frame exposed at ``position`` (#1350,
+    #1364): the caller's ``frame_context`` (None is an empty one) with the
+    focuser's state filled in. ``focuser_position`` is where this point was
+    exposed. ``focus_position`` stays the caller's when it gave one (the
+    position last judged in focus), and is otherwise the sweep's own
+    ``start_position``, the best guess the sweep was asked to bracket. So a
+    point several hundred steps out whose frame is a ring reads as defocused,
+    not as the stars its rim counts as."""
+    base = frame_context if frame_context is not None else FrameContext()
+    return replace(
+        base, focuser_position=int(position),
+        focus_position=(base.focus_position if base.focus_position is not None
+                        else int(start_position)))
+
 
 #: Measured points a minimum needs on EACH side to count as bracketed (#1077
 #: fix 3: "at least two measured points on each side of a clear minimum").
@@ -1365,7 +1383,8 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                         dropped.append((pos, n))
                         if pos not in drop_class:
                             drop_class[pos] = await asyncio.to_thread(
-                                classify, frame, frame_context)
+                                classify, frame,
+                                point_context(frame_context, pos, start_pos))
                         why = (f"only {n} stars — a fit point needs "
                                f"{MIN_STARS_PER_POINT}")
                         # A railed frame's missing stars MERGED; remember the
@@ -1493,6 +1512,11 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
                 # beside σ, so it gets the same voter count σ was computed from.
                 sweep.add_measurement(pos, float(hfr), sigma, n)
                 points.append((pos, float(hfr), sigma))
+                # A MEASUREMENT ENDS THE ROW OF DROPS (#1472). "N tries in a
+                # row" is said of unmeasured tries with nothing measured
+                # between them, so a position dropped, measured and dropped
+                # again starts its count at one.
+                drops_here, drop_pos = 0, None
                 counts.append(found)
                 # The count on a GOOD point is the margin: a sweep that works
                 # with 9 stars and one that works with 90 look identical in a

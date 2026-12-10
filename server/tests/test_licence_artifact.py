@@ -188,3 +188,49 @@ def test_asset_credit_must_match_reviewed_licence(sample):
 def test_unknown_virtual_runtime_cannot_inherit_vite_licence(sample):
     sample[3]["files"][0]["inputs"] = ["build-helper:foreign-plugin-runtime"]
     assert "unclassified build input" in findings(sample)
+
+
+def _stub_the_archive_path(monkeypatch, tmp_path):
+    """Run main() over a tiny stand-in tarball: the build and the registry review are not what is tested."""
+    archive = tmp_path / "a.tar.gz"
+    archive.write_bytes(b"not read: read_archive is stubbed")
+    credits = tmp_path / "credits.json"
+    credits.write_text("{}", encoding="utf-8")
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(gate, "build_tarball", lambda repo, out: archive)
+    monkeypatch.setattr(gate, "read_archive", lambda path: ({}, []))
+    monkeypatch.setattr(gate, "review", lambda *args: (["a.dll: unaccounted binary member"], [{}]))
+    return archive, ["--credits", str(credits), "--ui-inventory", str(inventory),
+                     "--report", str(tmp_path / "report.json")]
+
+
+def test_build_mode_says_in_its_output_that_it_is_advisory_and_names_the_real_gate(monkeypatch, tmp_path, capsys):
+    """#1390: audit_artifact --build can only fail on a clean checkout, so its output must say it decides nothing."""
+    _, extra = _stub_the_archive_path(monkeypatch, tmp_path)
+    code = gate.main(["--build", *extra])
+    out = capsys.readouterr().out
+    assert code == 1  # what it computes is unchanged
+    assert "Artifact gate: FAIL (1 files, 1 findings)" in out
+    assert out.count("ADVISORY") == 2  # before the findings and after the verdict line
+    assert "not a release gate" in out
+    assert "audit_release.py --kind source-tar" in out
+    assert out.index("ADVISORY") < out.index("a.dll: unaccounted binary member")
+    assert out.rindex("ADVISORY") > out.index("Artifact gate: FAIL")
+
+
+def test_archive_mode_is_not_labelled_advisory(monkeypatch, tmp_path, capsys):
+    """Only --build is advisory: --archive inspects a tarball the caller chose and stays a plain verdict."""
+    archive, extra = _stub_the_archive_path(monkeypatch, tmp_path)
+    gate.main(["--archive", str(archive), *extra])
+    out = capsys.readouterr().out
+    assert "Artifact gate: FAIL" in out and "ADVISORY" not in out
+
+
+def test_build_flag_help_and_docs_say_advisory(capsys):
+    with pytest.raises(SystemExit):
+        gate.main(["--help"])
+    helptext = " ".join(capsys.readouterr().out.split())
+    assert "ADVISORY ONLY, not a release gate" in helptext
+    assert "advisory report, not a gate" in " ".join((ROOT / "tools/licence/README.md").read_text(encoding="utf-8").split())
+    assert "--build is an ADVISORY report, not a gate" in " ".join(gate.__doc__.split())

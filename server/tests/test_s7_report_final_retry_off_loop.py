@@ -607,8 +607,7 @@ def test_tonight_really_read_both_ledgers(client, read_guard):
 #: ``SessionReporter``'s methods that read a report file. ``summaries`` since
 #: H4 (#536): it reads every report that has no current summary, and it is
 #: the only reader the Tonight route names now.
-_READERS = {"read", "load", "list_reports", "scan_reports", "attach_existing",
-            "summaries"}
+_READERS = {"read", "load", "list_reports", "scan_reports", "summaries"}
 
 
 def _callers() -> set[tuple[str, tuple[str, ...]]]:
@@ -659,9 +658,6 @@ def test_the_exercise_covers_every_production_reader():
     inside a route the exercise above drives, found by the route table from
     the exercise's own paths, and every route driven names one. A new
     caller fails here until it is driven there.
-
-    ``attach_existing`` has no production caller today; a caller that
-    appears must be added to the exercise too.
 
     RED under the mutant "a reader nobody drives" (a ``SessionReporter.load``
     added to the engine's ``_finalize_report``), observed:

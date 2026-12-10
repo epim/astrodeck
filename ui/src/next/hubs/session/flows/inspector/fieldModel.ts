@@ -37,6 +37,18 @@ export function dialStopPx(labels: readonly string[]): number {
   return Math.max(DIAL_STOP_MIN_PX, Math.ceil(longest * DIAL_CHAR_PX) + DIAL_STOP_GAP_PX);
 }
 
+/** The most horizontal drag one step of a Dial may need (#1452, the owner's
+ *  ruling): a dial of wide stops (the CONDITION 'When' list's 216 px) moves one
+ *  predicate per this many px, not per stop width, so a 284 px column does not
+ *  need most of its width for one step. */
+export const DIAL_DRAG_MAX_PX = 80;
+
+/** Px of drag per predicate for a dial whose stops are `stopPx` wide: the stop's
+ *  own width, never more than `DIAL_DRAG_MAX_PX`. */
+export function dialDragPx(stopPx: number): number {
+  return Math.min(stopPx, DIAL_DRAG_MAX_PX);
+}
+
 /** The options a select should offer for `value`.
  *
  *  COPIED, deliberately, from `components/flows/FlowFieldRow.tsx`'s export of

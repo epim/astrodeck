@@ -31,7 +31,7 @@ On Linux ARM64, `uname -m` should report `aarch64`. A 32-bit ARM system cannot u
 
 The binary contains Python and the built browser interface. It is an executable, not an installer. It extracts bundled files at startup; startup time depends on the machine. If the operating system blocks an unfamiliar download, verify its source before changing that decision.
 
-Native guiding and native autofocus require `astrodeck_native`, absent from published releases pending #630. ASTAP and its star database are a separate installation. Do not infer their presence from a working browser interface.
+Native guiding and native autofocus require `astrodeck_native`, absent from published releases pending #1073. ASTAP and its star database are a separate installation. Do not infer their presence from a working browser interface.
 
 <a id="the-security-warnings"></a>
 

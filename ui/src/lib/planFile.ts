@@ -17,6 +17,23 @@ export function parsePlanFile(text: string): Record<string, unknown> {
   return raw as Record<string, unknown>;
 }
 
+/** What the plan door says to a NINA Advanced Sequencer file (#766). A NINA
+ *  sequence becomes a flow, not a plan, and there is one translation, in
+ *  Flows, so this door names it rather than failing with "not an AstroDeck
+ *  plan file". */
+export const NINA_FILE_POINTER =
+  "This is a NINA sequence file, which imports as a flow. Open Flows and "
+  + "choose IMPORT NINA SEQUENCE.";
+
+/** Is this parsed file a NINA sequencer container (a whole sequence, a saved
+ *  target or a template)? Read from the root `$type` the way the server reads
+ *  it, never from the file name. */
+export function isNinaSequence(raw: Record<string, unknown>): boolean {
+  const t = raw["$type"];
+  return typeof t === "string"
+    && t.split(",")[0].trim().startsWith("NINA.Sequencer.Container.");
+}
+
 /** The filename GET /api/plans/{id}/export sends as Content-Disposition
  *  (server: `app.py::export_plan`) — mirrored here ONLY so the export toast
  *  (R2-PLN-03) can name the actual downloaded file; the server's sanitizing

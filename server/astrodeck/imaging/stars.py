@@ -410,6 +410,24 @@ OBSTRUCTION_MIN_LIT_STARS = 3
 #: nine above a tenth. A tenth keeps the trees and refuses most of those.
 OBSTRUCTION_MAX_CORE_DENSITY_RATIO = 0.1
 
+#: A SPARSE LIT SIDE (#1349). The block-by-block pass is the guard against a
+#: defocused ring, whose rim passes the whole-frame detector as a dozen
+#: "stars" and the block pass as none (#1287). It also fails a real foreground
+#: over a sparse field (a narrowband sub, a short focus frame): the lit side
+#: holds a few real stars and the block pass, judging each block against its
+#: own noise, keeps fewer than ``OBSTRUCTION_MIN_LIT_STARS`` of them. When it
+#: does, the whole-frame pass is allowed to make up the count, but only with
+#: stars that cannot be a ring's rim: COMPACT ones (a ``hfr`` under
+#: ``SIZE_FINE_MAX_BOX_HFR``, the line the size metric already draws; the rim
+#: pieces of the real defocused crops measure 4.13 to 5.52, a real in-focus
+#: narrowband star 2.63), and INTERIOR ones (not in a block the foreground's
+#: edge touches, where a detector mistakes the edge for stars). The dark side
+#: must also hold no star at all, not merely a thin one: its evidence is that
+#: it is empty. A frame whose two passes cannot reach the count between them
+#: keeps the old answer, no verdict, which is the safe direction (a tree read
+#: as cloud holds the run; a false obstruction teaches the horizon).
+OBSTRUCTION_DEDUP_PX = 3.0
+
 
 @dataclass(frozen=True)
 class Obstruction:
@@ -482,8 +500,38 @@ def find_obstruction(data: np.ndarray, stars: list[Star]) -> Obstruction | None:
     lit_stars = [star for star in detect_stars(data, obstruction=found)
                  if not found.covers(star)]
     if len(lit_stars) < OBSTRUCTION_MIN_LIT_STARS:
-        return None
+        # A SPARSE LIT SIDE (#1349): see ``OBSTRUCTION_DEDUP_PX``.
+        if in_core:
+            return None
+        lit_stars = _sparse_lit_stars(found, stars, lit_stars)
+        if len(lit_stars) < OBSTRUCTION_MIN_LIT_STARS:
+            return None
     return Obstruction(dark, regions, lit_stars)
+
+
+def _sparse_lit_stars(found: Obstruction, first_pass: list[Star],
+                      block_pass: list[Star]) -> list[Star]:
+    """The block pass's lit stars, made up with the whole-frame pass's stars
+    that are COMPACT and INTERIOR to the lit side and not already in the list
+    (a star within ``OBSTRUCTION_DEDUP_PX`` of one in it is that star). See
+    ``OBSTRUCTION_DEDUP_PX`` for why those two conditions."""
+    dark = found.dark
+    padded = np.pad(dark, 1, constant_values=False)
+    touches_dark = np.zeros_like(dark)
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            touches_dark |= padded[dy:dy + dark.shape[0], dx:dx + dark.shape[1]]
+    made_up = list(block_pass)
+    for star in first_pass:
+        if found.covers(star) or star.hfr >= SIZE_FINE_MAX_BOX_HFR:
+            continue
+        if touches_dark[found.regions.block_of(star.y, star.x)]:
+            continue
+        if any(math.hypot(star.x - other.x, star.y - other.y)
+               < OBSTRUCTION_DEDUP_PX for other in made_up):
+            continue
+        made_up.append(star)
+    return made_up
 
 
 def _peaks(img: np.ndarray, k_sigma: float, bg: float, noise: float,

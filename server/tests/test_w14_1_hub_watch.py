@@ -338,7 +338,10 @@ async def test_a_rig_disconnect_clears_a_latched_stop_and_the_anchor(rig, lines)
     assert v.kind == "anchored" and v.reason == "the first observation", v
 
 
-async def test_a_run_with_no_rotator_is_not_watched(rig, lines):
+async def test_one_solve_with_no_rotator_only_anchors_and_says_nothing(
+        rig, lines):
+    # (#1387: a rig with no rotator IS watched, from its second solve; see
+    # tests/test_w20_1_no_rotator_watch.py. One solve is an anchor.)
     rig.devices.pop("rotator")
     ctx = await sky_angle.exposure_context(rig, rig.require("camera"))
     res = SolveResult(success=True, ra_hours=RA_H, dec_deg=DEC,

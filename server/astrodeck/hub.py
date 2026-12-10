@@ -1265,6 +1265,12 @@ class Hub:
         self.previews: dict[int, PreviewEntry] = {}   # id -> ring slot
         self.preview_thumbs: dict[int, bytes] = {}    # id -> thumb (kept longer)
         self.last_frame = None                  # most recent CameraFrame
+        #: Where the focuser sat when an autofocus last succeeded (#1350,
+        #: #1364): the position this rig was last judged in focus at. In
+        #: memory only (a restart forgets it, and "unknown" is a safe answer:
+        #: ``FrameContext.defocused`` is then False). Written by
+        #: ``note_focus_position``.
+        self.focus_position: int | None = None
         # ONE frame per role, replaced on every capture: a 26 MP uint16 frame
         # is ~50 MB on a Pi, so a queue of them is a queue of out-of-memory
         # kills. The bound is the feature's shape, not a limitation of it -
@@ -2281,6 +2287,7 @@ class Hub:
         the other call's post-await fence check sees the advance regardless
         of how far this teardown gets."""
         self._teardown_epoch += 1
+        self._cancel_abandoned_reopens()    # #1476: no reopen task outlives the rig
         self.stop_loop()
         self.stop_wcs_worker()              # per-frame-wcs R1: never outlive the hub
         self.live_stacker = None            # NOV-1: release the accumulator on teardown
@@ -2598,6 +2605,52 @@ class Hub:
                     f"reconnect {role} timed out after "
                     f"{RECONNECT_ATTEMPT_TIMEOUT_S:g} s: the device did not "
                     f"answer its reopen; counted as a failed attempt", "hub")
+            return False
+
+    def _cancel_abandoned_reopens(self) -> None:
+        """Cancel every reopen that timed out and was left running (#1453),
+        and forget it (#1476). The rig is being torn down, so nothing wants
+        the open's result: a reopen that never returns would otherwise sit as
+        a pending task until the loop closed. The cancel ends the WAIT; a
+        vendor call already inside a worker thread still runs to its end,
+        which nothing can prevent. Synchronous and never raises, so it cannot
+        disturb the teardown's own cancel semantics."""
+        abandoned = getattr(self, "_abandoned_reopens", None)
+        if not abandoned:
+            return
+        entries = list(abandoned.values())
+        abandoned.clear()
+        for attempt, _device in entries:
+            with contextlib.suppress(Exception):
+                attempt.cancel()
+
+    async def reopen_guide_camera_once(self, cam) -> bool:
+        """The guider's one reopen of a dropped guide camera (#1384, ruling
+        (a)): called by ``NativeGuider`` at a start and at a failed
+        calibration, never by a hub-level heal. True only when ``cam`` reads
+        dropped, sits in the ``guide_camera`` role (or the ``camera`` role,
+        when the guider shares the imaging sensor) and ``reconnect_role``
+        reopened it. Gated on ``escalation.reconnect_resume``, the setting
+        that already means "heal a dropped device"; off, nothing is asked of
+        any device. Never raises."""
+        try:
+            if not config_store.cfg().escalation.reconnect_resume:
+                return False
+            if getattr(cam, "connected", True) is not False:
+                return False                 # not dropped: nothing to reopen
+            role = next((r for r in ("guide_camera", "camera")
+                         if self.devices.get(r) is cam), None)
+            if role is None:
+                return False
+            bus.log("warning",
+                    f"the guide camera reads dropped: reopening the {role} "
+                    f"once before the guider goes on", "guide")
+            return bool(await self.reconnect_role(role))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a reopen that fails leaves the guider's own error to say so
+            self.say_swallowed("the guider could not reopen its dropped "
+                               "camera", exc)
             return False
 
     def _reopen_still_in_driver(self, role: str) -> bool:
@@ -4444,8 +4497,16 @@ class Hub:
                       binning: int = 1, save: bool = False, target: str = "",
                       frame_type: str = "Light", request_id: str | None = None,
                       mosaic: str | None = None,
-                      panel: str | None = None) -> dict:
+                      panel: str | None = None,
+                      probe: bool = False) -> dict:
         """Expose one frame, publish it and, with ``save``, write it.
+
+        ``probe`` (#1392) marks a frame taken to be MEASURED, not looked at: a
+        cloud hold's probe, the sky pre-check, a flat-metering trial. It comes
+        back with its statistics, star count and cloud verdict like any frame,
+        but it is not published as a preview, does not take the preview ring's
+        or the live stack's place, and does not become the frame "save last
+        frame" would write. It is never saved, so ``save`` with it is an error.
 
         ``mosaic`` and ``panel`` say that the frame is a mosaic panel (#189
         U-08): ``mosaic`` is ``naming.mosaic_label(group.name, group.id)`` and
@@ -4453,6 +4514,8 @@ class Hub:
         ``MOSAIC`` and ``PANEL`` cards and the ``$$PANEL$$`` token. Unset (the
         default, and every caller but a mosaic's), the frame's header and path
         are exactly what they always were."""
+        if probe and save:
+            raise ValueError("a probe frame is a measurement and is never saved")
         cam: Camera = self.require("camera")
         # Serialize the exposure against every other capture path (loop / single /
         # autofocus / sequence / solve) so two coroutines can't poll the shared
@@ -4502,7 +4565,7 @@ class Hub:
         # expose() and the frame already carries its saved_path.
         local_save_path: Path | None = None
         snap: CaptureSnapshot | None = None
-        if not remote_save:
+        if not remote_save and not probe:
             # THE RIG, READ ONCE, ON THE EXPOSURE'S OWN TIMELINE - for the
             # unsaved frame as well, because that is the frame
             # ``promote_last_frame`` may be asked to write minutes and one slew
@@ -4524,8 +4587,10 @@ class Hub:
         if save and snap is not None:
             local_save_path = await self._save_captured_frame(frame, snap)
 
-        info = await self._publish_preview(frame, wheel_slot=wheel_slot,
-                                          **({"capture_request_id": request_id} if request_id else {}))
+        info = await self._publish_preview(
+            frame, wheel_slot=wheel_slot,
+            **({"capture_request_id": request_id} if request_id else {}),
+            **({"probe": True} if probe else {}))
         if save and isinstance(info, dict):
             # UX #1: hand the RESOLVED filter (same value the FITS card carries)
             # back to the caller. The sequence engine records THIS, not the plan's
@@ -5489,9 +5554,18 @@ class Hub:
 
     async def _publish_preview(self, frame, *,
                                wheel_slot: int | None = ...,
-                               capture_request_id: str | None = None) -> dict:
+                               capture_request_id: str | None = None,
+                               probe: bool = False) -> dict:
         """Build + publish the ``preview`` event = the PreviewInfo contract
         (live-preview spec §4.5/§6). Two corrected paths:
+
+        ``probe`` (#1392): the frame is a measurement, not a picture (a cloud
+        hold's probe, the sky pre-check, a flat-metering trial). It is judged
+        exactly as any frame is (statistics, star count, HFR, the cloud
+        verdict) but never reaches the operator: no ``preview`` event, no entry
+        in the preview ring, no live-stack sub, and none of the encodes (JPEG,
+        PNG, thumbnail, histograms), which are what a probe's only reader
+        never looks at. ``info["id"]`` is None, and ``info["probe"]`` is True.
 
         * **NINA** — pre-rendered (auto-stretched) JPEG used verbatim; histogram
           is display-domain (``data_is_linear=False``); no lossless/linear
@@ -5500,8 +5574,11 @@ class Hub:
           AND the star overlay; display JPEG via the auto-stretch; both a display
           histogram and a true linear histogram; a lossless PNG + the linear
           array kept for the latest 1–2 frames only (Pi memory)."""
-        self.preview_seq += 1
-        pid = self.preview_seq
+        if probe:
+            pid = None
+        else:
+            self.preview_seq += 1
+            pid = self.preview_seq
         data = frame.data
         source = self._preview_source()
         binning = int(getattr(frame, "binning", 1) or 1)
@@ -5537,11 +5614,17 @@ class Hub:
         # the last slew and the mount has said nothing recent either — an absence
         # the UI reads as "not identified yet" and explains, rather than a block
         # saying "unknown". Cached on the solve, so this costs a dict copy.
-        field = self._field_block(pid)
+        field = self._field_block(pid) if not probe else None
         if field is not None:
             info["field"] = field
+        if probe:
+            info["probe"] = True
 
-        if is_nina:
+        if is_nina and probe:
+            # NINA hands over no linear pixels and no star list: a probe's
+            # statistics are all there is to read, and they are in `info`.
+            entry = None
+        elif is_nina:
             # display = NINA's rendered bytes verbatim; histogram is of the
             # decoded 8-bit copy, honestly labeled display-domain.
             display, mime = frame.rendered_bytes, frame.rendered_mime
@@ -5584,7 +5667,7 @@ class Hub:
             # frame (#1350). detect_stars / measure_stars / cloud_score stay on
             # the sub below. No-op when unarmed.
             ls_info = None
-            if self.live_stacker is not None:
+            if self.live_stacker is not None and not probe:
                 outcome = await asyncio.to_thread(
                     self.live_stacker.add, sub, frame.exposure_s, stars=measured)
                 mean = self.live_stacker.mean()
@@ -5616,14 +5699,18 @@ class Hub:
                            "clipped": outcome.clipped,
                            "dx": round(outcome.dx, 2),
                            "dy": round(outcome.dy, 2)}
-            black, mid, white = await asyncio.to_thread(auto_levels, data)
-            jpeg, dw, dh = await asyncio.to_thread(
-                to_jpeg, data, black=black, mid=mid, white=white)
-            lossless = await asyncio.to_thread(to_png, data)
-            thumb = await asyncio.to_thread(to_thumb, data)
-            # display-domain histogram (handles have travel) + the true linear one
-            stretched = await asyncio.to_thread(stretch_with, data, black, mid, white)
-            hist_display = await asyncio.to_thread(display_histogram, stretched)
+            if not probe:
+                black, mid, white = await asyncio.to_thread(auto_levels, data)
+                jpeg, dw, dh = await asyncio.to_thread(
+                    to_jpeg, data, black=black, mid=mid, white=white)
+                lossless = await asyncio.to_thread(to_png, data)
+                thumb = await asyncio.to_thread(to_thumb, data)
+                # display-domain histogram (handles have travel) + the true
+                # linear one
+                stretched = await asyncio.to_thread(
+                    stretch_with, data, black, mid, white)
+                hist_display = await asyncio.to_thread(
+                    display_histogram, stretched)
             # EVERY per-frame quality number, from the one detection pass above
             # (`stars`), in the one place the engine's gate can also be pointed
             # at: hfr / stars / star_list / star_flux_median / ecc / tilt. See
@@ -5632,16 +5719,21 @@ class Hub:
             grade = await asyncio.to_thread(
                 grade_frame, sub, full_well=info["full_well"], stars=measured)
             hfr, count = grade.get("hfr"), grade.get("stars")
-            info.update({
-                "histogram": hist_display,
-                "histogram_linear": await asyncio.to_thread(compute_histogram, sub),
-                "histogram_domain": "display",
-                "display_width": dw, "display_height": dh,
-                "mime": "image/jpeg", "has_lossless": True,
-                "auto_levels": {"black": round(black, 4), "mid": round(mid, 4),
-                                "white": round(white, 4)},
-                "star_list": grade["star_list"],
-            })
+            if probe:
+                info["star_list"] = grade["star_list"]
+            else:
+                info.update({
+                    "histogram": hist_display,
+                    "histogram_linear": await asyncio.to_thread(
+                        compute_histogram, sub),
+                    "histogram_domain": "display",
+                    "display_width": dw, "display_height": dh,
+                    "mime": "image/jpeg", "has_lossless": True,
+                    "auto_levels": {"black": round(black, 4),
+                                    "mid": round(mid, 4),
+                                    "white": round(white, 4)},
+                    "star_list": grade["star_list"],
+                })
             # Absolute per-SUB SNR input (polish grab-bag (b)): the median
             # background-subtracted flux of the SAME trusted mid-bright stars the
             # marks come from, over the same single detection pass. The client
@@ -5694,7 +5786,7 @@ class Hub:
             # and only on linear subs (the Radon fit needs unstretched pixels).
             # Reuses the single detect_stars pass above (center on the brightest
             # star); a no-op when disarmed so the preview path stays byte-identical.
-            if self.bahtinov is not None and data_is_linear:
+            if self.bahtinov is not None and data_is_linear and not probe:
                 from .imaging import analyze_bahtinov
                 res = await asyncio.to_thread(
                     lambda: analyze_bahtinov(sub, None, stars=measured,
@@ -5721,7 +5813,7 @@ class Hub:
             # is 2268 px across - run coarse focus first". The star list from
             # the single detection pass above is handed over so the wrapper's
             # screen costs no second scan.
-            if data_is_linear:
+            if data_is_linear and not probe:
                 from .imaging.defocus import measure_defocus
                 blob = await asyncio.to_thread(
                     measure_defocus, sub, stars=measured)
@@ -5736,10 +5828,11 @@ class Hub:
             # Bounded to the latest PREVIEW_LINEAR_KEEP frames by _trim_previews
             # (same memory policy as `lossless`); NINA display-domain frames have
             # no linear pixels, so they keep linear=None.
-            entry = PreviewEntry(display=jpeg, mime="image/jpeg", thumb=thumb,
-                                 lossless=lossless,
-                                 linear=(sub if data_is_linear else None),
-                                 meta=info)
+            entry = (None if probe else
+                     PreviewEntry(display=jpeg, mime="image/jpeg", thumb=thumb,
+                                  lossless=lossless,
+                                  linear=(sub if data_is_linear else None),
+                                  meta=info))
 
         # backend-measured HFR/stars override (NINA carries its own)
         if getattr(frame, "hfr", None) is not None:
@@ -5750,6 +5843,10 @@ class Hub:
         if capture_request_id:
             info["capture_request_id"] = capture_request_id
             info["capture_saved"] = bool(saved_path)
+        if probe:
+            # NOT PUBLISHED, NOT KEPT (#1392): the operator's preview, the LIVE
+            # badge and the ring "save last frame" reads from never see it.
+            return info
         self.previews[pid] = entry
         self.preview_thumbs[pid] = entry.thumb
         self._trim_previews()
@@ -7991,7 +8088,10 @@ class Hub:
         try:
             rot = self.devices.get("rotator")
             ra_deg = None if ra_hours is None else float(ra_hours) * 15.0
+            # A RIG WITH NO ROTATOR IS WATCHED TOO (#1387): the mechanical
+            # angle is a constant there and the solved angle alone is judged.
             obs = _rotator_watch.Observation(
+                no_rotator=rot is None,
                 exposed_at=rec["exposed_at"], pa_deg=rec["pa_deg"],
                 mechanical_deg=rec.get("mechanical_deg"),
                 pier_side=rec.get("pier_side"),
@@ -8020,9 +8120,32 @@ class Hub:
                 bus.log("warning", _rotator_watch.warn_words(v), "rotator")
             elif v.changed and v.kind == "stop":
                 bus.log("error", _rotator_watch.stop_words(v), "rotator")
+            elif v.cleared:
+                bus.log("info", _rotator_watch.CLEARED_WORDS, "rotator")
         except Exception as e:           # noqa: BLE001 - never reaches a solve
             self.say_swallowed("the camera-turn watch could not take a solve",
                                e)
+
+    def camera_turn_latched(self) -> bool:
+        """Is a camera-turn stop latched for tonight (`rotator_watch`)?"""
+        try:
+            return self.rotator_watch.verdict(
+                self._observing_night()).kind == "stop"
+        except Exception:                # noqa: BLE001 - a status read never raises
+            return False
+
+    def acknowledge_camera_turn(self) -> bool:
+        """The operator's acknowledgement of a latched camera-turn stop (#1387,
+        the owner's ruling 2026-12-10): the way out for a rig with no rotator,
+        which has no Sync rotator to sky. Clears the watch's latch and anchor,
+        so the next solve is taken as the angle the camera is meant to hold.
+        True when a stop was latched. Moves nothing."""
+        had = self.rotator_watch.acknowledge()
+        if had:
+            bus.log("info", "the operator acknowledged the camera-turn stop: "
+                            "the camera's angle is watched afresh from the "
+                            "next solve", "rotator")
+        return had
 
     def _rotator_sync_anchor(self, rot, mech_now: float) -> tuple[float, float]:
         """The ``(mechanical, offset)`` pair a SIGNED sky<->mechanical
@@ -9778,6 +9901,10 @@ class Hub:
         There is no ``solve_failed`` key for it."""
         if solve_exposure_s is None:
             solve_exposure_s = float(frames_payload()["solve"]["exposure_s"])
+        # THE LAST SOLVE OF THIS FIELD, if the last solve was of it (#1448):
+        # what the first attempt's error is a drift measurement against. Read
+        # before the slew, which sets the pointing unverified and drops it.
+        prior_solve = self._solved_pointing
         tel: Telescope = self.require("telescope")
         # Sun-exclusion cone (W1.10) at the MOTION boundary, so every re-slew
         # path -- /api/mount/goto?center, each sequence per-target slew, and
@@ -9959,6 +10086,26 @@ class Hub:
                          "solve_transient": True}
                         if rotation_solve_transient else {})}
         last_err = None
+        def _note_first_error_far_off(sep_deg: float) -> None:
+            """The first attempt's error is beyond any tolerance (#1448):
+            flag it, and carry the separation (arcmin) and the seconds since
+            this field was last solved when that is known, for a coarse
+            polar-error estimate (``align.polar_drift``). Both are a
+            separation and an interval, never a coordinate."""
+            _rot_keys["first_error_far_off"] = True
+            _rot_keys["first_error_arcmin"] = sep_deg * 60.0
+            try:
+                if prior_solve is not None:
+                    from .catalog.coords import angular_sep_deg as _sep0
+                    if (_sep0(prior_solve[0], prior_solve[1], ra_hours,
+                              dec_deg) <= tolerance_deg):
+                        _rot_keys["seconds_since_field_solved"] = max(
+                            0.0, time.time() - float(prior_solve[2]))
+            except (TypeError, ValueError, IndexError) as exc:
+                self.say_swallowed(
+                    "working out the seconds since this field was last "
+                    "solved", exc)
+
         # What became of the LATEST centring slew (#860): empty when it
         # arrived, else ``goto_not_arrived`` and the driver's words. Merged
         # into every not-centred return from here on.
@@ -10085,7 +10232,7 @@ class Hub:
                 else:
                     if (attempt == 1 and refused_err is not None
                             and refused_err * 60.0 > CENTERING_FAR_OFF_ARCMIN):
-                        _rot_keys["first_error_far_off"] = True
+                        _note_first_error_far_off(refused_err)
                     # STOP HERE. A refused sync: the correction slew below
                     # would command the same target through the same
                     # uncorrected model and land in the same place (on
@@ -10184,7 +10331,7 @@ class Hub:
             bus.log("info", f"centering attempt {attempt}: {err * 60:.1f}' off target", "solve")
             if attempt == 1 and err * 60.0 > CENTERING_FAR_OFF_ARCMIN:
                 # Carried by every return that follows through ``_rot_keys``.
-                _rot_keys["first_error_far_off"] = True
+                _note_first_error_far_off(err)
             if err <= tolerance_deg:
                 bus.publish("mount", action="centered", error_arcmin=err * 60)
                 # GN-07: record the SOLVE's own coordinates, not the goto target
@@ -10922,6 +11069,34 @@ class Hub:
             return None, False
         return probe.result(), True
 
+    def note_focus_position(self, position: int | None) -> None:
+        """Record where an autofocus left the focuser, in focus (#1350)."""
+        try:
+            self.focus_position = None if position is None else int(position)
+        except (TypeError, ValueError):
+            self.focus_position = None
+
+    async def _frame_context(self):
+        """What the focuser says about the frame just taken, as a
+        ``FrameContext`` (#1350, #1364), or None when it says nothing: no
+        position remembered since the last autofocus, no focuser, or a read
+        that failed or did not return in ``STATUS_DEVICE_READ_TIMEOUT_S``
+        (unreadable is not a verdict). Nothing but the focuser's step count
+        is read, so no pointing is involved."""
+        reference = self.focus_position
+        foc = self.devices.get("focuser")
+        if reference is None or foc is None or not getattr(foc, "connected", False):
+            return None
+        try:
+            position = int(await asyncio.wait_for(
+                foc.get_position(), STATUS_DEVICE_READ_TIMEOUT_S))
+        except asyncio.CancelledError:
+            raise
+        except Exception:                      # noqa: BLE001 - no verdict
+            return None
+        from .imaging.frame_class import FrameContext
+        return FrameContext(focuser_position=position, focus_position=reference)
+
     async def _solve_frame_keys(self, exc: BaseException) -> dict:
         """What the frame a failed solve ran on showed (#1182): its
         `imaging.frame_class` verdict as ``solve_frame_class``, the class's
@@ -10942,7 +11117,8 @@ class Hub:
         exc.solve_frame = None
         from .imaging.frame_class import classify
         try:
-            cls = await asyncio.to_thread(classify, frame)
+            context = await self._frame_context()
+            cls = await asyncio.to_thread(classify, frame, context)
         except Exception as e:      # noqa: BLE001
             self.say_swallowed("judging the frame a failed solve ran on", e)
             return {}
@@ -11154,6 +11330,10 @@ class Hub:
         # it is read through the offset that calibration sets; this says WHEN
         # the sky last confirmed it, and why it did not when it did not.
         out["sky_angle"] = getattr(self, "last_sky_angle", None)
+        # Whether a camera-turn STOP is latched (#1333, #1387): a boolean, so
+        # the UI can offer "Acknowledge camera turn" only while there is
+        # something to acknowledge. Nothing site-derived.
+        out["camera_turn"] = {"latched": self.camera_turn_latched()}
         out["busy"] = self.busy_label                  # reliability: busy-aware stale
         # The SAME set busy_label collapses into one word, published unreduced.
         #

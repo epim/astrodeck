@@ -203,6 +203,24 @@ class PolarAlignSession:
             self.state["source"] = "sim"
             self._task = asyncio.create_task(self._run_sim())
 
+    async def start_drift(self, seconds: float) -> None:
+        """Start the DRIFT measurement (``polar/drift_method.py``, #1449) in the
+        same single task slot the three-point run uses, so the lane, Pause and
+        Stop, the staleness of the screen and the guided gates all treat it as
+        what it is: a polar alignment session that moves the mount and owns the
+        camera. It needs neither NINA nor the Rust engine, so it is not routed
+        through the provider resolution ``start`` does; the state says
+        ``method: "drift"`` so a screen can tell it from a three-point run."""
+        if self.running:
+            raise RuntimeError("polar alignment is already running")
+        self.state = self._idle()
+        self._native_paused = False
+        self._pause_acked = False
+        self.state["source"] = "native"
+        self.state["method"] = "drift"
+        from .drift_method import run_drift
+        self._task = asyncio.create_task(run_drift(self, self.hub, seconds))
+
     async def stop(self) -> None:
         if self._ws is not None:
             try:

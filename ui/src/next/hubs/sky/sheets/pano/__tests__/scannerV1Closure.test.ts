@@ -57,16 +57,22 @@ test('past a full turn a keyframe that no image edge places continues the chain:
 });
 
 test('the closed focal is the root of Theta(f) = T_true - Theta_gyro over the re-solved edges: closer than the 1 / f value at every lock error (S44)', () => {
-  // [prior scale, the lock's error in %, the bound on the closed focal's error in %, and the 1 / f value's error for the record].
-  for (const [prior, lockPct, bound, formulaPct] of [[1.0, -3.38, 1.0, 1.135], [1.3, 3.49, 1.12, 1.229]] as const) {
+  // [prior scale, the lock's error in %, the bound on the closed focal's error in %].
+  // #1201 stage 2b: the lock the closure starts from is the lock as refreshed while the ring turned (the gyro-degree focus of the chain so far), so it no
+  // longer follows the prior: it was -3.38 % at prior 1.0 and +3.49 % at 1.3 (the prior's pull, 1 / f values of the closed focal 1.135 and 1.229 %), and is
+  // -3.49 and -3.45 % now. The closed focal is 0.352 % off at both (the aligner's own floor is -0.23 %, WP 11.1).
+  const locks: number[] = [];
+  for (const [prior, lockPct, bound] of [[1.0, -3.49, 0.5], [1.3, -3.45, 0.5]] as const) {
     const r = run({ priorScale: prior });
     assert.equal(r.focal.state, 'closed');
     // WP 16.2: the lock was `fMeasure`, which the closure now moves to the closed focal; the lock is the tracker's record of it.
     const lock = ((r.tracker.closureFocal as NonNullable<typeof r.tracker.closureFocal>).fLock / r.fTrue - 1) * 100, closed = Math.abs(r.focal.fBest / r.fTrue - 1) * 100;
+    locks.push(lock);
     assert.ok(Math.abs(lock - lockPct) < 0.05, `the lock's error ${lock.toFixed(2)} % (expected ${lockPct})`);
-    assert.ok(closed < bound, `prior ${prior}: closed focal ${closed.toFixed(3)} % off, the 1 / f value was ${formulaPct} % (bound ${bound})`);
+    assert.ok(closed < bound, `prior ${prior}: closed focal ${closed.toFixed(3)} % off (bound ${bound})`);
     assert.ok(closed < Math.abs(lock) * 0.35, `a good part of the lock's error is gone: ${closed.toFixed(3)} against ${Math.abs(lock).toFixed(2)}`);
   }
+  assert.ok(Math.abs(locks[0] - locks[1]) < 0.3, `the lock does not follow the prior: ${locks[0].toFixed(2)} % at 1.0, ${locks[1].toFixed(2)} % at 1.3`);
 });
 
 console.log(`scannerV1Closure.test: ${passed}/${passed} passed`);

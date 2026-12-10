@@ -250,6 +250,7 @@ jobs:
           path: |
             .probe/release/native-gate.json
             .probe/release/frozen-gate.json
+            .probe/release/frozen-provenance.json
 
   # Runs whatever the binaries legs did, but only after the source job passed.
   publish:
@@ -418,7 +419,12 @@ jobs:
       # digest its release names, so after a successful run the candidate tag shares
       # ONE package version with them and deleting that version would delete the
       # release: this step runs only on failure, and it deletes only a version whose
-      # every tag is a candidate tag (or that has none).
+      # every tag is a candidate tag (or that has none). Deleting an index version
+      # leaves its per-platform child manifests (and the build's attestation
+      # manifests) behind as untagged versions of their own (#1155), so the index is
+      # read BEFORE it is deleted and each child it names goes with it, but only a
+      # child that is untagged and was created in this run: a child digest an earlier
+      # release shares (a reproducible rebuild) is older than the run and is left.
       - name: Delete the candidate image when it was rejected
         if: failure() && steps.candidate.outputs.digest != ''
         shell: bash
@@ -438,5 +444,24 @@ jobs:
             echo "no candidate-only package version for $DIGEST; nothing to delete"
             exit 0
           fi
+          # The children are read while the index still exists; a registry or tool
+          # that cannot answer leaves the list empty and the orphan pass is skipped.
+          children=$(docker buildx imagetools inspect --raw "$IMAGE_REPO@$DIGEST" 2> /dev/null | jq -r '.manifests[]?.digest' 2> /dev/null) || children=""
           gh api --method DELETE "$versions/$id"
           echo "deleted the rejected candidate package version $id"
+          if [ -z "$children" ]; then
+            echo "no child manifests to clean up"
+            exit 0
+          fi
+          started=$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at) || started=""
+          if [ -z "$started" ]; then
+            echo "the run start is unknown; the child manifests are left for the package's retention policy"
+            exit 0
+          fi
+          for child in $children; do
+            orphan=$(gh api --paginate "$versions" --jq ".[] | select(.name == \"$child\") | select((.metadata.container.tags | length) == 0) | select(.created_at >= \"$started\") | .id") || orphan=""
+            for orphan_id in $orphan; do
+              gh api --method DELETE "$versions/$orphan_id" || echo "could not delete child manifest version $orphan_id"
+              echo "deleted the untagged child manifest version $orphan_id of the rejected candidate"
+            done
+          done

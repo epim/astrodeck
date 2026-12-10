@@ -1,19 +1,22 @@
 # Copyright (c) 2026 James Penick
 # SPDX-License-Identifier: Apache-2.0
-"""What still guards a rig whose run is paused (#1388, characterisation).
+"""What still guards a rig whose run is paused (#1388).
 
-A manual pause waits on a bare event (`SequenceEngine._checkpoint`), which is
-the first line of the frame loop, above the stop boundary, the safety gate and
-the per-frame dead-man tick. This file pins what a paused run does TODAY at the
-plan's stop time, at an unsafe reading and at a dead-man interval, and what the
-hub's own nets (the dawn park, the sun watch) do beside it.
+A manual pause used to wait on a bare event (`SequenceEngine._checkpoint`),
+above the stop boundary, the safety gate and the per-frame dead-man tick. The
+owner ruled on 2026-12-10 that a paused run keeps its safety gate and its stop
+boundary armed: unsafe sky or the stop time park the mount (as the sun watch
+does) and alert, and the pause itself is not ended. `_checkpoint` now waits in
+ticks (`_wait_while_paused`, every `PAUSE_GUARD_TICK_S`, patched short here)
+that ask `_pause_guard_tick`. This file pins what a paused run does at the
+plan's stop time, at an unsafe reading and at a dead-man interval, what the
+first boundary after the resume does, and what the hub's own nets (the dawn
+park, the sun watch) do beside it.
 
-It does NOT say the guards are good. A test whose name starts `test_today_`
-pins a guard that is DISARMED while the run is paused; it is the record of
-current behaviour, not an endorsement of it. What a paused rig SHOULD do when
-the sky turns unsafe is the owner's decision (#1388 stays open): an operator
-often pauses in order to put hands on the rig. The other tests pin guards that
-are armed, so that a change in either direction goes red.
+A test whose name starts `test_today_` still pins a guard that is NOT armed
+while the run is paused, as the record of current behaviour: the per-frame
+dead-man ping (the wall-clock ping covers it) and a run with nothing pointed
+at yet, which has no stop time to judge.
 
 Every night here is the clocked simulator of tests/_group_harness.py: the real
 scheduler, setup, frame loop, `_checkpoint`, stop boundary, safety gate and
@@ -24,9 +27,16 @@ engine's guard calls and run each for real; nothing is replaced.
 
 NAMED MUTANTS (scratch edits, never committed, applied to a byte backup and
 restored from it):
- * PAUSE-STOP, PAUSE-GATE, PAUSE-TICK: `_checkpoint`'s bare wait becomes a
-   loop of one-second waits that also asks the stop boundary / the safety gate
-   / the frame alerts tick. Each turns its own `test_today_` test red.
+ * G-TICK (`_wait_while_paused`'s `except asyncio.TimeoutError:` arm does
+   nothing): the stop-time and the unsafe tests go red.
+ * G-STOP (`_paused_stop_reason` returns None at its first line): the stop-time
+   test goes red.
+ * G-UNSAFE (`_paused_unsafe_reason` returns None at its first line): the
+   unsafe test goes red.
+ * G-REACQUIRE (`_reacquire_after_pause_park` returns at its first line): the
+   resume test goes red.
+ * G-ONCE (`_pause_guard_tick` stops latching `_pause_guard_fired`): the
+   once-per-pause test goes red.
  * NO-BOUNDARY, NO-GATE: `_enforce_stop_boundary` / `_safety_gate` return at
    once. Each turns its own "after resume" test red.
  * NO-WALLCLOCK, NO-PUBLISH, DAWN-VETO, SUN-VETO: see each test.
@@ -42,6 +52,7 @@ import pytest
 import astrodeck.alerting as alerting_mod
 import astrodeck.dawn_park as dawn_park_mod
 import astrodeck.hub as hub_module
+import astrodeck.sequence.engine as engine_mod
 import astrodeck.sun_watch as sun_watch_mod
 from astrodeck.alerting import AlertDispatcher
 from astrodeck.catalog.coords import sun_altaz
@@ -147,35 +158,73 @@ async def _paused_run(night: Night, plan: SequencePlan, *,
 
 # ------------------------------------------------------------------ stop time
 
-async def test_today_a_paused_run_does_not_enforce_the_plans_stop_time(
-        group_hub, group_store, monkeypatch):
-    """DISARMED TODAY, and #1388 is the open decision about it. The run is
-    paused with a 3 minute window, then the clock moves 3 hours on: nothing
-    asks the stop boundary, so the run is still alive, still paused, and has
-    not recorded a closed window. This does not say a paused run SHOULD
-    outlive its stop time.
+async def test_a_paused_run_parks_the_mount_at_its_stop_time_and_stays_paused(
+        group_hub, group_store, monkeypatch, bus_lines):
+    """ARMED (the owner's ruling of 2026-12-10). The run is paused with a 3
+    minute window, then the clock moves 3 hours on: the paused wait's next
+    tick finds the stop time passed, parks the mount, says so (a warning
+    line, and an alert in site-free words) and records it in the report. The
+    pause is NOT ended: the run is still alive, still paused, and shoots
+    nothing.
 
-    MUTANT PAUSE-STOP (`_checkpoint`'s final `await self._paused.wait()`
-    becomes `while not self._paused.is_set(): await asyncio.sleep(1.0);
-    self._enforce_stop_boundary(self.plan.targets[0])`): RED - the run ends
-    inside the wait, so `eng.running and eng.paused` fails or the stop-boundary
-    count moves.
-    MUTANT PAUSE-TICK: also RED (the tick count moves).
+    MUTANT G-TICK (the `except asyncio.TimeoutError:` arm of
+    `_wait_while_paused` does nothing) and MUTANT G-STOP
+    (`_paused_stop_reason` returns None at its first line): RED - the mount
+    is never parked.
     """
+    monkeypatch.setattr(engine_mod, "PAUSE_GUARD_TICK_S", 0.02)
     night = Night(group_hub, monkeypatch)
     eng = night.engine
+    tel = group_hub.devices["telescope"]
     try:
         spy = await _paused_run(night, _plan(stop=True))
         assert eng.running and eng.paused
         assert eng.state.get("state") == "paused"
-        assert spy.calls["stop"] >= 1, "premise: the loop asked before"
+        assert await tel.is_parked() is False, "premise: tracking, not parked"
         night.clock.t += 3 * 3600.0
-        await asyncio.sleep(0.05)
+        assert await wait_until(lambda: eng._pause_guard_parked,
+                                timeout_s=10.0), "the guard never acted"
         assert eng.running and eng.paused, "the run left its pause on its own"
-        assert spy.calls == spy.at_pause, (
-            "something asked a guard while the run was paused")
-        assert eng._window_closed is False
+        assert await tel.is_parked() is True
+        assert [m for lvl, m, _s in bus_lines
+                if lvl == "warning" and "stop time has passed while the run "
+                "is paused: parking the mount" in m]
+        assert [r for r in eng.reporter._safety
+                if r["action"] == "pause_park_stop_time"], eng.reporter._safety
+        assert eng._window_closed is True
         assert len(night.captures) == spy.captures_at_pause
+    finally:
+        await night.close()
+
+
+async def test_a_paused_guard_acts_once_per_pause(group_hub, group_store,
+                                                  monkeypatch):
+    """The guard parks and alerts ONCE for a pause, not on every tick: after
+    it has acted a pause that lasts all night is not a park per tick.
+
+    MUTANT G-ONCE (`_pause_guard_tick` no longer sets
+    `_pause_guard_fired`): RED - one park per tick.
+    """
+    monkeypatch.setattr(engine_mod, "PAUSE_GUARD_TICK_S", 0.02)
+    night = Night(group_hub, monkeypatch)
+    eng = night.engine
+    tel = group_hub.devices["telescope"]
+    parks: list[int] = []
+    real_park = tel.park
+
+    async def park():
+        parks.append(1)
+        return await real_park()
+
+    monkeypatch.setattr(tel, "park", park)
+    try:
+        await _paused_run(night, _plan(stop=True))
+        night.clock.t += 3 * 3600.0
+        assert await wait_until(lambda: eng._pause_guard_parked,
+                                timeout_s=10.0)
+        await asyncio.sleep(0.3)             # about fifteen more ticks
+        assert eng.running and eng.paused
+        assert len(parks) == 1, parks
     finally:
         await night.close()
 
@@ -229,21 +278,19 @@ def _go_unsafe(hub, mon, reason="test: rain"):
                                         source=mon.name)
 
 
-async def test_today_a_paused_run_does_not_react_to_an_unsafe_reading(
+async def test_a_paused_run_parks_the_mount_at_an_unsafe_reading_and_stays_paused(
         group_hub, group_store, monkeypatch, bus_lines):
-    """DISARMED TODAY, and #1388 is the open decision about it (it does not
-    say a paused rig SHOULD stay put under rain: an operator often pauses to
-    put hands on the rig). The run is paused, then the monitor goes unsafe:
-    the gate is not asked, no UNSAFE line is said, the run is still paused,
-    the mount still tracks and is not parked. A roof close follows the same
-    path (`_on_unsafe`, reached only from the gate), so it is not made
-    either.
+    """ARMED (the owner's ruling of 2026-12-10). The run is paused, then the
+    monitor goes unsafe: the paused wait's next tick reads it, says UNSAFE
+    (an error line, which pages), records it in the report, stops the guider
+    and parks the mount. The pause is NOT ended: the run is still paused and
+    nothing is shot. The frame loop's safety gate is not what acted (the
+    gate count stands still), and the run is not aborted.
 
-    MUTANT PAUSE-GATE (`_checkpoint`'s wait becomes a loop of
-    `await asyncio.sleep(1.0); await self._safety_gate(context="frame",
-    target=None)`): RED - the gate runs, `_on_unsafe` raises SafetyAbort, and
-    the run ends parked.
+    MUTANT G-TICK and MUTANT G-UNSAFE (`_paused_unsafe_reason` returns None
+    at its first line): RED - the mount is never parked.
     """
+    monkeypatch.setattr(engine_mod, "PAUSE_GUARD_TICK_S", 0.02)
     mon = _arm_safety(group_hub, group_store)
     night = Night(group_hub, monkeypatch)
     eng = night.engine
@@ -253,14 +300,61 @@ async def test_today_a_paused_run_does_not_react_to_an_unsafe_reading(
         assert eng.running and eng.paused
         assert spy.gates_at_pause >= 1, "premise: the gate ran before"
         assert await tel.get_tracking() is True
-        _go_unsafe(group_hub, mon)
-        await asyncio.sleep(0.05)
-        assert eng.running and eng.paused
-        assert eng.state.get("state") == "paused"
-        assert len(night.gates) == spy.gates_at_pause, "the gate was asked"
-        assert not [m for _l, m, _s in bus_lines if "UNSAFE" in m]
-        assert await tel.get_tracking() is True
         assert await tel.is_parked() is False
+        _go_unsafe(group_hub, mon)
+        assert await wait_until(lambda: eng._pause_guard_parked,
+                                timeout_s=10.0), "the guard never acted"
+        assert eng.running and eng.paused
+        assert await tel.is_parked() is True
+        assert len(night.gates) == spy.gates_at_pause, "the gate was asked"
+        assert [m for lvl, m, _s in bus_lines
+                if lvl == "error" and "UNSAFE: test: rain while the run is "
+                "paused: parking the mount" in m]
+        assert [r for r in eng.reporter._safety
+                if r["action"] == "pause_park_unsafe"], eng.reporter._safety
+        assert len(night.captures) == spy.captures_at_pause
+    finally:
+        await night.close()
+
+
+async def test_a_run_resumed_after_the_pause_parked_the_mount_re_acquires_its_target(
+        group_hub, group_store, monkeypatch, bus_lines):
+    """The mount a paused run's guard parked is put back before the next
+    frame: the sky read unsafe while the run was paused, the guard parked the
+    mount, the sky cleared, the operator resumed. The first boundary after
+    the resume re-acquires the target (an unpark and a goto, tracking on)
+    instead of shooting at the park position, and the run goes on to its
+    last frame.
+
+    MUTANT G-REACQUIRE (`_reacquire_after_pause_park` returns at its first
+    line): RED - no goto after the resume, the mount is left parked.
+    """
+    monkeypatch.setattr(engine_mod, "PAUSE_GUARD_TICK_S", 0.02)
+    mon = _arm_safety(group_hub, group_store)
+    night = Night(group_hub, monkeypatch)
+    eng = night.engine
+    tel = group_hub.devices["telescope"]
+    try:
+        spy = await _paused_run(night, _plan(stop=False))
+        gotos_at_pause = len(night.gotos)
+        _go_unsafe(group_hub, mon)
+        assert await wait_until(lambda: eng._pause_guard_parked,
+                                timeout_s=10.0)
+        assert await tel.is_parked() is True
+        # the sky clears, and the operator resumes
+        mon.force_safe()
+        group_hub._safety_reading = SafetyReading(is_safe=True,
+                                                  source=mon.name)
+        eng.resume()
+        night.release()
+        assert await night.settle(wall_s=20) is False, "the run did not end"
+        assert len(night.gotos) > gotos_at_pause, (
+            "the target was not re-acquired after the park")
+        assert [m for _l, m, _s in bus_lines
+                if "re-acquiring" in m and "after the pause parked the "
+                "mount" in m]
+        assert len(night.captures) > spy.captures_at_pause
+        assert eng._pause_guard_parked is False
     finally:
         await night.close()
 
@@ -551,16 +645,17 @@ async def test_a_paused_run_does_not_veto_the_sun_watch(
 
 async def test_today_a_run_held_for_the_operator_guards_nothing_while_it_waits(
         group_hub, group_store, monkeypatch):
-    """DISARMED TODAY, and #1388 is the open decision about it.
+    """NOT ARMED, by design of the ruling: nothing is pointed at yet.
     `_hold_for_operator` (an operator STOP that halted the centring goto) is
-    `pause()` plus `_checkpoint`, so it waits the way a manual pause does. The
-    first centring is scripted as halted by an operator stop; the run waits in
-    its setup, before any exposure, with the ladder at paused_by_operator.
-    While it waits, the clock moves 3 hours past the window: no stop-boundary
-    call, no safety gate, no frame tick.
-
-    MUTANT PAUSE-STOP, PAUSE-GATE or PAUSE-TICK (the `_checkpoint` edits
-    above): each RED here, at its own count.
+    `pause()` plus `_checkpoint`, so it waits the way a manual pause does, and
+    since #1388 its wait is in ticks too. But the first centring is the one
+    that was halted, so no target is tracked: `_paused_stop_reason` has no
+    window to judge and the safety monitor is not armed in this plan. The run
+    waits in its setup, before any exposure, with the ladder at
+    paused_by_operator. While it waits, the clock moves 3 hours past the
+    window: no stop-boundary call, no safety gate, no frame tick, nothing
+    parked. (The unsafe case of the same wait is the paused-run test above:
+    `_checkpoint` is the one wait.)
     """
     def halted_once(who, n, result):
         if n == 1:

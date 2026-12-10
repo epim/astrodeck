@@ -58,7 +58,7 @@ import { NxIcon } from "../../../../icons";
 import { Dial, Field, Label, NumberField, Popover, Segmented, TextInput } from "../../../../ui";
 import { FlowCyclePlanRows } from "./FlowCyclePlanRows";
 import {
-  SEGMENTED_MAX, dialStopPx, fieldAriaLabel, fieldIsNumeric, numericValue, selectOptions, splitUnit,
+  SEGMENTED_MAX, dialDragPx, dialStopPx, fieldAriaLabel, fieldIsNumeric, numericValue, selectOptions, splitUnit,
 } from "./fieldModel";
 
 /** The 284 px desktop column vs the sheet body. The sheet is the surface driven
@@ -214,6 +214,7 @@ export function FlowFieldRow({
             hint={field.unit ?? "drag or tap"}
             options={opts.map((o) => ({ value: o, label: o }))}
             stopPx={dialStopPx(opts)}
+            dragPx={dialDragPx(dialStopPx(opts))}
             value={stored}
             onChange={write}
             lockedReason={lockedReason}

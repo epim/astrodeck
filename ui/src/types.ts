@@ -406,6 +406,10 @@ export interface RigStatus {
    *  the recorder. It is what the mosaic modal's USE MEASURED chip (spec 2.4)
    *  reads. */
   sky_angle?: SkyAngleRecord | null;
+  /** Whether the camera-turn stop is latched for tonight (#1333, #1387).
+   *  Server: `hub.poll_status`, from `rotator_watch`'s verdict. A boolean
+   *  only; ABSENT on an older server (read as not latched). */
+  camera_turn?: { latched: boolean };
 }
 
 /** `status.sky_angle` - one plate solve's measurement of the camera's sky
@@ -1129,6 +1133,30 @@ export interface FrameSettings {
   filter: string | null;
 }
 
+/** One axis of a drift-method answer (#1449): the server's words, a coarse
+ *  size, and the token `knobHint` turns into an arrow. `turn` is null when the
+ *  axis is already within what the method can read. */
+export interface PolarDriftAxis {
+  turn: string | null;
+  degrees: number | null;
+  direction: string | null;
+  words: string;
+}
+
+/** The `drift` field of a polar event whose `method` is "drift". `stage` is
+ *  "start" while it works and "done" once `az`, `alt` and `summary` are set. */
+export interface PolarDrift {
+  stage: string;
+  seconds?: number;
+  az?: PolarDriftAxis;
+  alt?: PolarDriftAxis;
+  coarse?: boolean;
+  /** What the figure is good for, without repeating the two axes' words. */
+  note?: string;
+  /** Both axes and the note as one sentence, as the server logs it. */
+  summary?: string;
+}
+
 export interface PolarState {
   state: "idle" | "running" | "paused" | "done" | "error";
   az_error: number;   // signed arcmin
@@ -1137,6 +1165,10 @@ export interface PolarState {
   progress: number;
   message: string;
   source: "nina" | "sim" | null;
+  /** "drift" when the session is a drift measurement: az_error, alt_error and
+   *  total_error stay 0 then and mean nothing; the answer is in `drift`. */
+  method?: "drift";
+  drift?: PolarDrift | null;
 }
 
 // NOV-3: server-derived beginner difficulty tag (catalog/difficulty.py). The
@@ -1950,6 +1982,18 @@ export interface UpdateConfig {
   last_check_ts?: number | null;
 }
 
+/** `native_engine.engine_report`: the native engine installed beside the server
+ *  against the one this release needs (#1470). `match` is null when no engine
+ *  is installed (it is optional). */
+export interface EngineReport {
+  expected: number;
+  installed: number | null;
+  status: "match" | "behind" | "ahead" | "absent";
+  match: boolean | null;
+  wheel_version: string | null;
+  message: string;
+}
+
 export interface UpdateStatus {
   current: string;
   latest: string | null;
@@ -1965,6 +2009,8 @@ export interface UpdateStatus {
   supervised?: boolean;
   can_apply?: boolean;
   apply_blocked_reason?: string;
+  /** On /api/version and /api/update/status, and on every `update` frame. */
+  engine?: EngineReport | null;
 }
 
 // ============================================================================

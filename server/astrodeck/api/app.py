@@ -180,6 +180,7 @@ from ..flows.continuation import _MODE_WORDS
 # dropped-steps one so the numbers have one source.
 from ..flows.continuation import reopen_detail, reopen_report
 from ..flows.doctor import UNGUIDED_SUB_LINE_S, check as flow_doctor
+from ..flows import nina_import             # NINA sequencer files (#766)
 from ..flows.models import (MY_FLOWS_FOLDER, FlowGraph, FlowRecord,
                             MigrationNote)
 from ..flows.progress import continue_night, flow_progress, replay_facts
@@ -2352,6 +2353,13 @@ class SwitchPortSettingsBody(BaseModel):
     follow_dew: bool = False
 
 
+class PolarDriftBody(BaseModel):
+    """Body of ``POST /api/polar/drift/start``: how long each of the two fields
+    is held between its two solves. Three minutes by default; a minute reads a
+    large error and a quarter of an hour a small one."""
+    seconds: int = Field(180, ge=60, le=900)
+
+
 class PolarSolveSettingsBody(BaseModel):
     """Imaging settings for the native TPPA's solve frames (PUT
     /api/polar/solve-settings). All optional: only the fields the client SENDS
@@ -2885,6 +2893,25 @@ class FlowSaveBody(BaseModel):
     library card draws.
     """
     flow: FlowRecord
+
+
+class NinaOpticsIn(BaseModel):
+    """The camera field of the rig, for a mosaic's overlap (#766). Optional on
+    the import: a NINA file records no field, so without it a mosaic imports
+    with none and says so."""
+    fov_x_deg: float = Field(gt=0, le=panel_csv.FOV_MAX_DEG)
+    fov_y_deg: float = Field(gt=0, le=panel_csv.FOV_MAX_DEG)
+    from_: str = Field("", alias="from", max_length=80)
+
+    model_config = {"populate_by_name": True}
+
+
+class FlowNinaImportBody(BaseModel):
+    """``POST /api/flows/import/nina``. The size is checked by the importer
+    (``nina_import.MAX_TEXT_BYTES``), so an oversize file is refused with its
+    reason and a body model does not echo megabytes back in a 422."""
+    text: str
+    optics: NinaOpticsIn | None = None
 
 
 #: What a SAVE'S answer says in ``migrated`` when the save switched a TARGET
@@ -7369,6 +7396,30 @@ def create_app(*, bind_host: str | None = None,
     # ORDERING: every static /api/flows/<segment> route MUST be declared before
     # /api/flows/{flow_id}, or Starlette matches the parameterised route first
     # and "folders" arrives as a flow id — a 404 on a route that exists.
+    @app.post("/api/flows/import/nina",
+              dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
+    @declare(CAP_CONTROL_CAPTURE)
+    async def import_nina_sequence(body: FlowNinaImportBody) -> dict:
+        """A NINA Advanced Sequencer file as an UNSAVED flow, with a warning
+        for everything that did not carry over (#766, docs/flows/nina-import.md).
+
+        NOTHING IS STORED. The answer is ``{flow, warnings, summary}``; the
+        operator reviews it and saves through ``POST /api/flows``, which
+        applies the save rules and runs the doctor. The same capability as that
+        route: somebody who may save a flow may import one. A refusal is a 422
+        ``{detail, code}`` (``nina_import.REFUSALS``)."""
+        optics = None
+        if body.optics is not None:
+            optics = {"fov_x_deg": body.optics.fov_x_deg,
+                      "fov_y_deg": body.optics.fov_y_deg,
+                      "from": body.optics.from_}
+        try:
+            result = await asyncio.to_thread(
+                nina_import.import_nina, body.text, optics=optics)
+        except nina_import.NinaImportError as e:
+            raise HTTPException(422, detail={"detail": str(e), "code": e.code}) from None
+        return result.as_dict()
+
     @app.post("/api/flows/wizard",
               dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
     @declare(CAP_CONTROL_CAPTURE)
@@ -10763,6 +10814,20 @@ def create_app(*, bind_host: str | None = None,
             raise _err(e)
         return _spawn("rotate_to_pa", hub.sync_rotator_to_sky(body.exposure_s))
 
+    @app.post("/api/rotator-watch/acknowledge",
+              dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
+    @declare(CAP_CONTROL_CAPTURE)
+    async def rotator_watch_acknowledge():
+        """Acknowledge a latched camera-turn stop (#1387, the owner's ruling of
+        2026-12-10): the way out for a rig with no rotator, which has no Sync
+        rotator to sky. Clears the watch's latch and anchor, so the next solve
+        is taken as the angle the camera is meant to hold. MOVES NOTHING, so
+        unlike a sync it is allowed while a run is live. 409 when no stop is
+        latched."""
+        if not hub.acknowledge_camera_turn():
+            raise HTTPException(409, "no camera-turn stop is latched")
+        return {"acknowledged": True}
+
     @app.post("/api/rotator/preflight",
               dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
     @declare(CAP_CONTROL_CAPTURE)
@@ -12292,6 +12357,31 @@ def create_app(*, bind_host: str | None = None,
             raise _lane_409(str(e), code="lane_busy", lane="polar")
         _publish_polar_lane()
         return {"started": True, "source": hub.polar.state["source"]}
+
+    @app.post("/api/polar/drift/start",
+              dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
+    @declare(CAP_CONTROL_MOUNT, reaches={"PolarSession.start"})
+    async def polar_drift_start(body: PolarDriftBody | None = None,
+                                override_run: bool = False):
+        """Start the DRIFT measurement (#1449): the polar-axis direction and a
+        coarse size from the drift of two tracked fields, for a mount that cannot
+        make a three-point arc. It is a polar alignment session (the same lane,
+        Pause and Stop, the same ``polar`` event with ``method: "drift"``), so
+        it takes every refusal ``POST /api/polar/start`` takes, in the same
+        order: a live run first (the run owns the mount and the camera), then
+        the lanes, the camera and the mount's unknown position."""
+        _refuse_while_run_owns_mount("the polar drift measurement", lane="polar",
+                                     override=override_run)
+        _refuse_if_lane_blocked("polar")
+        _refuse_if_camera_owned()
+        _refuse_if_position_unknown(hub.devices.get("telescope"))
+        seconds = (body.seconds if body is not None else None) or 180
+        try:
+            await hub.polar.start_drift(seconds)
+        except RuntimeError as e:
+            raise _lane_409(str(e), code="lane_busy", lane="polar")
+        _publish_polar_lane()
+        return {"started": True, "method": "drift", "seconds": seconds}
 
     @app.post("/api/polar/stop", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT)

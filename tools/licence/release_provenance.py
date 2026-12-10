@@ -56,6 +56,45 @@ def notice_record(data):
     return row
 
 
+NOTICE_STEM = re.compile(r"(?:license|licence|copying|notice|authors|copyright)(?:[-._].*)?")
+NOT_A_NOTICE_SUFFIX = {".py", ".pyc", ".pyd", ".so", ".dll", ".dylib"}
+
+
+def is_notice_name(item, record_verified=False):
+    """Whether an installed package file is that package's own notice text.
+
+    Two shapes: a file named like a notice (LICENSE, NOTICE-foo.txt), and, for a
+    file whose bytes match the installed RECORD, any file under the
+    <name>-<version>.dist-info/licenses/ directory. PEP 639 puts every licence
+    file a wheel declares (License-File) there, under names such as
+    AURA_LICENSE.rst or dragon4_LICENSE.txt that a name test cannot recognise.
+    Executable suffixes never qualify, so the directory cannot hide a payload.
+    """
+    parts = str(item).replace("\\", "/").lower().split("/")
+    if Path(parts[-1]).suffix in NOT_A_NOTICE_SUFFIX:
+        return False
+    if NOTICE_STEM.fullmatch(parts[-1]):
+        return True
+    return (record_verified and len(parts) >= 3 and parts[0].endswith(".dist-info")
+            and parts[1] == "licenses")
+
+
+def python_notice_paths():
+    """Where this interpreter keeps the CPython licence text, most specific first.
+
+    The Windows installer puts LICENSE.txt in the install root and Debian puts a
+    copyright file under share/doc. Other builds (the hosted Linux and macOS
+    toolcache interpreters) install it only into the standard library directory,
+    so that directory is the fallback: it is read only when neither of the first
+    two exists, never in addition to them.
+    """
+    base = Path(sys.base_prefix)
+    first = [base / "LICENSE.txt", base / ("share/doc/python%d.%d/copyright" % sys.version_info[:2])]
+    if any(path.is_file() for path in first):
+        return first
+    return first + [Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"]
+
+
 def code_shape(code):
     if not isinstance(code, types.CodeType):
         raise ValueError("not a Python code object")
@@ -264,7 +303,7 @@ class Sources:
                        "component": name, "version": version, "record_verified": record_ok}
                 self.paths[str(path).casefold()] = row
                 lower = str(item).lower()
-                if re.fullmatch(r"(?:license|licence|copying|notice|authors|copyright)(?:[-._].*)?", Path(lower).name) and Path(lower).suffix not in {".py", ".pyc", ".pyd", ".so"}:
+                if is_notice_name(lower, record_ok):
                     notices.append({"source": row["source"], **notice_record(path.read_bytes())})
             self.packages[key] = {"name": name, "version": version,
                                   "spdx": dist.metadata.get("License-Expression"), "notices": notices}
@@ -293,7 +332,11 @@ class Sources:
             # source/binary bytes; arbitrary added Lib/site-packages files may
             # never borrow runtime attribution or clearance.
             return {"source": "runtime-unreviewed:" + relative, "component": "Unreviewed runtime input", "version": platform.python_version(), "record_verified": False}
-        return {"source": "unclassified", "component": "UNKNOWN", "record_verified": False}
+        # Say only which kind of place it was, never the runner's path: the
+        # next gate run must be able to tell a PyInstaller scratch copy from a
+        # file that no package owns.
+        where = "repo-probe-scratch" if path.is_relative_to(root) else "outside-repo-and-python"
+        return {"source": "unclassified", "component": "UNKNOWN", "record_verified": False, "where": where}
 
 def reconstruct_envelope(artifact, build_dir, index, root=ROOT):
     """Reconstruct reviewed default Windows transforms without running the EXE.
@@ -361,6 +404,22 @@ def reconstruct_envelope(artifact, build_dir, index, root=ROOT):
     return result
 
 
+def provenance_gap(match, options):
+    """Why a payload has no verified build input, or None when it has one.
+
+    no-toc-input: the retained TOCs name no input for this payload.
+    toc-input-bytes-differ: they name one, and its bytes are not the payload's
+    (the build changed the file after collecting it).
+    input-not-owned: the bytes match, but no package RECORD, repository path or
+    reviewed runtime manifest row owns the file they came from.
+    """
+    if match is None:
+        return "toc-input-bytes-differ" if options else "no-toc-input"
+    if not match.get("record_verified"):
+        return "input-not-owned" + ("/" + match["where"] if match.get("where") else "")
+    return None
+
+
 def collect(artifact, build_dir, root=ROOT):
     files, kinds, envelope = read_frozen(artifact)
     index = Sources(root)
@@ -421,14 +480,20 @@ def collect(artifact, build_dir, root=ROOT):
                 match["record_verified"] = True
         row = {"path": name, "sha256": sha(data), "bytes": len(data), "kind": kind,
                "method": method, **(match or {"source": "unclassified", "component": "UNKNOWN", "record_verified": False})}
+        gap = provenance_gap(match, options)
+        if gap:
+            row["gap"] = gap
         if match is None:
-            issues.append({"code": "UNPROVEN_BUILD_INPUT", "path": name})
+            issues.append({"code": "UNPROVEN_BUILD_INPUT", "path": name, "gap": gap})
         records.append(row)
     python_notices = []
-    for path in (Path(sys.base_prefix) / "LICENSE.txt", Path(sys.base_prefix) / "share/doc/python3.12/copyright"):
+    for path in python_notice_paths():
         if path.is_file():
-            python_notices.append({**notice_record(path.read_bytes()),
-                                   "source": "python:" + path.relative_to(sys.base_prefix).as_posix()})
+            try:
+                shown = "python:" + path.relative_to(sys.base_prefix).as_posix()
+            except ValueError:
+                shown = "python-stdlib:" + path.name
+            python_notices.append({**notice_record(path.read_bytes()), "source": shown})
     return {"schema_version": 1, "generator": "tools/licence/release_provenance.py",
             "generator_sha256": sha(Path(__file__).read_bytes()), "artifact_sha256": sha(artifact.read_bytes()),
             "python": platform.python_version(), "python_notices": python_notices,
