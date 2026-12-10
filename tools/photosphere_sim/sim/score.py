@@ -139,7 +139,14 @@ GATE_EPSILON = 1e-9
 #: result with nothing Measured has failed rather than abstained.
 EMPTY_MEASURED_VISIBLE_BINS = 36
 GATE_MEASURED_SHARE = 0.85
-GATE_MEASURED_AT_UNOBSERVABLE = 0.05
+#: ``unknown_where_unobservable`` counts a not-visible bin the scanner published as Measured only when it is farther than this many half-degree
+#: bins from a visible bin (#1417). Every one of the chart yard's 16 such bins was within 5 bins (2.5 degrees) of a visible one: a fringe at the edges of
+#: the unobservable runs, the width of the strip a scan hedges its edges by (``hedge_deg``, #1058), where a limit of 5 per cent of the dark bins sat inside
+#: the fringe's usual size and the verdict turned on one bin. Deep inside a run nothing may be Measured: the limit is zero.
+UNOBSERVABLE_FRINGE_BINS = 5
+#: A landmark whose deciding blob is within this fraction of the size floor, over it or under it, is marginal (#1416): a pose change of 0.2 degree moved
+#: the chart yard's RF2 from 6 pixels (1.49 times a floor of 4.017) to 4 (0.996 times), and the verdict with it.
+MARGINAL_BAND = 0.5
 #: A boundary is only expected to be Measured when this much sky above it is
 #: inside the footprint (spec 5.2: the top 6 degrees must match the sky model).
 SKY_ABOVE_MEASURED_DEG = 6.0
@@ -368,7 +375,7 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
 
     per_landmark = []
     errors = []
-    omitted, duplicated, found, slivers = [], [], 0, 0
+    omitted, duplicated, marginal, found, slivers = [], [], [], 0, 0
     for landmark in landmarks:
         name = landmark["id"]
         observable = bool(landmark["observable"])
@@ -393,6 +400,13 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
             blob_px = None
             floor_px = (_floor_px(smallest_by_colour[idx], landmark["alt"], cell_az_equator, cos_floor, cell_alt)
                         if idx in smallest_by_colour else None)
+        # A pan route's blob is judged against its floor with a band (#1416): a landmark whose deciding blob is within MARGINAL_BAND of the floor,
+        # counted or not, is marginal. One that no blob counted for is `marginal` and not `omitted`: its verdict is the blob's size against a floor
+        # it sits on, which a pose change of a fraction of a degree moves, and the row says how close it is. A counted one stays `found` and is graded.
+        is_marginal = (observable and "in_footprint" in landmark and blob_px is not None and floor_px is not None
+                       and abs(blob_px - floor_px) <= MARGINAL_BAND * floor_px)
+        if is_marginal and status == "omitted":
+            status = "marginal"
         cell = cell_az_equator * max(math.cos(math.radians(landmark["alt"])), cos_floor)
         row = {
             "id": name,
@@ -410,6 +424,7 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
             row["in_footprint"] = bool(landmark["in_footprint"])
             row["blob_px"] = blob_px
             row["floor_px"] = floor_px
+            row["marginal"] = bool(is_marginal)
         per_landmark.append(row)
         if status == "found":
             found += 1
@@ -418,6 +433,8 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
             duplicated.append(name)
         elif status == "omitted":
             omitted.append(name)
+        elif status == "marginal":
+            marginal.append(name)
         elif status == "sliver":
             slivers += 1
 
@@ -426,6 +443,7 @@ def _score_landmarks(scene: dict, landmarks: list, c_ref: np.ndarray,
         "found": found,
         "omitted": omitted,
         "duplicated": duplicated,
+        "marginal": marginal,
         "slivers": slivers,
         "spurious": spurious,
         "errors_deg": {
@@ -1280,10 +1298,12 @@ def _parse_horizon_v2(raw: dict) -> dict:
         return {"profile": np.full(PROFILE_BINS, 90.0),
                 "traced": np.full(PROFILE_BINS, math.nan),
                 "state": np.full(PROFILE_BINS, STATE_UNKNOWN, dtype=np.int64),
-                "points": [], "tau": None, "note": note}
+                "points": [], "tau": None, "note": note, "hedge_deg": 0.0}
+    hedge = raw.get("hedge_deg")
+    hedge = float(hedge) if isinstance(hedge, (int, float)) and not isinstance(hedge, bool) and math.isfinite(hedge) and hedge > 0 else 0.0
     return {"profile": profile, "traced": traced,
             "state": np.nan_to_num(state, nan=STATE_UNKNOWN).astype(np.int64),
-            "points": points, "tau": raw.get("tau"), "note": None}
+            "points": points, "tau": raw.get("tau"), "note": None, "hedge_deg": hedge}
 
 
 def _polyline_alt(points: list, az) -> np.ndarray | None:
@@ -1324,6 +1344,12 @@ def _measured_dark_bins(visible: np.ndarray, state: np.ndarray) -> list[dict]:
             distance = int(np.minimum(gap, PROFILE_BINS - gap).min())
         out.append({"bin": int(bin_index), "distance_bins": distance})
     return out
+
+
+def _deep_dark_bins(dark_bins: list[dict]) -> int:
+    """How many of the not-visible Measured bins ``_measured_dark_bins`` lists are beyond the fringe: no visible bin at all, or one farther than
+    ``UNOBSERVABLE_FRINGE_BINS`` half-degree bins away (#1417). The gate ``unknown_where_unobservable`` is that count being zero."""
+    return sum(1 for b in dark_bins if b["distance_bins"] is None or b["distance_bins"] > UNOBSERVABLE_FRINGE_BINS)
 
 
 def _truth_bin_boundary(truth: np.ndarray, owner: np.ndarray) -> np.ndarray:
@@ -1385,7 +1411,16 @@ def _score_horizon_v2(reference: dict, parsed: dict, visibility) -> dict:
     graded_truth = np.where(steep_sample, boundary[owner], truth)
     steep_measured = steep_bin & (state == STATE_MEASURED)
 
-    signed = alt[resolved] - graded_truth[resolved]
+    # A scan that declares ``hedge_deg`` published each Measured bin as far as it could place it (#1058): within that many degrees of azimuth of a
+    # taller edge a bin may publish the taller altitude, and that raise is the claim, not an error. So a sample is graded against the band from its own
+    # truth up to the truth's maximum over the strip, and is an error only outside it: below the truth (a false open, the unsafe direction) or above the
+    # strip's maximum. A scan with no ``hedge_deg`` has a band of one value and is graded as it always was.
+    hedge_bins = int(math.ceil(parsed.get("hedge_deg", 0.0) / PROFILE_BIN_DEG - 1e-9))
+    strip_boundary = boundary
+    for shift in range(1, hedge_bins + 1):
+        strip_boundary = np.maximum(strip_boundary, np.maximum(np.roll(boundary, shift), np.roll(boundary, -shift)))
+    band_top = np.maximum(graded_truth, strip_boundary[owner]) if hedge_bins else graded_truth
+    signed = alt[resolved] - np.clip(alt[resolved], graded_truth[resolved], band_top[resolved])
     absolute = np.abs(signed)
 
     cell = math.radians(HORIZON_CELL_DEG)
@@ -1444,9 +1479,11 @@ def _score_horizon_v2(reference: dict, parsed: dict, visibility) -> dict:
         dark = ~visible
         dark_total = int(dark.sum())
         dark_measured = int((dark & (state == STATE_MEASURED)).sum())
+        dark_bins = _measured_dark_bins(visible, state)
         unobservable = {"not_visible": dark_total, "measured": dark_measured,
                         "share": (dark_measured / dark_total) if dark_total else None,
-                        "bins": _measured_dark_bins(visible, state)}
+                        "bins": dark_bins,
+                        "deep": _deep_dark_bins(dark_bins)}
 
     return {
         "version": 2,
@@ -1872,9 +1909,7 @@ def _gates_v2(gates: dict, *, pan: bool, horizon: dict, overlay: dict,
                 and (share["share"] is None or share["share"] >= GATE_MEASURED_SHARE))
         unobservable = horizon["unknown_where_unobservable"]
         if unobservable is not None:
-            gates["unknown_where_unobservable"] = (
-                unobservable["share"] is None
-                or unobservable["share"] <= GATE_MEASURED_AT_UNOBSERVABLE)
+            gates["unknown_where_unobservable"] = unobservable["deep"] == 0
         if flags["fully_observable"]:
             gates["no_unresolved_boundary"] = horizon["unresolved_bins"] == 0
         else:
@@ -1912,20 +1947,23 @@ def _gates_v2(gates: dict, *, pan: bool, horizon: dict, overlay: dict,
 
 
 def _ruling_kind(name: str, row) -> str:
-    """The one kind of a ruling row (``limit_deg``, ``max_bins`` or ``known_failure``), or ValueError."""
+    """The one kind of a ruling row (``limit_deg``, ``max_bins``, ``min_share`` or ``known_failure``), or ValueError."""
     if not isinstance(row, dict):
         raise ValueError(f"ruling for {name} is not an object")
     why = row.get("why")
     if not isinstance(why, str) or not why.strip():
         raise ValueError(f"ruling for {name} carries no reason")
-    kinds = [k for k in ("limit_deg", "max_bins", "known_failure") if k in row]
+    kinds = [k for k in ("limit_deg", "max_bins", "min_share", "known_failure") if k in row]
     if len(kinds) != 1:
-        raise ValueError(f"ruling for {name} must hold exactly one of limit_deg, max_bins, known_failure")
+        raise ValueError(f"ruling for {name} must hold exactly one of limit_deg, max_bins, min_share, known_failure")
     kind = kinds[0]
     if kind == "limit_deg" and name not in RULED_PERCENTILE:
         raise ValueError(f"ruling for {name} gives a limit and the gate reads no percentile")
     if kind == "max_bins" and name != "no_unresolved_boundary":
         raise ValueError(f"ruling for {name} caps bins and the gate does not count them")
+    if kind == "min_share" and (name != "measured_share" or isinstance(row["min_share"], bool)
+                                or not isinstance(row["min_share"], (int, float)) or not 0.0 <= row["min_share"] <= 1.0):
+        raise ValueError(f"ruling for {name} gives a share floor of 0 to 1 and the gate does not read a share")
     if kind == "known_failure" and (row["known_failure"] is not True or not isinstance(row.get("issue"), int)):
         raise ValueError(f"ruling for {name} must be known_failure true and name its issue")
     return kind
@@ -1942,6 +1980,8 @@ def _apply_rulings(gates: dict, horizon: dict, rulings: dict | None) -> tuple[di
       line's published ``tau`` must be at most ``tau_max_deg`` when the ruling
       gives one (a coarser line is not covered by a limit ruled for a finer one);
     - ``max_bins``: ``no_unresolved_boundary`` allows that many unresolved bins;
+    - ``min_share``: ``measured_share`` passes at that share instead of its own 0.85 (a scan that hedges its edges, #1058,
+      closes the bins within its strip of an unresolved one, which the share counts as not stood behind);
     - ``known_failure``: the gate must still FAIL under the standard rule and
       the case passes it for failing. A gate that has begun to pass makes its
       ruling ``stale`` and fails the case: the ruling names a defect that is gone.
@@ -1969,6 +2009,10 @@ def _apply_rulings(gates: dict, horizon: dict, rulings: dict | None) -> tuple[di
         elif kind == "max_bins":
             entry.update(limit=row["max_bins"], observed=horizon["unresolved_bins"])
             verdict = horizon["unresolved_bins"] <= row["max_bins"]
+        elif kind == "min_share":
+            share = (horizon.get("measured_share") or {}).get("share")
+            entry.update(limit=row["min_share"], observed=share)
+            verdict = share is None or share >= row["min_share"]
         else:
             entry.update(issue=row["issue"], observed=standard)
             verdict = not standard

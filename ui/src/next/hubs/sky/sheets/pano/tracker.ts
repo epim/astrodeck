@@ -38,6 +38,12 @@
 // that does not settle publishes no focal, edge or pose it did not measure and the ring closes by gyro. Finish completes a solve in
 // flight on the spot (`closeAtFinish`). A keyframe committed meanwhile is chained after the closing keyframe at adoption.
 //
+// #1201 stage 2b (#1341, #1344), the lock refresh. A lock more than about 4.5 % off makes the chain turn too far and leaves the closure no true match to
+// find, so the lock is refreshed while the ring turns, at 90, 180 and 270 degrees: the same passes as the closure solve (every edge re-measured at a trial
+// focal, the chain fused on private copies, a few aligner calls a pump tick) until the image yaw of the image-led steps equals the gyro's. The lock becomes the
+// gyro-degree focus of the chain so far, the same at every prior, and the ring then closes by image at each (`maybeStartRefresh` to `refreshAdopt`). A
+// refresh that does not settle writes nothing. `TrackerOptions.refreshLock` false turns it off, for tests that grade the closure on a lock they give it.
+//
 // T30 (integration, SPEC-v2 12.4): a closure partner must have been taken at the ring's own rate (`atRingRate`), the closed focal is
 // refined by secant steps (S44; since WP 16.2 over re-measured edges), the residual is spread from the early partner on, a ring that turned a
 // full circle and has no closure is closed by gyro at Finish (S42), a gyro-placed keyframe past a full turn continues the chain
@@ -57,6 +63,7 @@ import { DEG, pixelLuminance } from '../photosphereGeometry';
 import { alignPair } from './align';
 import type { RgbStrip } from './align';
 import { CLOSURE_MIN_DEG, CLOSURE_RETRY_MAX_DEG, closureCandidates, distributeClosure, repeatsAlongYaw } from './loop';
+import { REFOCUS_MAX_FACTOR } from './focal';
 import { CHORD_MAX_MS, CHORD_MIN_MS } from './poseTrack';
 import { buildPyramid, prepareTemplate } from './pyramid';
 import {
@@ -66,7 +73,7 @@ import {
 import { PixClass } from './types';
 import type {
   AlignResult, AnalysisFrame, BandPanoramaLike, CaptureRecord, Edge, FocalLike, FocalSnapshot, FrameDetail, FrameOutcome, FrameStep,
-  Intrinsics, KeyClass, Keyframe, LatencyLike, LoopState, LoopWhy, PredictorMode, Prediction, Pyramid, Quat, SliceSource, Template,
+  Intrinsics, KeyClass, Keyframe, LatencyLike, LockRefreshRecord, LoopState, LoopWhy, PredictorMode, Prediction, Pyramid, Quat, SliceSource, Template,
   TrackerOptions, V3,
 } from './types';
 
@@ -195,6 +202,23 @@ const CLOSURE_RATE_FRAC = 0.75;
  *  fps), and Finish completes what is left on the spot. The solve is settled when the ring's residual is under SOLVE_TOL of its turn
  *  (0.1 %, 0.36 degrees: the closed focal's own sd is 0.139 %), and gives up after SOLVE_MAX_PASSES passes. */
 export const SOLVE_CALLS_PER_TICK = 2, SOLVE_MAX_PASSES = 6, SOLVE_TOL = 0.001;
+/** The lock refresh (#1201 stage 2b, #1341), the cure for a lock that is short or long by more than the ring closure can recover from: a lock more than
+ *  about 4.5 % short makes the chain turn too far, keyframing stops while the camera is still 25 to 35 degrees short of keyframe 0, and the ring's
+ *  closure has no true match to find (WP 16.2 design, section 3). So the lock is refreshed while the ring turns, at each of these turns, to the
+ *  gyro-degree focus of the chain so far. Measured on the synthetic ring (priors 0.90 to 1.10): the ring closes by image at every prior, the closed
+ *  focal -0.33 % of the truth at each (spread 0.00 points; before, -4.16 % from a false match to no closure), the worst keyframe 0.14 degrees (before
+ *  0.34 to 18.5), for 115 to 135 more aligner calls a ring in three bursts. What it costs: the live overlay before the closure sits at the
+ *  gyro-degree focus, 2.4 to 2.9 degrees p95 off in the simulator where it was 1.0 to 3.0 depending on the prior; the owner accepted that (#1341).
+ *  A refresh starts no later than REFRESH_UNTIL_DEG, and is conditional on nothing: the chain's deviation from the gyro at the first refresh does not
+ *  tell the rings that close from those that do not (-1.09 to +1.82 % in the rig, -0.4 to -1.6 % in the simulator). */
+/** A refresh runs REFRESH_CALLS_PER_TICK aligner calls in a pump, twice the closure solve's SOLVE_CALLS_PER_TICK: while it runs the live overlay is the old
+ *  lock's, and a refresh that takes twice as long leaves the overlay that much longer on it. Measured on the two built simulator cases replayed through
+ *  the pano scanner at their focal priors 0.9, 1.0 and 1.1 (raw p95 of the overlay after the ring's own correction, the gated figure; the gate is 1.0):
+ *  treeline at 1.1, 2 calls a tick 1.070 (gate failed), 3 calls 1.008 (failed), 4 calls 0.966, 8 calls 0.861; run to completion in one commit 0.903. At 4 calls
+ *  treeline passes every gate at every prior and chartyard's verdicts are what they were but for `no_omissions` (#1416). Four calls are 11 ms on the dev PC
+ *  (align.bench.ts: 2.78 ms an edge), a third of a 30 fps frame; the bench has not been run on a phone. */
+export const REFRESH_CALLS_PER_TICK = 4;
+export const REFRESH_AT_DEG = [90, 180, 270] as const, REFRESH_UNTIL_DEG = 340;
 const finite = (x: number | null | undefined): x is number => typeof x === 'number' && Number.isFinite(x);
 const RAD_TO_DEG2 = (180 / Math.PI) ** 2;
 const IDENTITY: Quat = [1, 0, 0, 0];
@@ -258,26 +282,43 @@ interface Link {
 
 /** The closure solve in flight (WP 16.2): the candidate focal, the edges re-measured at it and where the pass stands. Everything here is
  *  private to the solve; the chain is written only when it settles. */
-interface ClosureSolve {
-  a: Keyframe; b: Keyframe;         // the early partner and the keyframe the ring closed at (the newest when the solve began)
-  last: number;                     // b.id: the solve works on keyframes 0..last, a later commit is chained after it at adoption
+interface PassState {
+  last: number;                     // the solve works on keyframes 0..last, a later commit is chained after it at adoption
+  f: number;                        // this pass's candidate focal
+  measured: Map<number, Edge>;      // this pass's re-measured edges by link id
+  poses: Quat[]; edges: (Edge | null)[]; wYaw: (number | null)[];   // the chain fused on this pass's edges, per keyframe id
+  sdPct: number;                    // the lock's sd, which the passes fuse with (a provisional closeLoop sets the closed sd on the estimator)
+  stored: { edge: Edge | null; fMeas: number }[];   // each link's edge (a copy, with the rotation it had) and the focal it was read at as the solve began:
+                                                    // the passes read these, never the links, which a provisional closure re-solves (and may gate) in place
+}
+
+interface ClosureSolve extends PassState {
+  a: Keyframe; b: Keyframe;         // the early partner and the keyframe the ring closed at (the newest when the solve began); last is b.id
   res: AlignResult;                 // the closure match as last read
   fLock: number;                    // the focal the ring was read at when the solve began (the estimator's lock)
-  f: number;                        // this pass's candidate focal
   aPose0: Quat; bPose0: Quat;       // the poses of the partners when the solve began: loop.preDeg is taken against them
   dir: 1 | -1;
   pass: number;
   phase: 'measure' | 'match';
   ids: number[];                    // the links to re-measure this pass, in order; none on pass 1, which holds the chain as it stands
   cursor: number;
-  measured: Map<number, Edge>;      // this pass's re-measured edges by link id
-  poses: Quat[]; edges: (Edge | null)[]; wYaw: (number | null)[];   // the chain fused on this pass's edges, per keyframe id
   prevF: number; prevG: number;     // the previous pass's focal and ring residual, for the secant step
   calls: number;                    // aligner calls the solve has made
   snap: ClosureSnapshot | null;     // the chain at the closing commit, when a provisional closure was applied (what dropping or adopting restores first)
-  sdPct: number;                    // the lock's sd, which the passes fuse with (a provisional closeLoop sets the closed sd on the estimator)
-  stored: { edge: Edge | null; fMeas: number }[];   // each link's edge (a copy, with the rotation it had) and the focal it was read at as the closing commit left them:
-                                                    // the passes read these, never the links, which a provisional closure re-solves (and may gate) in place
+}
+
+/** The lock refresh in flight (#1201 stage 2b): the same passes as the closure solve (re-measure every edge at the candidate focal, fuse the chain on
+ *  private copies, take the next focal from the residual), with no closure match: the residual is the image yaw of the image-led steps minus the
+ *  gyro's over the same steps, so it settles on the gyro-degree focus of the chain so far. */
+interface LockRefresh extends PassState {
+  f0: number;                       // the focal the lock stood at when the refresh began
+  dir: 1 | -1;
+  pass: number;
+  ids: number[];                    // the links to re-measure this pass, in order; none on pass 1, which holds the chain as it stands
+  cursor: number;
+  prevF: number; prevG: number;
+  calls: number;
+  turnedDeg: number;                // |loop.unwrappedDeg| when it began
 }
 
 /** The chain as the closing commit left it, for keyframes 0..last: what a provisional closure changes and a drop must put back exactly. */
@@ -321,6 +362,10 @@ export class Tracker {
   };
   /** The closure solve in flight (see the header, WP 16.2), or null. */
   private solve: ClosureSolve | null = null;
+  private refresh: LockRefresh | null = null;
+  private readonly refreshLog: LockRefreshRecord[] = [];
+  private refreshedAtDeg = 0;         // the largest of REFRESH_AT_DEG a refresh has been started for
+  private readonly refreshOn: boolean;
   /** What the image closure did to the focal: the locked value, the closed one and the gyro scale (the gyro's own turn over the ring
    *  against the true turn, s_g = T_gyro / T_true - 1; the edges are measured at the closed focal, so they are in true degrees and
    *  `closeLoop`'s own figure, which assumes gyro degrees, is not used). Null until an image closure (a gyro closure measures none of it). */
@@ -379,6 +424,7 @@ export class Tracker {
     this.frameH = o.frameH;
     this.sensorOnly = o.sensorOnly ?? false;
     this.maxKeyframes = o.maxKeyframes ?? MAX_KEYFRAMES;
+    this.refreshOn = o.refreshLock ?? true;
   }
 
   setActive(active: boolean): void { this.active = active; }
@@ -387,6 +433,10 @@ export class Tracker {
   get keyframes(): readonly Keyframe[] { return this.kfs; }
   get edges(): readonly Edge[] { return this.edgeList; }
   get loop(): LoopState { return this.loopState; }
+  /** Whether a lock refresh is in flight: the chain, focal and raster are then exactly what the commits made them (the refresh writes only when it settles). */
+  get refreshing(): boolean { return this.refresh !== null; }
+  /** Every lock refresh the ring has made or dropped, in order (the scorer reads the first and last focal; the report may carry the count). */
+  get lockRefreshes(): readonly LockRefreshRecord[] { return this.refreshLog; }
   /** The focal before and after the image closure, and the gyro scale it reported (the report's `closurePct`, `gyroScale`). */
   get closureFocal(): { fLock: number; fClosed: number; gyroScale: number } | null { return this.closure; }
   get log(): readonly CaptureRecord[] { return this.records; }
@@ -965,6 +1015,7 @@ export class Tracker {
     const locked = link.edge !== null && !c.revisit && this.tryRatio(id);
     if (locked) this.onLock(); else this.paintKeyframe(kf);
     const closure = id > 0 && !locked ? this.tryClose(kf, c.revisit) : null;
+    if (id > 0 && !locked && !closure && !c.revisit) this.maybeStartRefresh();
 
     let detail: FrameDetail;
     if (id === 0) detail = 'first';
@@ -1088,6 +1139,7 @@ export class Tracker {
     if (loop.closed || this.solve) return null;
     const turned = Math.abs(loop.unwrappedDeg);
     if (!(turned >= CLOSURE_MIN_DEG)) return null;
+    while (this.refresh) this.refreshStep();   // a refresh still running at the closure's turn finishes on the spot: the closure starts from its lock
     if (turned > CLOSURE_RETRY_MAX_DEG) return this.closeByGyro(loop.why ?? 'no-partner');
     if (revisit) return null;
     // The first keyframes the ring started on at its own rate: a keyframe taken at a standstill or while the turn was still building
@@ -1132,6 +1184,7 @@ export class Tracker {
   closeAtFinish(): void {
     const loop = this.loopState;
     if (loop.closed || this.kfs.length === 0) return;
+    this.refresh = null;   // a refresh in flight worked on private copies: nothing of it was written, and Finish closes by gyro whatever it would have changed
     while (this.solve) this.solveStep();
     if (loop.closed) return;
     // The turn is the live axis's, not the newest keyframe's: past the seam the axis is within S of keyframes that exist, and no
@@ -1271,7 +1324,8 @@ export class Tracker {
 
   /** Up to SOLVE_CALLS_PER_TICK aligner calls of the solve in flight, between repaint slices (see `pump`). */
   private solveTick(): void {
-    for (let calls = 0; this.solve && calls < SOLVE_CALLS_PER_TICK;) if (this.solveStep()) calls++;
+    const per = this.solve ? SOLVE_CALLS_PER_TICK : REFRESH_CALLS_PER_TICK;
+    for (let calls = 0; (this.solve || this.refresh) && calls < per;) if (this.solve ? this.solveStep() : this.refreshStep()) calls++;
   }
 
   /** One unit of the solve: one aligner call (an edge re-measured, or the closure match read), or the instant step between calls (the chain
@@ -1299,9 +1353,115 @@ export class Tracker {
     return true;
   }
 
+  // ---- The lock refresh (#1201 stage 2b, #1341) -------------------------------------------
+
+  /** Start a lock refresh when the ring has turned through the next of REFRESH_AT_DEG (once per crossing: a lock that comes late is refreshed once, not
+   *  once per threshold it is already past). Not while a solve or another refresh is in flight, before the focal locks, once the ring is closed, or on a
+   *  focal that cannot be refocused. Pass 1 re-measures every edge at the lock (unlike the closure solve, whose pass 1 holds the chain as it stands to show
+   *  a provisional closure): an edge read at another focal and re-solved from its correspondences carries that read's pinhole offset, which would make
+   *  pass 1's residual and pass 2's two different models and send the secant step out of reach (measured at a focal prior 30 % long). */
+  private maybeStartRefresh(): void {
+    const loop = this.loopState, f = this.focal;
+    if (!this.refreshOn || this.refresh || this.solve || loop.closed || f.state !== 'locked' || typeof f.refocus !== 'function') return;
+    const turned = Math.abs(loop.unwrappedDeg);
+    if (!(turned < REFRESH_UNTIL_DEG)) return;
+    let due = 0;
+    for (const d of REFRESH_AT_DEG) if (d > this.refreshedAtDeg && turned >= d) due = d;
+    if (due === 0) return;
+    this.refreshedAtDeg = due;
+    const s: LockRefresh = {
+      last: this.kfs.length - 1, f: f.fMeasure, f0: f.fMeasure, sdPct: f.sdPct, dir: loop.unwrappedDeg < 0 ? -1 : 1, pass: 1, ids: [], cursor: 0,
+      measured: new Map(), poses: [], edges: [], wYaw: [], prevF: 0, prevG: 0, calls: 0, turnedDeg: turned,
+      stored: this.links.map(l => ({ edge: l.edge ? { ...l.edge } : null, fMeas: l.fMeas })),
+    };
+    for (let id = 1; id <= s.last; id++) if (s.stored[id].edge !== null) s.ids.push(id);
+    this.refresh = s;
+  }
+
+  /** One unit of the refresh: one aligner call (an edge re-measured at the pass focal), or, once the pass has measured every edge, the instant step
+   *  that fuses the chain on them and decides the pass. True when it made an aligner call. */
+  private refreshStep(): boolean {
+    const s = this.refresh as LockRefresh;
+    if (this.kfs.length <= s.last) { this.refresh = null; return false; }
+    if (s.cursor < s.ids.length) {
+      const id = s.ids[s.cursor++], L = this.links[id], old = s.stored[id].edge as Edge;
+      const r = this.measureEdge(this.kfs[L.ref], this.kfs[id], s.f);
+      s.calls++;
+      if (r.ok) s.measured.set(id, { a: L.ref, b: id, kind: old.kind, qBA: r.qBA, covRad2: r.covRad2, corr: r.corr, zncc: r.zncc, meanA: r.meanA, meanB: r.meanB, n: r.n });
+      return true;
+    }
+    this.solveFuse(s);
+    this.refreshDecide(s);
+    return false;
+  }
+
+  /** The residual of a refresh pass: the image yaw of the image-led steps (an aligned edge into the previous keyframe, W_yaw at least 0.5) minus the
+   *  gyro's yaw over the same steps, as the pass holds them. It is zero at the gyro-degree focus. Null when there is no image-led yaw to read. */
+  private refreshEvaluate(s: LockRefresh): { thetaImg: number; gyroLed: number; g: number } | null {
+    let thetaImg = 0, gyroLed = 0, prev = 0;
+    for (let id = 1; id <= s.last; id++) {
+      const L = this.links[id];
+      if (L.revisit) continue;
+      const e = s.edges[id], w = s.wYaw[id];
+      if (e && L.ref === prev && w !== null && w >= ALIGNED_W_YAW) {
+        thetaImg += s.dir * this.stepYawOf(id, e.qBA);
+        gyroLed += s.dir * (L.gUnwrapped - this.links[prev].gUnwrapped);
+      }
+      prev = id;
+    }
+    return gyroLed > 0 && thetaImg > 0 ? { thetaImg, gyroLed, g: thetaImg - gyroLed } : null;
+  }
+
+  /** What a refresh pass leads to: settled (the residual under SOLVE_TOL of the image-led turn: adopted, or 'unchanged' on pass 1, where the lock stood
+   *  at the gyro-degree focus already and nothing is rewritten or repainted), dropped (no image-led yaw, out of passes, a next
+   *  focal out of reach: the lock is kept and nothing was written), or the next focal from the 1 / f law first and then secant steps, with every edge to be
+   *  re-measured at it. */
+  private refreshDecide(s: LockRefresh): void {
+    const ev = this.refreshEvaluate(s);
+    if (ev === null) return this.refreshEnd(s, 'not-a-ring');
+    if (Math.abs(ev.g) / ev.gyroLed < SOLVE_TOL) return s.pass === 1 ? this.refreshEnd(s, 'unchanged') : this.refreshAdopt(s);
+    if (s.pass >= SOLVE_MAX_PASSES) return this.refreshEnd(s, 'not-converged');
+    let next = s.f * ev.thetaImg / ev.gyroLed;
+    if (s.pass > 1 && Math.abs(ev.g - s.prevG) > 1e-9) {
+      const secant = s.f - ev.g * (s.f - s.prevF) / (ev.g - s.prevG);
+      if (secant > 0.5 * s.f && secant < 2 * s.f) next = secant;
+    }
+    if (!(next > s.f0 / REFOCUS_MAX_FACTOR && next < s.f0 * REFOCUS_MAX_FACTOR)) return this.refreshEnd(s, 'out-of-reach');
+    s.prevF = s.f; s.prevG = ev.g; s.f = next; s.pass++;
+    s.ids = [];
+    for (let id = 1; id <= s.last; id++) if (s.stored[id].edge !== null) s.ids.push(id);
+    s.cursor = 0; s.measured = new Map();
+  }
+
+  private refreshEnd(s: LockRefresh, why: LockRefreshRecord['why'], toF: number | null = null): void {
+    this.refresh = null;
+    this.refreshLog.push({ turnedDeg: s.turnedDeg, fromF: s.f0, toF, why, passes: s.pass, calls: s.calls });
+  }
+
+  /** Apply a settled refresh in one step: the focal the passes settled on becomes the lock, the edges the last pass measured replace the stored ones
+   *  (labelled with the focal they were read at), the chain is re-fused on it (`reintegrate` also re-solves the keyframes committed while the refresh ran,
+   *  which were read at the old lock), sigmas and the corrections are recomputed as at the lock, and the ring is queued for a repaint. A focal the
+   *  estimator refuses leaves everything as it was. */
+  private refreshAdopt(s: LockRefresh): void {
+    try { (this.focal.refocus as (f: number) => void).call(this.focal, s.f); }
+    catch (e) {
+      if (e instanceof RangeError) return this.refreshEnd(s, 'out-of-reach');
+      throw e;
+    }
+    for (const [id, e] of s.measured) {
+      const L = this.links[id], at = this.edgeList.indexOf(L.edge as Edge);
+      if (at >= 0) this.edgeList[at] = e;
+      L.edge = e; L.fMeas = s.f;
+    }
+    this.reintegrate();
+    for (const kf of this.kfs) { kf.sigmaDeg = this.sigmaFor(kf, true); this.refreshCYaw(kf.id); }
+    this.scheduleRerender();
+    this.refreshEnd(s, 'adopted', s.f);
+  }
+
   /** Fuse keyframes 0..last in order on this pass's edges: the ones just measured at the candidate focal, else the stored ones (re-solved at it
    *  when they were read elsewhere). An edge the gate now refuses is dropped from the pass, as `reintegrate` would. Writes nothing to the chain. */
-  private solveFuse(s: ClosureSolve): void {
+  private solveFuse(s: PassState): void {
     s.poses = [this.kfs[0].pose]; s.edges = [null]; s.wYaw = [null];
     for (let id = 1; id <= s.last; id++) {
       const measured = s.measured.get(id), stored = s.stored[id];

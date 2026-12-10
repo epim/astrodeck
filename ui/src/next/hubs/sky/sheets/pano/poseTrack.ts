@@ -45,6 +45,8 @@ const BLOCKED_AFTER_MS = 1000;
  *  absolute stream in between latches G's yaw to the compass (1.5 degrees in the chart yard) and the return to relative
  *  keeps that latch. A gap of this length or more is a dead relative stream and hands off as it always did. */
 const ABS_GAP_HOLD_MS = 100;
+/** The relative-stream gaps kept for the report (#1061): the first this many of a scan, one a motion onset. */
+const RELATIVE_GAPS_KEPT = 64;
 /** absolute-gyro: the share of the tilt error between G and an absolute sample corrected per absolute sample. */
 const TILT_GAIN = 0.02;
 /** absolute-gyro: a longer step between motion samples integrates only this much (a stalled motion stream). */
@@ -199,6 +201,10 @@ export class PoseTrack {
   private active: PredictorMode = 'none';
   /** When the mode rule first said to leave `relative` in the current gap (S52); null while it does not. */
   private relGapSince: number | null = null;
+  /** How long each relative-stream gap lasted, ms: from the first orientation sample at which the rule said to leave `relative` (a stream silent past
+   *  RELATIVE_WINDOW_MS with a gyro no longer quiet: a motion onset) to the relative sample that ended it. The S52 hold absorbs those under
+   *  ABS_GAP_HOLD_MS; what the phone's gaps really are is what #1061 needs a recording for, and the report carries it. At most RELATIVE_GAPS_KEPT. */
+  private relGaps: number[] = [];
   private latched = false;
   private modeAtBegin: PredictorMode | null = null;
   private modeChanges: SensorFacts['modeChanges'] = [];
@@ -412,6 +418,7 @@ export class PoseTrack {
       gyroSeenNonZero: this.gyroSeenNonZero,
       staleRefusals: this.staleRefusals,
       staleLimitMs: statsOf(this.staleLimits),
+      relativeGaps: { n: this.relGaps.length, held: this.relGaps.filter(g => g < ABS_GAP_HOLD_MS).length, ms: statsOf(this.relGaps) },
       latency: {
         priorMs: this.latencyPriorMs, tauMs: this.latency.tauMs, sigmaMs: this.latency.sigmaMs,
         pairs: this.latency.pairs, applied: this.latency.applied,
@@ -436,7 +443,11 @@ export class PoseTrack {
    *  the compass's wander before the mapping can confirm. */
   private chooseMode(t: number): PredictorMode {
     const rel = this.rel.last, abs = this.abs.last, m = this.motion.last;
-    if (rel && t - rel.t <= RELATIVE_WINDOW_MS) { this.relGapSince = null; return 'relative'; }
+    if (rel && t - rel.t <= RELATIVE_WINDOW_MS) {
+      if (this.relGapSince !== null && this.relGaps.length < RELATIVE_GAPS_KEPT) this.relGaps.push(t - this.relGapSince);
+      this.relGapSince = null;
+      return 'relative';
+    }
     if (rel && this.active === 'relative' && this.quietGyro(t)) { this.relGapSince = null; return 'relative'; }
     if (rel && this.active === 'relative') {
       // S52: the first sample of a gap starts its clock; a relative sample inside ABS_GAP_HOLD_MS ends the gap above.

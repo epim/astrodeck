@@ -943,7 +943,7 @@ test('facts() fills every SensorFacts field; moving rates count only |omega| >= 
   ]);
   const f = track.facts();
   assert.deepEqual(Object.keys(f).sort(), ['axis', 'blocked', 'events', 'gyroSeenNonZero', 'gyroZeroTriples', 'latency',
-    'modeAtBegin', 'modeChanges', 'movingHz', 'rateByOmega', 'staleLimitMs', 'staleRefusals']);
+    'modeAtBegin', 'modeChanges', 'movingHz', 'rateByOmega', 'relativeGaps', 'staleLimitMs', 'staleRefusals']);
   // A rate is a chord of 100 ms or more (S10) while the mapping is unconfirmed, and it is (S41): the slowdown at 2000 ms
   // is seen late, so the first 30 Hz intervals after it still count as moving.
   near(f.movingHz.relative!, 60, 1.5, 'relative while moving'); near(f.movingHz.absolute!, 60, 1.5, 'absolute while moving');
@@ -1223,6 +1223,27 @@ test('S52: a 300 ms absolute-only gap still falls to the absolute stream after 1
   assert.ok(changes[0].tMs > onset + 100 && changes[0].tMs < onset + 140, `handoff ${changes[0].tMs - onset} ms after the onset`);
   assert.notEqual(changes[0].to, 'relative');
 });
+
+// ---- #1061: the report says how long the relative stream's gaps at motion onset were -----------------------------------------------
+
+// The one case of this file that names itself on a `FAIL` line before it throws, so that a mutant of the gap record is read as this case's kill.
+const name1061 = '#1061: the report counts the relative-stream gaps at a motion onset and says how many the 100 ms hold absorbed and how long they were';
+try { test(name1061, () => {
+  // Mutation: the gap not recorded (a relative sample resetting the clock without a push): n stays 0 here.
+  const short = onsetRun(66);
+  short.upTo(short.onset + 1400);
+  const a = short.track.facts().relativeGaps!;
+  assert.equal(a.n, 1, 'one onset, one gap');
+  assert.equal(a.held, 1, 'a 66 ms gap is under the hold: absorbed, no handoff');
+  assert.ok(a.ms.max! >= 40 && a.ms.max! <= 70, `the gap read ${a.ms.max} ms for a 66 ms silence (the clock starts at the first orientation sample after the quiet gyro stops vouching, up to one sample later)`);
+  const long = onsetRun(300);
+  long.upTo(long.onset + 1400);
+  const b = long.track.facts().relativeGaps!;
+  assert.equal(b.n, 1);
+  assert.equal(b.held, 0, 'a 300 ms gap is past the hold: it handed off');
+  assert.ok(b.ms.max! >= 250 && b.ms.max! <= 310, `the gap read ${b.ms.max} ms for a 300 ms silence`);
+  assert.deepEqual(new PoseTrack().facts().relativeGaps, { n: 0, held: 0, ms: { n: 0, p50: null, p95: null, max: null } }, 'a track that never saw a gap');
+}); } catch (e) { console.log(`FAIL ${name1061}`); throw e; }
 
 console.log(`poseTrack.test: ${passed}/${passed} passed`);
 export const result = { passed, failed: 0, total: passed };

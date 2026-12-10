@@ -285,9 +285,10 @@ await test('replay --scanner pano: panorama.png and horizon.json (v2) follow 13.
   }
   assert.ok(painted > 10000, `the pan painted the raster (${painted} pixels)`);
   assert.deepEqual(Object.keys(horizon),
-    ['version', 'interpolation', 'profile_bins', 'profile', 'profile_traced', 'profile_state', 'points', 'tau', 'bins', 'uncertain_bins']);
+    ['version', 'interpolation', 'profile_bins', 'profile', 'profile_traced', 'profile_state', 'points', 'tau', 'bins', 'uncertain_bins', 'hedge_deg']);
   assert.equal(horizon.version, 2); assert.equal(horizon.interpolation, 'linear-wrap');
   assert.equal(horizon.profile_bins, 720); assert.equal(horizon.bins, 720);
+  assert.equal(horizon.hedge_deg, 2.5, 'the profile was hedged by the scan\'s stated azimuth uncertainty, 2.5 degrees at the least (#1058)');
   const profile = horizon.profile as number[], traced = horizon.profile_traced as (number | null)[], state = horizon.profile_state as number[];
   assert.equal(profile.length, 720); assert.equal(traced.length, 720); assert.equal(state.length, 720);
   const states = new Set<number>(Object.values(BinState));
@@ -415,7 +416,10 @@ await test('first_seen.bin lines up with panorama.png under a non-zero world yaw
   // focal and the Finish render at the locked one, and first_seen.bin is never reset by clear() (S30): the vertical edge of each
   // slice moves a row, about 0.6 % of the union and nearly all of it on the one row at each edge of the band, so the masks overlap
   // by 0.994 and the floor reads a world yaw that is three columns out (0.02), not one.
-  for (const [what, r, floor] of [['control', control, 0.995], ['aligned', replayed, 0.99]] as const) {
+  // #1201 stage 2b: the lock is refreshed while the ring turns, so the live paints before each refresh were made at the focal of the one before and
+  // the Finish render at the closed one: the aligned overlap is 0.9832 (0.9869 with a lock refreshed in the rig of WP 16.2's design). A world yaw
+  // three columns out costs 0.02 more, so a floor of 0.975 still reads one to two columns, and the unshifted snapshot (below) is far from it.
+  for (const [what, r, floor] of [['control', control, 0.995], ['aligned', replayed, 0.975]] as const) {
     const { panorama, firstSeen, diagnostics: d } = r;
     assert.equal(d.sensor_only, what === 'control', `${what}: the replay is the one asked for`);
     const north = d.north as { offset_deg: number };

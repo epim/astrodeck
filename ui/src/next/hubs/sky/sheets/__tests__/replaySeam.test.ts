@@ -567,7 +567,7 @@ const PROBE_HORIZON: HorizonOutV2 = {
   profile: Array.from({ length: 720 }, (_, i) => i % 91),
   profile_traced: Array.from({ length: 720 }, (_, i) => (i % 3 === 0 ? null : i / 10)),
   profile_state: Array.from({ length: 720 }, (_, i) => i % 7),
-  points: [{ az: 0, alt: 5 }, { az: 180, alt: 10 }], tau: 0.5, bins: 720, uncertain_bins: [1, 2, 3],
+  points: [{ az: 0, alt: 5 }, { az: 180, alt: 10 }], tau: 0.5, bins: 720, uncertain_bins: [1, 2, 3], hedge_deg: 2.5,
 };
 const PROBE_DIAGNOSTICS: Diagnostics = {
   version: 1, scanner: 'pano', sensor_only: true, begin_ms: 100, finish_ms: 650,

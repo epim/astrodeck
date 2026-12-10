@@ -700,21 +700,23 @@ class Thresholds(Fixture):
         self.assertFalse(scores["gates"]["measured_share"])
         self.assertEqual(failing(scores), {"measured_share"})
 
-    def test_unknown_where_unobservable_allows_5_per_cent(self):
-        """6 of the 120 not-visible bins called Measured is exactly 5 per cent:
-        passes. 7 fails. Both also fail `measured_is_honest`, because those
-        bins are published at 90 over a truth of 5 and are graded.
+    def test_unknown_where_unobservable_counts_only_bins_beyond_the_fringe(self):
+        """The dark run is bins 400 to 519, a visible bin on each side. Bins 400 to 404 are 1 to 5 bins from the
+        visible one at 399, the fringe (#1417): 5 of them called Measured pass, however near the old 5 per cent limit
+        (6 of 120) they come. Bin 405 is 6 bins from a visible one: 6 called Measured fail. Both also fail
+        `measured_is_honest`, because those bins are published at 90 over a truth of 5 and are graded.
 
-        MUTATION: a limit of 0.10 passes 7.
+        MUTATION: the gate back on the share (a limit of 0.05 passes 6 and, with a fringe of 5, fails nothing it
+        should); a fringe of 6 passes the sixth bin.
         """
         def measure(count):
             def edit(horizon):
                 horizon["profile_state"][400:400 + count] = [0] * count
             return lambda result: sp.edit_horizon(result, edit)
 
-        scores = self.variant("dark-6", measure(6))
+        scores = self.variant("dark-5", measure(5))
         self.assertTrue(scores["gates"]["unknown_where_unobservable"])
-        scores = self.variant("dark-7", measure(7))
+        scores = self.variant("dark-6", measure(6))
         self.assertFalse(scores["gates"]["unknown_where_unobservable"])
         self.assertIn("measured_is_honest", failing(scores))
 

@@ -108,6 +108,7 @@ def _score(args: argparse.Namespace) -> int:
     print(f"panorama  {json.dumps(scores['panorama'])}")
     print(f"landmarks expected {landmarks['expected']} found {landmarks['found']} "
           f"omitted {len(landmarks['omitted'])} duplicated {len(landmarks['duplicated'])} "
+          f"marginal {len(landmarks.get('marginal', []))} "
           f"slivers {landmarks['slivers']} spurious {landmarks['spurious']}")
     print(f"          errors_deg {json.dumps(landmarks['errors_deg'])}")
     print(f"horizon   {horizon['measured_bins']} bins "

@@ -120,6 +120,9 @@ export class SpyFocal extends FocalEstimator {
     catch (e) { call.threw = (e as Error).name; throw e; }
   }
 }
+/** A tracker whose lock is not refreshed while the ring turns (#1201 stage 2b): what a test that grades the closure's own correction, or the lock
+ *  as it fires, on a ring of a known lock builds with `makeTracker`. The production default refreshes; the sweep in lockRefresh.test.ts runs it. */
+export const noRefresh = (o: TrackerOptions): Tracker => new Tracker({ ...o, refreshLock: false });
 /** A locked focal, as if the lock had fired on exact ratios: the prior itself is the locked value. A ring run on it has every
  *  step image-led from the start, in the degrees of the prior. */
 export function lockedAt<T extends FocalEstimator>(f: T): T {

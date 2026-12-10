@@ -106,6 +106,9 @@ export interface SensorFacts {
   gyroSeenNonZero: boolean;
   staleRefusals: number;
   staleLimitMs: Stats;
+  /** #1061: the relative-stream gaps at motion onsets, as the S52 hold sees them: how many, how many were shorter than the hold's 100 ms (absorbed, no
+   *  handoff) and their durations. Absent in a report written before it existed. */
+  relativeGaps?: { n: number; held: number; ms: Stats };
   latency: { priorMs: number; tauMs: number; sigmaMs: number; pairs: number; applied: boolean };
 }
 
@@ -124,6 +127,8 @@ export interface FocalLike {
    *  tracker then shows no provisional closure for it. */
   snapshot?(): FocalSnapshot;
   restore?(s: FocalSnapshot): void;
+  /** The lock refreshed while the ring turns (#1201 stage 2b): a focal that has no `refocus` is never refreshed. Locked focals only; throws RangeError otherwise. */
+  refocus?(fNorm: number): void;
 }
 /** Every value `closeLoop` changes. */
 export interface FocalSnapshot { measure: number; lockedAt: number; best: number; phase: FocalState; sd: number }
@@ -177,6 +182,14 @@ export interface Edge {
  *  'not-converged' the closure solve did not settle in its passes; 'not-a-ring' its numbers did not describe a ring;
  *  'ring-short' Finish came with under CLOSURE_MIN_DEG turned. Null once a ring closed by image. */
 export type LoopWhy = 'not-locked' | 'no-partner' | 'no-match' | 'low-zncc' | 'not-converged' | 'not-a-ring' | 'ring-short';
+/** One lock refresh (#1201 stage 2b), as the tracker's log of them records it: the turn it began at, the lock it started from and, when it was
+ *  adopted, the one it settled on. `why` is 'adopted', 'unchanged' (the lock already stood at the gyro-degree focus), or the reason it was dropped and
+ *  the lock kept: 'not-a-ring' (no image-led yaw to read), 'not-converged' (SOLVE_MAX_PASSES passes) or 'out-of-reach' (a focal outside the range a
+ *  refresh may move the lock). */
+export interface LockRefreshRecord {
+  turnedDeg: number; fromF: number; toF: number | null; why: 'adopted' | 'unchanged' | 'not-a-ring' | 'not-converged' | 'out-of-reach';
+  passes: number; calls: number;
+}
 export interface LoopState {
   closed: boolean;
   method: 'image' | 'gyro' | null;
@@ -205,6 +218,9 @@ export interface TrackerOptions {
   frameW: number; frameH: number;   // analysis frame: 180 x 320 (9:16) or 240 x 320 (3:4)
   sensorOnly?: boolean;             // the control (7.7): no alignment; every keyframe is 'sensor'
   maxKeyframes?: number;            // default 140
+  /** Refresh the focal lock at 90, 180 and 270 degrees turned (#1201 stage 2b, #1341). Default true; a test that grades the closure's own
+   *  correction on a ring of a known lock passes false. */
+  refreshLock?: boolean;
 }
 
 // [block: types:horizon] PANO/types.ts (T02): horizon extraction and the draft
@@ -305,6 +321,7 @@ export interface ScanResult {
   png: string;                     // data:image/png;base64, true-north frame when a declination was set
   rgba: Uint8ClampedArray;         // the same raster, PANO_W x PANO_H
   draft: HorizonDraft; points: HorizonPoint[]; tau: number;
+  hedgeDeg?: number;               // the strip the profile was hedged by (#1058): bins within it of a taller edge are raised or closed; absent: not hedged
   north: NorthEstimate | null; declinationApplied: boolean;
   focal: { state: FocalState; sdPct: number; shortFovDeg: number };
   loop: LoopState;
@@ -349,7 +366,8 @@ export interface ScanReport {
     lag: { nowMinusCapture: Stats; presentMinusCapture: Stats; expectedMinusNow: Stats }; intervalMs: Stats; presentedGaps: number };
   sensors: SensorFacts;
   focal: { source: FocalSource; state: FocalState; fNorm: number; sdPct: number; ratios: number; shortFovDeg: number;
-    closurePct: number | null; gyroScale: number | null; ultraWideSuspected: boolean };
+    closurePct: number | null; gyroScale: number | null; ultraWideSuspected: boolean;
+    lockRefreshes?: LockRefreshRecord[] };   // #1201 stage 2b: each refresh the ring made or dropped; absent in a report written before it existed
   loop: LoopState;
   north: NorthEstimate | null;
   declinationApplied: boolean;

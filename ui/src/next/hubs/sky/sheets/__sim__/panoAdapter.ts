@@ -70,7 +70,7 @@ class PanoScanner implements ScannerUnderTest {
   }
 
   horizon(): HorizonOutV2 {
-    const { draft, points, tau } = this.finished();
+    const { draft, points, tau, hedgeDeg } = this.finished();
     const uncertain: number[] = [];
     draft.state.forEach((s, i) => {
       if (s === BinState.Low || s === BinState.Unknown || s === BinState.Tall) uncertain.push(i);
@@ -81,6 +81,7 @@ class PanoScanner implements ScannerUnderTest {
       profile_traced: Array.from(draft.suggested, v => (Number.isFinite(v) ? v : null)),
       profile_state: Array.from(draft.state),
       points: points.map((p: HorizonPoint) => ({ az: p.az, alt: p.alt })), tau, bins: 720, uncertain_bins: uncertain,
+      hedge_deg: hedgeDeg ?? 0,
     };
   }
 

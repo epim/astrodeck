@@ -24,6 +24,7 @@ export interface HorizonOutV2 {
   profile_traced: (number | null)[]; // traced altitude per bin (suggested), null where none
   profile_state: number[];           // BinState per bin
   points: HorizonPoint[]; tau: number; bins: 720; uncertain_bins: number[];   // bins in Low, Unknown or Tall
+  hedge_deg: number;                 // the strip a Measured edge was hedged by (#1058), degrees: the simulator grades a Measured bin against the truth's maximum over it; 0 when none
 }
 export interface Diagnostics {   // 13.7
   version: 1; scanner: 'pano'; sensor_only: boolean;

@@ -9,6 +9,9 @@
 // 4 % wrong (prior 0.95: -4.16 %, worst keyframe 8.75 degrees); a true match reads 0.996 to 0.999. Bounds below are the measured value plus
 // a stated margin.
 //
+// The rings that grade the closure's reach on a lock it is given pass `refreshLock: false` (#1201 stage 2b): the refresh moves a lock into that reach, and
+// is graded in lockRefresh.test.ts.
+//
 // Mutants this file must catch, each applied to a byte backup of the file and found red (the report has the assertion):
 //   * the re-measure replaced by today's re-solve in the closure (`solveDecide` leaves `s.ids` empty): 'closes by image ... within 0.6 %'
 //     finds the closed focal -1.13 % at prior 1.00;
@@ -74,7 +77,8 @@ class CountingTracker extends Tracker {
     return left;
   }
 }
-const counting = (o: TrackerOptions) => new CountingTracker(o);
+/** A counting tracker with the lock refresh off: the closure's reach on a lock it is given (the refresh, which moves the lock into that reach, is lockRefresh.test.ts's). */
+const countingNoRefresh = (o: TrackerOptions) => new CountingTracker({ ...o, refreshLock: false });
 
 const ring = (prior: number, extra: Partial<Parameters<typeof run>[0]> = {}): Run => run({
   priorScale: prior, frameGain: EXPOSURE, makeFocal: p => new SpyFocal({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }), ...extra,
@@ -114,7 +118,7 @@ test('prior 0.95 does not close by image: why is set, the refused match\'s zncc 
   // Measured: the lock is 4.99 % short, the chain ends 13.4 degrees out and the match the aligner finds is a wrong basin at zncc 0.835, 10 degrees off the truth
   // (before the floor it was accepted and closed -4.16 % with the worst keyframe 8.75 degrees out). It is refused at the floor, the later reads for lack of
   // overlap (the truth is 25 degrees from the first keyframe, overlap 0.42 against the aligner's 0.5): last reason 'no-match', best refused zncc 0.835.
-  const r = ring(0.95, { makeTracker: counting }), t = r.tracker as CountingTracker, loop = t.loop;
+  const r = ring(0.95, { makeTracker: countingNoRefresh }), t = r.tracker as CountingTracker, loop = t.loop;
   assert.equal(loop.closed, false, 'the rig does not call Finish, so no closure is recorded');
   assert.equal(loop.method, null);
   assert.equal(loop.why, 'no-match');
@@ -136,7 +140,7 @@ test('prior 0.95 does not close by image: why is set, the refused match\'s zncc 
 
 test('prior 0.90 records no closure in the rig, as before: the three attempts are refused, why and the best refused zncc are recorded, at Finish it closes by gyro', () => {
   // Measured: 74 keyframes, 356.6 degrees turned, the chain 18.2 to 18.5 degrees out at each attempt (past the aligner's 12 degree reach), the best refused read at zncc 0.80.
-  const r = ring(0.9, { makeTracker: counting }), t = r.tracker as CountingTracker, loop = t.loop;
+  const r = ring(0.9, { makeTracker: countingNoRefresh }), t = r.tracker as CountingTracker, loop = t.loop;
   assert.equal(loop.closed, false);
   assert.equal(loop.method, null);
   assert.equal(loop.why, 'no-match');
@@ -152,11 +156,11 @@ test('prior 0.90 records no closure in the rig, as before: the three attempts ar
 test('a lock forced 2 % short closes by image; one forced 7 % short is refused with a reason and the lock stays the focal', () => {
   // Measured: -2 %: closed -0.346 %, worst 0.137 degrees, zncc 0.999. -7 %: the match reads 0.869 (a wrong basin 21 degrees off), refused at the floor ('low-zncc'),
   // no closure, the focal still the lock's (-7 %), the chain 19.0 degrees out at worst (before the floor: closed -7.53 % on that false match).
-  const ok = forced(-2), loop = ok.tracker.loop;
+  const ok = forced(-2, { makeTracker: countingNoRefresh }), loop = ok.tracker.loop;
   assert.equal(loop.method, 'image');
   assert.ok(Math.abs(errPct(ok)) <= 0.6, `closed focal ${errPct(ok).toFixed(3)} %`);
   assert.ok(worstYawError(ok) < 0.3, `worst ${worstYawError(ok)}`);
-  const no = forced(-7, { makeTracker: counting }), nl = no.tracker.loop;
+  const no = forced(-7, { makeTracker: countingNoRefresh }), nl = no.tracker.loop;
   assert.equal(nl.closed, false);
   assert.equal(nl.why, 'low-zncc');
   assert.ok((nl.matchZncc as number) < ACCEPT.closureZnccMin && (nl.matchZncc as number) > 0.8, `refused zncc ${nl.matchZncc}`);
@@ -169,7 +173,7 @@ test('a lock forced 2 % short closes by image; one forced 7 % short is refused w
 
 test('the solve makes at most SOLVE_CALLS_PER_TICK aligner calls in a pump, and takes many ticks', () => {
   // Measured at prior 1.00: the solve runs over tens of pump ticks with the bound reached. The bound is justified in tracker.ts from align.bench.ts (2.78 ms an edge, 0.62 reference units).
-  const r = ring(1.0, { makeTracker: counting }), t = r.tracker as CountingTracker;
+  const r = ring(1.0, { makeTracker: countingNoRefresh }), t = r.tracker as CountingTracker;
   assert.equal(t.loop.method, 'image');
   const busy = t.perTick.filter(n => n > 0);
   assert.ok(Math.max(...t.perTick) <= SOLVE_CALLS_PER_TICK, `a tick made ${Math.max(...t.perTick)} calls`);

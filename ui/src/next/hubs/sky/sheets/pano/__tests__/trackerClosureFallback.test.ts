@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { PRIOR_SD_PCT } from '../focal';
 import { makeSynthScene } from './synth/synth';
 import { CLOSURE_MIN_DEG, CLOSURE_RETRY_MAX_DEG } from '../loop';
-import { NeverLocks, SG, SpyFocal, lockedAt, run } from './synth/closureRig';
+import { NeverLocks, SG, SpyFocal, lockedAt, noRefresh, run } from './synth/closureRig';
 import type { Run } from './synth/closureRig';
 
 let passed = 0, failed = 0;
@@ -43,8 +43,8 @@ class ThrowsRange extends SpyFocal {
 const locked = (cls: typeof SpyFocal) => (p: number) => lockedAt(new cls({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }));
 const level = { priorScale: 1 / (1 + SG), pan: { pitchDeg: 0 } };
 
-const noMatch = run({ ...level, scene: makeSynthScene({ seed: 3, blankSectors: [[-40, 40]] }), makeFocal: locked(SpyFocal) });
-const range = run({ ...level, makeFocal: locked(ThrowsRange) });
+const noMatch = run({ ...level, makeTracker: noRefresh, scene: makeSynthScene({ seed: 3, blankSectors: [[-40, 40]] }), makeFocal: locked(SpyFocal) });
+const range = run({ ...level, makeTracker: noRefresh, makeFocal: locked(ThrowsRange) });
 const unlocked = run({ priorScale: 1.1, pan: { pitchDeg: 0 }, makeFocal: p => new NeverLocks({ fNorm: p, source: 'default', sdPct: PRIOR_SD_PCT }) });
 
 /** The unwrapped yaw of each keyframe relative to keyframe 0, which the tracker keeps privately: the cases pin the retry limit. */
