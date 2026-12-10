@@ -167,6 +167,24 @@ jobs:
           set -o pipefail
           ASTRODECK_TEST_SHARD="$SHARD/$SHARD_TOTAL" PYTHONPATH=../tools/ci \
             pytest -q -n auto --durations="$DURATIONS" -o faulthandler_timeout=300 -p shard_tests tests 2>&1 | tee pytest-output.txt
+      # A worker that dies with "node down: Not properly terminated" leaves no
+      # Python traceback: the cause (usually the kernel's OOM killer, #1278,
+      # #1485) is in the kernel log and nowhere else, and the log is gone with
+      # the runner. A failed shard prints its tail, and the memory the runner
+      # had. Reading it may be refused (no sudo, no journal): that is tolerated,
+      # and the step never fails the job on its own.
+      - name: Kernel log and memory after a failed shard
+        if: failure()
+        run: |
+          set +e
+          echo "--- dmesg (OOM killer lines show here) ---"
+          sudo dmesg 2>&1 | tail -50 || true
+          echo "--- journalctl -k ---"
+          sudo journalctl -k --no-pager -n 50 2>&1 | tail -50 || true
+          echo "--- memory and cores ---"
+          free -m || true
+          nproc || true
+          exit 0
       - name: Keep the whole duration list (main only)
         if: ${{ always() && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v7
