@@ -21,6 +21,10 @@ import { useGuidedSetup, stepBlocker } from "../guided/setup";
 import { AlignmentLesson } from "../guided/AlignmentLesson";
 import { AlignmentFinish } from "../guided/AlignmentFinish";
 import { AlignmentCoach } from "../guided/AlignmentCoach";
+import {
+  DEFAULT_DRIFT_HOLD_S, DRIFT_HOLDS, DRIFT_TITLE, driftAnswer, driftIntro, isDriftRun,
+  startPolarDrift,
+} from "../api/polarDrift";
 import { GuidedTrustPosition, usePositionGate } from "../guided/GuidedTrustPosition";
 
 /* Fields the native TPPA engine (server/astrodeck/polar/native.py) adds to the
@@ -117,12 +121,20 @@ export default function PolarView() {
   const az = polar.az_error, alt = polar.alt_error, total = polar.total_error;
   const src = polar.source as string | null;
 
+  // A DRIFT run (#1449) publishes on the same event, but its error numbers are
+  // zeros that mean nothing: the answer is the words in `polar.drift`. Every
+  // reading below is gated on this, so a finished drift run can never be read
+  // as "aligned to 0.0'" by the verdict, the readout or the session summary.
+  const drift = isDriftRun(polar);
+  const driftDone = driftAnswer(polar);
+  const [holdS, setHoldS] = useState(DEFAULT_DRIFT_HOLD_S);
+
   // A fitted error exists once we've left the measuring phase (native emits
   // phase:"measuring" during the 3 solves; NINA/sim leave phase undefined and
   // just start streaming a non-zero error).
-  const hasReading =
+  const hasReading = !drift &&
     polar.phase !== "measuring" && (total > 0 || polar.state === "done");
-  const measuring = polar.phase === "measuring";
+  const measuring = !drift && polar.phase === "measuring";
   // `hasReading` deliberately admits a terminal "done" with no number so the
   // readout stops saying "waiting"; a CLAIM about the alignment needs the
   // stronger test — a session that ended before any fit has nothing to report.
@@ -136,7 +148,7 @@ export default function PolarView() {
       ? Math.min(3, (polar.point_index ?? -1) + 1)
       : hasReading ? 3 : 0;
   const adjusting = polar.phase === "adjusting" || (polar.phase === undefined && hasReading);
-  const showPhase = polar.state !== "idle";
+  const showPhase = polar.state !== "idle" && !drift;
 
   // Tiered verdict (spec §HERO2): <2′ excellent · 2–10′ good · >10′ keep going.
   const tier = polarTier(total);
@@ -363,7 +375,8 @@ export default function PolarView() {
                 <span className="text-sm text-dim">
                   {measuring ? "Measuring axis…"
                     : starting ? "Starting — the mount is committed."
-                      : "Waiting for solve…"}
+                      : drift ? "Measuring drift — the status line above shows the step."
+                        : "Waiting for solve…"}
                 </span>
               </div>
             ) : (
@@ -600,7 +613,7 @@ export default function PolarView() {
                 print a green "✓ aligned to 25.3′" directly under a red "Keep
                 going" — the one line on the screen a user reads as permission to
                 walk away from the mount. */}
-            {polar.state === "done" && !starting && (measuredTotal ? (
+            {polar.state === "done" && !starting && !drift && (measuredTotal ? (
               tier === "excellent" ? (
                 <p className="text-good text-xs mono mt-3">✓ aligned to {total.toFixed(1)}′ total error</p>
               ) : (
@@ -615,6 +628,50 @@ export default function PolarView() {
                 Session ended before any error was measured — nothing was aligned.
               </p>
             ))}
+
+            {/* THE DRIFT METHOD (#1449). Not in the guided flow: its lesson and
+                its finish both certify a three-point reading, and a drift run
+                has none to certify. */}
+            {!guided && (
+              <div className="mt-4 border-t border-line pt-3" data-polar-drift>
+                <p className="label">{DRIFT_TITLE}</p>
+                <p className="text-xs text-dim mt-1 mb-2 leading-relaxed">{driftIntro(holdS)}</p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="text-xs text-dim" htmlFor="polar-drift-hold">Hold each field</label>
+                  <select id="polar-drift-hold" className="input" value={holdS} disabled={live}
+                    onChange={(e) => setHoldS(Number(e.target.value))}>
+                    {DRIFT_HOLDS.map((h) => <option key={h.seconds} value={h.seconds}>{h.label}</option>)}
+                  </select>
+                  <button className="btn" data-polar-drift-start
+                    disabled={!canMount || live || busy || position.needed}
+                    title={position.needed ? "The mount does not know where it points: use Trust position above first." : undefined}
+                    onClick={() => {
+                      setStarting(true);
+                      void act(async () => {
+                        try { await startPolarDrift(holdS); }
+                        catch (e) { setStarting(false); if (!position.refusedBy(e)) throw e; }
+                      });
+                    }}>
+                    Measure by drift
+                  </button>
+                </div>
+                {driftDone && (
+                  <div className="mt-3 flex flex-col" data-polar-drift-result>
+                    {([["Azimuth", "az", driftDone.az], ["Altitude", "alt", driftDone.alt]] as const).map(([name, axis, a]) => {
+                      const hint = a ? knobHint(a.direction as KnobDir | null, 0, axis) : null;
+                      return (
+                        <div key={axis} className="flex items-center gap-3 border-t border-line py-1.5">
+                          <span className="label w-16">{name}</span>
+                          <span className="text-accent text-base w-4 text-center">{hint?.arrow ?? ""}</span>
+                          <span className="text-xs">{a?.words}</span>
+                        </div>
+                      );
+                    })}
+                    <p className="text-xs text-dim mt-2 leading-relaxed">{driftDone.note}</p>
+                  </div>
+                )}
+              </div>
+            )}
           </Panel>
 
           {/* Guide view so the user can watch the field during alignment. */}

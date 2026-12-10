@@ -1533,6 +1533,16 @@ async def _ensure_tracking(tel: Any) -> bool:
         return True
     try:
         await tel.set_tracking(True)
+        # READ IT BACK. A set that returns without raising is not a mount that
+        # tracks: a drive that ignores the command answers it quietly. A mount
+        # that will not answer the read-back is assumed to be tracking, as above.
+        try:
+            still_off = not await tel.get_tracking()
+        except Exception:  # noqa: BLE001
+            still_off = False
+        if still_off:
+            raise DeviceError("the mount still reads not tracking after the "
+                              "command to start it")
         bus.log("info",
                 "native TPPA: sidereal tracking was off — started it, because "
                 "the live error would otherwise measure the sky turning rather "
