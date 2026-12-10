@@ -19,6 +19,7 @@
 //     the caller decides; it must never be toasted as a failure.
 
 import { u } from "../../../../lib/base";
+import { refusalSentence } from "../../../../lib/refusalSentence";
 import { useStore } from "../../../../store";
 
 export interface ControlOutcome {
@@ -45,12 +46,17 @@ export async function sendControl(
   label: string,
   path: string,
   ok?: { title: string; detail?: string },
+  opts?: { refusalDetail?: boolean },
 ): Promise<ControlOutcome> {
   const toast = useStore.getState().enqueueToast;
   try {
     const res = await fetch(u(path), { method: "POST", signal: timeoutSignal(TIMEOUT_MS) });
     if (!res.ok) {
-      toast({ level: "error", title: `${label} failed (${res.status})` });
+      // `refusalDetail`: the server's own sentence for a refusal (a 409's
+      // `detail.detail`), for a control whose refusal says what to do next.
+      const why = opts?.refusalDetail ? await refusalSentence(res) : null;
+      toast({ level: "error", title: `${label} failed (${res.status})`,
+        ...(why ? { detail: why } : {}) });
       return { ok: false, timedOut: false, status: res.status };
     }
     toast({ level: "success", title: ok?.title ?? `${label} sent`, detail: ok?.detail });

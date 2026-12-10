@@ -865,6 +865,9 @@ export interface SequenceState {
   detail?: string;
   /** Why the run is holding, when it is ("clouds"). Set beside state="holding". */
   hold?: string;
+  /** An operator's refocus request (`POST /api/sequence/refocus`) the live run
+   *  has not served yet (#1460). Absent or false when nothing is owed. */
+  refocus_pending?: boolean;
   target?: string;
   /** The plan target that is exposing. NULL (the key present) while a
    *  calibration target the plan does not hold is exposing (DUSK FLATS, day

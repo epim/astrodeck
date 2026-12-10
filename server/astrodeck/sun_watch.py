@@ -651,6 +651,14 @@ class SunWatch:
             return None
         if loud:
             bus.log("error", f"SUN WATCH: {approach}. Parking now.", "safety")
+            if self._run_is_paused():
+                # Said with an alert, as the dawn park does (#1438): an operator
+                # who paused to put hands on the rig is told why the mount moved.
+                bus.log_with_alert(
+                    "warning",
+                    "sun watch: a sequence run is PAUSED, which owns no aborts "
+                    "while it waits — parking anyway rather than leaving the "
+                    "tube in the Sun's cone", "safety")
         try:
             # The same discipline as dawn park and every other park path: bump
             # the motion fence so anything that slipped in behind the checks
@@ -851,7 +859,15 @@ class SunWatch:
         hold here is logged at warning, because unlike a dawn that the engine
         genuinely owns, nothing else in the codebase is watching this."""
         eng = self.engine
-        if eng is not None and getattr(eng, "running", False):
+        if (eng is not None and getattr(eng, "running", False)
+                and not getattr(eng, "paused", False)):
+            # A PAUSED RUN OWNS NO ABORTS (#1438). ``running`` stays True across
+            # a pause, but a paused run waits at ``_checkpoint``, above its stop
+            # boundary, its safety gate and its frame alerts, so the guards this
+            # veto defers to are asleep until somebody resumes it. The dawn park
+            # lost the same veto on 2026-09-11 (aeb2a038). Said at park time by
+            # ``_run_is_paused``, which ``_park`` reads, rather than here: this
+            # is asked every tick, including ticks that park nothing.
             return ("a sequence run is in progress and owns its own aborts — "
                     "racing it would be worse than waiting")
         lanes = self._busy_lanes()
@@ -860,6 +876,12 @@ class SunWatch:
             return (f"the rig is busy ({', '.join(moving)}) — that is a person "
                     f"or a job with its hands on the mount")
         return None
+
+    def _run_is_paused(self) -> bool:
+        """True while a sequence run exists and is paused (#1438)."""
+        eng = self.engine
+        return bool(eng is not None and getattr(eng, "running", False)
+                    and getattr(eng, "paused", False))
 
     def _busy_lanes(self) -> set[str]:
         """The rig's own list of long operations in flight. Read through

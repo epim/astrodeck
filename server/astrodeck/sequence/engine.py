@@ -2017,6 +2017,11 @@ class SequenceEngine:
         #: The panel whose due refocus `_refocus_left_to_the_hop` has said it
         #: leaves for the next hop, so it says so once a visit.
         self._refocus_left_said: str | None = None
+        #: An operator's one-shot request for a refocus (#1460), set by
+        #: `request_refocus` and served, then cleared, at the next frame
+        #: boundary by the same `_autofocus` the cadence and the temperature
+        #: trigger use. Per run, cleared in `start()`.
+        self._refocus_requested = False
         #: The recovery ladder's sweep this run was started on (#402), until
         #: the first acquisition that reaches its focus decision takes it:
         #: that acquisition's initial autofocus is owed only under the hop
@@ -2847,6 +2852,8 @@ class SequenceEngine:
         self._panel_stars = {}
         self._panel_stars_stale = set()
         self._refocus_left_said = None
+        # A refocus asked of an earlier run is that run's (#1460).
+        self._refocus_requested = False
         # THE LADDER'S SWEEP IS THIS RUN'S GOOD SWEEP (#402), on a resume
         # only: a fresh session is a new campaign whatever the focuser did
         # a minute ago. Seeded here rather than at the decision, so every
@@ -3149,6 +3156,39 @@ class SequenceEngine:
         # has — an explicit clear, not a hope that something else will.
         self._set_state(state="running", detail="",
                         **({"recovery": None} if was_halted else {}))
+
+    def request_refocus(self) -> str | None:
+        """Ask the live run to refocus at its next frame boundary (#1460).
+
+        Returns None when the request stands (new, or already pending: it is
+        one shot, so asking twice is one sweep) and a sentence for the
+        operator when it cannot. THE RUN SERVES IT, never the caller: the
+        sweep goes through ``_autofocus`` with the run's own filter, guiding
+        and tracking gates, the way the cadence and the temperature trigger do,
+        so the camera, the wheel and the guider stay under one owner. That is
+        why the bare autofocus route keeps refusing while a run exists.
+
+        A PAUSED RUN ACCEPTS IT TOO. A pause parks the task at `_checkpoint`,
+        above the line that serves this, so the sweep is the first thing the
+        run does after Resume, after it has restarted guiding and re-centred,
+        and before the next frame. `refocus_pending` says so until then."""
+        if not self.running or self._aborting:
+            return "no sequence is running, so there is no run to refocus"
+        if "focuser" not in self.hub.devices:
+            return "this rig has no focuser, so the run cannot refocus"
+        if not self._refocus_requested:
+            self._refocus_requested = True
+            self._set_state(refocus_pending=True)
+            bus.log("info", "refocus requested by the operator: the run "
+                            "sweeps at its next frame boundary"
+                            + (" after it is resumed" if self.paused else ""),
+                    "sequence")
+        return None
+
+    @property
+    def refocus_pending(self) -> bool:
+        """True while an operator's refocus request has not been served."""
+        return bool(self._refocus_requested)
 
     # ------------------------------------------------------- elapsed / ETA math
 
@@ -13926,6 +13966,24 @@ class SequenceEngine:
                 # sweep and leaves the debt for the next cadence.
                 await self._autofocus("sparse-field re-sweep", step=step,
                                       target=target, resweep=True)
+                self._frame_had_event = True
+            elif self._refocus_requested:
+                # THE OPERATOR'S REFOCUS (#1460), one shot: cleared BEFORE the
+                # sweep so a sweep that raises is not re-asked at every frame,
+                # and its outcome is said below so a veto is not silent. It
+                # outranks the cadence check: one sweep answers both, and the
+                # sweep resets the cadence's counter and temperature baseline.
+                self._refocus_requested = False
+                self._set_state(refocus_pending=False)
+                found = await self._autofocus("refocus (asked for by the "
+                                              "operator)", step=step,
+                                              target=target)
+                if found is not True:
+                    bus.log("warning",
+                            "the refocus the operator asked for did not find "
+                            "a focus; the run carries on at the focus it has. "
+                            "Ask again once the sky or the guiding allows",
+                            "sequence")
                 self._frame_had_event = True
             elif (not self._refocus_left_to_the_hop(target)
                   and await self._refocus_due()):
