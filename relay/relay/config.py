@@ -52,6 +52,14 @@ mounts (NEVER baked into the image): see ``load_device_tokens`` and the README.
                            it as an HTTP Basic password, any user name. Read
                            once at startup from the environment (a Fly secret).
 
+  RELAY_ALERT_URL           an https URL that gets one POST of plain text when a
+                           home's tunnel closes mid-run and the home has not
+                           reconnected within five minutes (#125; see
+                           ``relay.outage_alert``). Optional: unset, the relay
+                           logs a warning instead. The URL is a secret (a
+                           monitor's ping URL carries one): set it as a Fly
+                           secret, and it is never logged.
+
   RELAY_HOME_LABELS_FILE    path to a JSON object ``{home_id: label}``: the
                            OWNER-SET display label ``GET /`` shows for a
                            connected home (#686). Optional; a home with no
@@ -348,6 +356,25 @@ def load_rig_page_key() -> str:
             "RELAY_RIG_PAGE_KEY must be 32-256 printable ASCII characters; "
             "generate one with secrets.token_urlsafe(32)")
     return key
+
+
+def load_alert_url() -> str:
+    """The ``RELAY_ALERT_URL``, or ``""`` when outage alerts are off.
+
+    A value that is set but is not an ``https://`` URL with a host raises
+    rather than quietly sending a mid-run alert over plain text or to nowhere.
+    The error names the variable and never the value: it is a secret."""
+    url = _env("RELAY_ALERT_URL", "").strip()
+    if not url:
+        return ""
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        host = None
+    if not url.lower().startswith("https://") or not host:
+        raise ValueError("RELAY_ALERT_URL must be an https:// URL with a host")
+    return url
 
 
 def load_home_labels(path: str = "") -> dict:

@@ -164,7 +164,10 @@ async def test_a_kept_preview_option_deletes_nothing(fake, monkeypatch):
 
 async def test_two_new_files_are_ambiguous_and_nothing_is_deleted(
         fake, monkeypatch, caplog):
-    _save_writes_then_fails(fake, "Other_client.fit")
+    # DELIBERATE PIN CHANGE (#1367): a stranger whose name does not carry our
+    # frame type is no longer ambiguous with ours (ours is then the one that
+    # shows its frame type), so the stranger here is named like a light too.
+    _save_writes_then_fails(fake, "Light_Other_client.fit")
     session, cam = await _camera(fake, monkeypatch)
     try:
         with caplog.at_level("WARNING", logger=ab._log.name):
@@ -172,7 +175,7 @@ async def test_two_new_files_are_ambiguous_and_nothing_is_deleted(
                 await asyncio.wait_for(cam.expose(0.01, 100, 10), BOUND_S)
             await _settle(cam)
         assert fake.deleted == []
-        assert fake.files == {OURS, "Other_client.fit"}
+        assert fake.files == {OURS, "Light_Other_client.fit"}
         said = [r for r in caplog.records
                 if "cannot tell which" in r.getMessage()]
         assert len(said) == 1
@@ -190,7 +193,9 @@ async def test_an_unreachable_box_gets_no_delete_and_one_warning(
 
     def list_then_fail(path):
         listings["n"] += 1
-        if listings["n"] > 1:
+        # DELIBERATE PIN CHANGE (#1367): listing 2 is the new one taken just
+        # before the save command; the box goes away after it.
+        if listings["n"] > 2:
             raise OSError("fake box unreachable")
         return real_list(path)
 
@@ -274,7 +279,9 @@ async def test_case1_a_save_that_returned_and_a_failed_listing_is_cleaned_late(
 
     def list_failing_once(path):
         listings["n"] += 1
-        if listings["n"] == 2:                 # the one inside _find_new_file
+        # DELIBERATE PIN CHANGE (#1367): listing 2 is now the one before the
+        # save command, so the one inside _find_new_file is the third.
+        if listings["n"] == 3:
             raise OSError("fake listing lost")
         return real_list(path)
 
@@ -284,7 +291,7 @@ async def test_case1_a_save_that_returned_and_a_failed_listing_is_cleaned_late(
         with pytest.raises(DeviceError):
             await asyncio.wait_for(cam.expose(0.01, 100, 10), BOUND_S)
         await _settle(cam)
-        assert listings["n"] == 3
+        assert listings["n"] == 4
         assert fake.deleted == ["Preview/" + OURS]
     finally:
         await session.close()
