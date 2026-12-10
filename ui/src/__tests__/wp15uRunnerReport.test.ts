@@ -159,6 +159,27 @@ test("one enormous line is bounded too", () => {
     `a single 5 MiB line must be cut to the cap, got ${bytes(r.text)} bytes (cut=${r.cut})`);
 });
 
+// #1439: the runner's own comment lists the ballot-x mark as a failure line, and
+// 60 test files print their failures as "mark, space, name". A word boundary
+// after a mark that is not a word character never holds before a space.
+test("a failing case printed with the ballot-x mark is listed under failing cases (#1439)", () => {
+  const MARK_FAILURE = "  \u2717 the marked broken case: crash";
+  const lines: string[] = [];
+  for (let i = 0; i < 30_000; i++) {
+    lines.push(i === 5 ? MARK_FAILURE : i === 15_000 ? "MIDDLE-NOISE-MARKER" : `noise line ${i} ${"n".repeat(90)}`);
+  }
+  lines.push("marked.test: 0/1 passed");
+  const r = capOutput(lines.join("\n"), FULL_PATH);
+  assert(r.cut, "the fixture must be over the cap");
+  const at = r.text.split("\n");
+  const head = at.indexOf("failing cases:");
+  const tail = at.findIndex((l) => /^last \d+ lines:$/.test(l));
+  assert(head >= 0, "an over-cap output holding a marked failure must print a failing cases list");
+  assert(at.slice(head + 1, tail).includes(MARK_FAILURE),
+    `the marked failure must be listed under failing cases, got ${JSON.stringify(at.slice(head, tail))}`);
+  assert(!r.text.includes("MIDDLE-NOISE-MARKER"), "the middle of the flood must not be printed");
+});
+
 // ------------------------------------------------- which files an invocation runs
 const FAKE_UI = join(tmpdir(), "astrodeck-wp71-ui");
 const fakeTest = (rel: string): string => join(FAKE_UI, "src", rel);

@@ -401,11 +401,23 @@ button.nx-pill { cursor: pointer; }
   user-select: none; overflow: hidden;
 }
 .nx-dial-track:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The marker says "the stop under here is the selected one" from OUTSIDE the
+   label: two short ticks, one on the track's top edge and one on its bottom
+   edge. A line through the middle crossed the selected label's text (#1451).
+   The stop's content is a centred stack (tick 8px + gap 5px + label line
+   16px = 29px in the 56px track, so 13.5px to 42.5px), and each marker tick is
+   10px, so 3.5px of clear track lies between a tick and the stack. The
+   numbers are asserted by dialMarkerClearsLabel.test.ts. */
 .nx-dial-marker {
-  position: absolute; left: 50%; top: 6px; bottom: 6px; width: 2px;
-  background: var(--accent); transform: translateX(-50%);
-  pointer-events: none; z-index: 2; border-radius: 1px;
+  position: absolute; left: 50%; top: 0; bottom: 0; width: 2px;
+  transform: translateX(-50%); pointer-events: none; z-index: 2;
 }
+.nx-dial-marker::before, .nx-dial-marker::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 10px;
+  background: var(--accent);
+}
+.nx-dial-marker::before { top: 0; border-radius: 0 0 1px 1px; }
+.nx-dial-marker::after { bottom: 0; border-radius: 1px 1px 0 0; }
 .nx-dial-strip {
   position: absolute; left: 50%; top: 0; bottom: 0; display: flex;
   transition: transform var(--nx-snap) ease-out;
@@ -419,7 +431,7 @@ button.nx-pill { cursor: pointer; }
 .nx-dial-tick { width: 1px; height: 8px; background: var(--line-bright); }
 .nx-dial-stop-label {
   font-family: "IBM Plex Mono", monospace; font-size: 11px;
-  font-variant-numeric: tabular-nums; white-space: nowrap;
+  font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 16px;
 }
 .nx-dial-stop[data-selected="true"] .nx-dial-stop-label { font-size: 13px; font-weight: 500; }
 .nx-dial-fade { position: absolute; top: 0; bottom: 0; width: 56px; pointer-events: none; }
