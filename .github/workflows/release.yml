@@ -250,6 +250,7 @@ jobs:
           path: |
             .probe/release/native-gate.json
             .probe/release/frozen-gate.json
+            .probe/release/frozen-provenance.json
 
   # Runs whatever the binaries legs did, but only after the source job passed.
   publish:

@@ -172,6 +172,23 @@ class ReleasePipeline(unittest.TestCase):
         self.assertNotIn(".probe",publish["with"]["files"])
         self.assertIn("dist/*.whl",publish["with"]["files"])
 
+    def test_a_failed_platform_gate_keeps_the_provenance_that_explains_it(self):
+        """Issue 1073: a frozen gate that fails on PROVENANCE or a runtime-input row can only be repaired from
+        the evidence it read. Named mutant PROVENANCE-NOT-RETAINED: the frozen-provenance.json line removed from
+        the diagnostics upload, which leaves the findings with nothing to be matched against."""
+        steps=self.jobs["binaries"]["steps"]
+        diagnostics=next(s for s in steps if s.get("with",{}).get("name","").startswith("gate-"))
+        self.assertEqual("always()",diagnostics.get("if"),"the diagnostics are kept when the gate fails")
+        paths=diagnostics["with"]["path"].split()
+        self.assertIn(".probe/release/frozen-gate.json",paths)
+        self.assertIn(".probe/release/frozen-provenance.json",paths)
+        written=[args for _,args in calls(self.jobs["binaries"],"tools/licence/release_provenance.py")]
+        self.assertEqual(1,len(written))
+        self.assertIn(".probe/release/frozen-provenance.json",written[0])
+        self.assertTrue(diagnostics["with"]["name"].startswith("gate-"))
+        publish=next(s for s in self.jobs["publish"]["steps"] if s.get("uses","").startswith("softprops/action-gh-release@"))
+        self.assertNotIn("frozen-provenance",publish["with"]["files"])
+
     # --- the container image (#655, WP-655A) ---------------------------------
     def image_steps(self):
         job=self.jobs["image"]
