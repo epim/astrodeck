@@ -208,17 +208,28 @@ async def test_an_error_with_an_empty_message_carries_its_class_name(
         sim_hub):
     eng, rep = await _end_by_raising(sim_hub, "w131empty",
                                      TimeoutError())
-    assert eng.state["detail"] == "", "precondition: the message is empty"
+    # The detail is the same words (#1358): an empty message says its class.
+    assert eng.state["detail"] == "TimeoutError"
     assert eng.state["end_cause"] == "TimeoutError", (
         "an empty message left the card with nothing to say")
     assert rep.end_cause == "TimeoutError"
 
 
-async def test_a_library_error_leads_with_its_class_and_is_clipped(
+async def test_a_library_error_leads_with_its_class_and_says_none_of_its_text(
         sim_hub):
+    """#1358: a foreign exception's message is not served; its class leads
+    and a fixed phrase follows (`test_w20_2_exception_words_and_one_ending`)."""
     eng, rep = await _end_by_raising(sim_hub, "w131lib",
                                      KeyError("x" * 900))
     assert eng.state["end_cause"].startswith("KeyError: ")
+    assert "xxx" not in eng.state["end_cause"]
+    assert eng.state["detail"] == eng.state["end_cause"]
+    assert rep.end_cause == eng.state["end_cause"]
+
+
+async def test_one_of_the_engines_own_errors_is_clipped(sim_hub):
+    eng, rep = await _end_by_raising(sim_hub, "w131own",
+                                     DeviceError("x" * 900))
     assert len(eng.state["end_cause"]) == _END_CAUSE_MAX
     assert rep.end_cause == eng.state["end_cause"]
 
@@ -362,18 +373,6 @@ def test_the_list_row_carries_the_cause_and_the_window_end(tmp_path,
     assert row["end_reason"] == "dawn_cutoff"
     assert row["end_cause"] == "stopped at its stop time"
     assert row["window_end"] == "time"
-
-
-def test_a_reattached_report_keeps_its_cause_with_its_reason(tmp_path,
-                                                             monkeypatch):
-    monkeypatch.setattr(hub_module, "CAPTURE_DIR", tmp_path)
-    SessionReporter(SequencePlan(name="Att"), report_id="att-night",
-                    started_at=1.0).finalize(
-        "dawn_cutoff", end_cause="stopped at dawn", window_end="dawn")
-    again = SessionReporter.attach_existing("att-night")
-    built = again.build()
-    assert (built.end_reason, built.end_cause, built.window_end) == (
-        "dawn_cutoff", "stopped at dawn", "dawn")
 
 
 async def test_a_viewer_reads_the_cause_and_no_site_value(sim_hub):

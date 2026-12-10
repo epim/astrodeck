@@ -11,7 +11,8 @@ The hard-won rules from the adversarial UX critiques are encoded here:
 
 * **Never dedupe a state-change alert** (run_end / safety / reconnect): the alert
   that matters most must always go out (C1-18). Only repetitive *warning* logs are
-  deduped, within a short window.
+  deduped, within a short window. The one exception is the SAME run's ending
+  published twice: ``run_end`` pages once per run (#1475, ``_alert_for``).
 * **Fail soft, never raise** (C1-16/C2-10): a delivery failure is logged via
   ``bus.log("warning", …)`` and the event is enqueued to a persistent undelivered
   retry queue; it is *never* allowed to propagate and kill the subscriber loop.
@@ -400,6 +401,12 @@ class AlertDispatcher:
     ``get_config`` callable returning the live :class:`~astrodeck.config.AppConfig`
     (so a config change is picked up without a restart)."""
 
+    # The run that is open and whether its ending has been paged (#1475).
+    # Class defaults, so a dispatcher built without ``__init__`` (a test's
+    # stand-in) reads "no run seen" and pages every ending, as it always did.
+    _run_key: str | None = None
+    _run_end_paged: bool = False
+
     def __init__(self, bus_obj: Any, get_config: Callable[[], Any]):
         self.bus = bus_obj
         self.get_config = get_config
@@ -776,6 +783,15 @@ class AlertDispatcher:
         if alert is not None:
             await self._dispatch(alert)
 
+    @staticmethod
+    def _run_key_of(data: dict) -> str | None:
+        """The run a ``sequence`` event belongs to: its session's id when the
+        payload has one (a terminal publish clears it), else the plan's name,
+        else None."""
+        session = data.get("session")
+        sid = session.get("id") if isinstance(session, dict) else None
+        return str(sid or data.get("plan_name") or "") or None
+
     def _alert_for(self, ev: Any) -> AlertEvent | None:
         """The alert one bus :class:`~astrodeck.events.Event` maps to, or
         None. Synchronous, so the reader can map at bus speed; it keeps the
@@ -787,6 +803,10 @@ class AlertDispatcher:
         if t == "sequence":
             state = data.get("state")
             if state == "running" and data.get("_first_running"):
+                # A NEW RUN OPENS ITS OWN ENDING (#1475): the key is the
+                # session's id, or the plan's name for a run with no session.
+                self._run_key = self._run_key_of(data) or ""
+                self._run_end_paged = False
                 alert = AlertEvent("run_start", "info",
                                    f"Run started: {data.get('plan_name', '')}",
                                    plan=data.get("plan_name", ""))
@@ -797,6 +817,19 @@ class AlertDispatcher:
                 # wind-down's detail lines, a night's ending put back after
                 # the day darks, #1441): the run ended, and said so, when it
                 # first published this state.
+                #
+                # ONE run_end PER RUN (#1475). Publishers other than the
+                # engine's `_set_state` (and a `_set_state` path that does not
+                # carry the engine's flag) still publish a terminal state
+                # after the run's ending was announced; each read as the run
+                # ending again. The dispatcher pages the ending once between a
+                # run's start and the next, whoever publishes. A dispatcher
+                # that never saw the run start (no key) cannot tell a repeat
+                # from a new run and pages every ending, as it always did.
+                if self._run_key is not None and self._run_end_paged:
+                    return None
+                if self._run_key is not None:
+                    self._run_end_paged = True
                 reason = data.get("end_reason") or state
                 # The engine's clipped words for what ended the run (#1357),
                 # on every ending but a complete one; none gives the text

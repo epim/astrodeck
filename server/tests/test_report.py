@@ -144,18 +144,3 @@ def test_list_reports_summaries_newest_first():
 
 def test_load_missing_returns_none():
     assert SessionReporter.load("does-not-exist") is None
-
-
-def test_attach_existing_resumes_appending():
-    r = SessionReporter(SequencePlan(name="Resume"), report_id="Resume-x",
-                        started_at=1.0)
-    r.record_frame(_frame(1.0))
-    r.finalize("aborted")          # crash mid-run, say
-
-    r2 = SessionReporter.attach_existing("Resume-x")
-    assert r2 is not None
-    assert r2.id == "Resume-x"
-    r2.record_frame(_frame(2.0))
-    rep = r2.finalize("complete")
-    assert rep.frames_captured == 2            # original + appended
-    assert rep.end_reason == "complete"

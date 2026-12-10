@@ -40,6 +40,8 @@ from statistics import median
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Mapping, NamedTuple, NoReturn
 
+import httpx
+
 from ..aio import reap
 from ..alerting import STAGE_FRAME_DEADMAN, STAGE_FRAME_HEARTBEAT
 from ..catalog.coords import angular_sep_deg
@@ -47,6 +49,7 @@ from ..config import (DEFAULT_MAX_GUIDE_RMS, config_store, frames_payload,
                       stamping_enabled)
 from .. import (capture_geometry, naming, site_horizon, tracking_probe,
                 rotator_watch as _rotator_watch)
+from ..devices.cameras.adapter import CameraGone
 from ..devices.base import (DeviceError, DomePolicy, DomeShutterState,
                             GotoNotArrived, PierSide, SyncRefused, SyncUnverified,
                             is_present, position_known_for_motion,
@@ -174,6 +177,29 @@ CLOUD_RESUME_CLEAR_PROBES = 2
 # Default cap on a hold, in minutes. The HOLD/RESUME node ships 45 with
 # "Abort + park" as its timeout action, and that is what this honours.
 CLOUD_MAX_HOLD_MIN = 45.0
+#: When a cloud hold opens, the lights banked on its target in the last this
+#: many seconds are marked suspect in the session's ledger (#1467), a field on
+#: the frame and never a deletion. The same 15 minutes the cloud state keeps a
+#: verdict as evidence (`cloudstate.DEFAULT_MAX_AGE_S`), and the stretch the
+#: 2026-12-09 night shot sixteen frames through thickening cloud before its
+#: hold opened.
+CLOUD_SUSPECT_WINDOW_S = 900.0
+#: The word a frame carries in ``SessionFrame.suspect`` for that marking.
+SUSPECT_CLOUD_HOLD = "cloud_hold"
+#: A refocus that fails with this share of the stars (or fewer) an earlier
+#: sweep of the same target and settings began with, and that earlier count at
+#: least ``SWEEP_STARS_MANY``, reads as cloud evidence (#1467). A sweep begins
+#: on the same field at the same exposure, so its start count moves with the
+#: sky and a failure for lack of stars on a field that gave many is not the
+#: focuser's.
+SWEEP_STARS_LOW_FRACTION = 0.25
+SWEEP_STARS_MANY = 60
+#: Consecutive exposures that failed in transport (`_is_transport_failure`)
+#: after which `_heal_failed_exposure` reopens the camera although it still
+#: READS connected: a camera is read dropped only after a silence bound
+#: (twice the exposure plus 30 s, never under 60 s), and two exposures lost
+#: to the transport in a row are the same evidence sooner.
+EXPOSURE_TRANSPORT_STREAK = 2
 #: How often a cloud hold looks at the mount it has left tracking, in seconds
 #: (#203, #205): the floor, the zenith keep-out and the flip point. A hold
 #: keeps tracking by design, and the frame loop that watches those three is
@@ -1706,18 +1732,69 @@ def _clip_cause(text: str) -> str:
     return one if len(one) <= _END_CAUSE_MAX else one[:_END_CAUSE_MAX - 3] + "..."
 
 
-def _exception_cause(exc: BaseException) -> str:
-    """The words an exception ends a run with: its message, the text the
-    ending's log line and state detail carry, on one line and clipped. An
-    exception with no message says its class name, so the cause is never
-    empty; one that is not the engine's own (`DeviceError` messages are
-    written as words) leads with its class name, since a library's bare message
-    ("'x'") does not say what it is."""
+#: What a run's words say in place of a FOREIGN exception's text (#1358): the
+#: class name leads, this follows. A library's message (a path, an address, a
+#: computed position) is not authored by us and nothing vets it, so no reader
+#: gets it; the full text goes to one log line flagged ``site_derived``
+#: (`_log_foreign_exception`), which reaches the night file and a holder of
+#: ``view.site_derived`` and never a viewer.
+_FOREIGN_EXCEPTION_PHRASE = ("an unexpected error, held in full in the "
+                             "night log on the rig")
+
+
+def _is_own_words(exc: BaseException) -> bool:
+    """True for an exception whose message the engine's own authors wrote as
+    words: the `DeviceError` family (`SafetyAbort` and its subtypes included)
+    and the run's own control-flow stops. Everything else is foreign."""
+    return isinstance(exc, (DeviceError, StopTarget, NightQualityStop))
+
+
+def _exception_words(exc: BaseException) -> str:
+    """THE ONE WORDS FUNCTION for an exception that ends a run (#1358): the
+    state's ``detail``, the ending's log line and the stored ``end_cause`` all
+    take it, so they cannot disagree and no reader gets free text.
+
+    One of the engine's own (`_is_own_words`) says its message, on one line
+    and clipped (`DeviceError` messages are written as words, and
+    `SlewRefused`'s carries no figure, #233). A FOREIGN exception says its
+    class name and a fixed phrase and none of its text, since a library's
+    message is not authored by us and may carry a path or a position. An
+    exception with no message says its class name, so the words are never
+    empty."""
     name = type(exc).__name__
     message = _clip_cause(str(exc))
+    if _is_own_words(exc):
+        return message or name
     if not message:
         return name
-    return message if isinstance(exc, DeviceError) else _clip_cause(f"{name}: {message}")
+    return _clip_cause(f"{name}: {_FOREIGN_EXCEPTION_PHRASE}")
+
+
+def _exception_cause(exc: BaseException) -> str:
+    """``end_cause`` for an exception ending: `_exception_words`."""
+    return _exception_words(exc)
+
+
+def _log_foreign_exception(exc: BaseException, where: str) -> None:
+    """The full text of a FOREIGN exception, for the morning-after record
+    (#1358): one line flagged ``site_derived``, so the night file keeps it and
+    a viewer is never served it (the log routes and both WS lanes drop a
+    flagged line for a principal without ``view.site_derived``). Level info,
+    because a flagged warning or error would page a second, withheld alert for
+    the one the ending's own line already sent. Nothing is logged for one of
+    the engine's own, whose words already are the whole text."""
+    if _is_own_words(exc):
+        return
+    text = _clip_cause(str(exc))
+    if not text:
+        return
+    try:
+        bus.log("info", f"{where}: full text of {type(exc).__name__}: {text}",
+                "sequence", site_derived=True)
+    except Exception:  # noqa: BLE001 - a log line never ends an ending
+        logging.getLogger(__name__).debug(
+            "the full text of an ending's exception could not be logged",
+            exc_info=True)
 
 
 def _state_cause(words: str | None) -> dict[str, str]:
@@ -2051,6 +2128,14 @@ class SequenceEngine:
         self._transparency = TransparencyBaseline()
         self._last_transparency: TransparencyVerdict | None = None
         self._frame_transparency_key: tuple | None = None
+        #: #1467: the stars each SUCCESSFUL sweep began with, per target and
+        #: sweep settings, newest last. A later sweep that fails for lack of
+        #: stars is judged against them (`_weigh_sweep_stars`).
+        self._sweep_start_stars: dict[tuple, list[int]] = {}
+        #: Exposures in a row that failed in transport, across frames and
+        #: targets (`_heal_failed_exposure`); any exposure that returns
+        #: clears it.
+        self._transport_failed_exposures = 0
         #: one line per cooling excursion, not one per frame
         self._cooling_reasserted = False
         self._warned_no_cooler = False
@@ -2890,6 +2975,8 @@ class SequenceEngine:
         self._recent_hfr = []
         self._transparency = TransparencyBaseline()
         self._last_transparency = None
+        self._sweep_start_stars = {}
+        self._transport_failed_exposures = 0
         self._cooling_reasserted = False
         self._warned_no_cooler = False
         self._warned_no_temperature = False
@@ -3153,8 +3240,18 @@ class SequenceEngine:
         gate would find the whole wait on the clock: any wait over the silent
         bound reopened a camera that never stopped answering, and one over the
         watchdog's threshold tripped it the moment the run went on. Called
-        where each such wait ends, so that a gate after it measures from there."""
+        where each such wait ends, so that a gate after it measures from there.
+
+        THE SAME WAIT IS AN EVENT, NOT PER-FRAME OVERHEAD (#1431): the next
+        banked frame's cadence runs from the last frame's end and so carries it,
+        which the overhead average, the ETA and the silent bound must not take
+        as the camera's own lag. A setup's release stamps the flag itself
+        (`_setup_target`), but a hold on a calibration target releases into no
+        setup, and a skipped frame and a resumed pause have none either; so the
+        one helper every such wait calls sets both, and a future wait cannot
+        restart one clock and forget the other."""
         self._last_frame_at = time.time()
+        self._frame_had_event = True
 
     def resume(self) -> None:
         # Same window, worse consequence: a resume during the teardown would
@@ -4485,10 +4582,12 @@ class SequenceEngine:
             # task and re-await it across any CancelledError raised into this frame,
             # so the inner park/warm finishes before we re-raise (§1.9-G "completes
             # before cancellation takes effect").
-            bus.log("error", f"sequence stopped (unsafe): {e}", "sequence")
+            bus.log("error", f"sequence stopped (unsafe): {_exception_words(e)}",
+                    "sequence")
+            _log_foreign_exception(e, "sequence stopped (unsafe)")
             words, window = self._ending_cause("unsafe", exc=e)
             if not self._report_finalized:
-                self._set_state(state="aborted", detail=str(e),
+                self._set_state(state="aborted", detail=_exception_words(e),
                                 end_reason="unsafe", schedule=None,
                                 session=None, **_state_cause(words))
             # ELSE THE NIGHT HAD ALREADY ENDED (#1440): a SafetyAbort that
@@ -4603,10 +4702,26 @@ class SequenceEngine:
                 await self.reporter.flush()
             raise
         except Exception as e:
-            bus.log("error", f"sequence failed: {e}", "sequence")
+            if self._report_finalized:
+                # THE NIGHT HAD ALREADY ENDED (#1475, #1440): `_wind_down`
+                # raised after the complete / dawn / incomplete / quality
+                # ending was published and its report stored. An "error" state
+                # now would re-end a finished night (a second terminal state,
+                # a second run_end page, a state that contradicts the report),
+                # so the failure is logged and nothing is published over the
+                # ending that stands. The rig is still safed.
+                bus.log("error", "sequence wind-down failed after the night "
+                                 f"had ended: {_exception_words(e)}", "sequence")
+                _log_foreign_exception(e, "wind-down failure after the ending")
+                await self._safe_stop()
+                if self.reporter is not None:
+                    await self.reporter.flush()
+                return
+            bus.log("error", f"sequence failed: {_exception_words(e)}", "sequence")
+            _log_foreign_exception(e, "sequence failed")
             words, window = self._ending_cause("error", exc=e)
-            self._set_state(state="error", detail=str(e), schedule=None, session=None,
-                            **_state_cause(words))
+            self._set_state(state="error", detail=_exception_words(e),
+                            schedule=None, session=None, **_state_cause(words))
             await self._safe_stop()
             self._finalize_report("error", end_cause=words, window_end=window)
             # #668 FOLLOW-UP (backlog wave 13 integration): same reasoning as
@@ -13031,6 +13146,9 @@ class SequenceEngine:
                              save=save, target=target.name if target else "",
                              frame_type=step.frame_type, **panel_kw),
             budget, f"capture {exp:g}s")
+        # AN EXPOSURE THAT RETURNED ENDS A STREAK of transport failures
+        # (`_heal_failed_exposure`).
+        self._transport_failed_exposures = 0
         if not save or target is None:
             return info
         if getattr(self, "_geometry_pending", False):
@@ -13332,7 +13450,8 @@ class SequenceEngine:
                         # own and is kept: the retake is shot at the exposure
                         # the set converged on. When the gate cannot reopen the
                         # camera its own SafetyAbort leaves here (it parks).
-                        if healed_once or not await self._heal_failed_exposure(e):
+                        if not await self._heal_failed_exposure(
+                                e, retaken=healed_once):
                             raise
                         healed_once = True
                         self._end_discarded_frame()
@@ -13991,6 +14110,11 @@ class SequenceEngine:
                 except Exception as e:
                     self._note_dither_failure(e)
                     bus.log("warning", f"dither failed: {e}", "sequence")
+                    # THE SETTLE WAIT THAT FAILED IS AN EVENT TOO (#1431): up to
+                    # the whole settle window (`_dither_wait_timeout_s`) passed
+                    # between frames, and only a dither that landed marked the
+                    # frame, so this wait fed the per-frame overhead average.
+                    self._frame_had_event = True
                 # Checked here rather than at the top of the next frame: this
                 # is where the evidence is freshest, it is still between
                 # frames, and it saves one more sub shot at a walking field.
@@ -14119,7 +14243,7 @@ class SequenceEngine:
                 # exposure and then says it is not connected, the ASIAIR link.
                 # A NINA or Alpaca transport failure is a raw `httpx` error,
                 # not a `DeviceError`, and ends the run as before (#1385).
-                if healed_once or not await self._heal_failed_exposure(e):
+                if not await self._heal_failed_exposure(e, retaken=healed_once):
                     raise
                 healed_once = True
                 self._end_discarded_frame()
@@ -14777,31 +14901,92 @@ class SequenceEngine:
         self._last_frame_at = time.time()
         return True
 
-    async def _heal_failed_exposure(self, error: DeviceError) -> bool:
-        """Heal the imaging camera after an exposure failed in it, and say
-        whether the frame may be taken again (#16).
+    @staticmethod
+    def _is_transport_failure(error: BaseException) -> bool:
+        """True when ``error`` is a failure of the LINK, not of the camera's
+        answer: the transport (`httpx.TransportError`) or a refused, reset or
+        timed-out connection (`ConnectionError`, `TimeoutError`) is in its
+        ``__cause__`` chain (a disk or permission `OSError` is not the link's),
+        or the SDK said the camera is gone (`CameraGone`). Told by TYPE, never
+        by text. The Alpaca camera raises one `DeviceError` for a transport
+        failure in the exposure and keeps the transport error on ``__cause__``
+        (#1429)."""
+        seen: set[int] = set()
+        exc: BaseException | None = error
+        while exc is not None and id(exc) not in seen:
+            seen.add(id(exc))
+            if isinstance(exc, (httpx.TransportError, ConnectionError,
+                                TimeoutError, CameraGone)):
+                return True
+            exc = exc.__cause__
+        return False
 
-        Only when ``reconnect_resume`` is on and the camera now reads NOT
-        connected: a refusal from a camera that still reads connected is not
-        a drop, and nothing is retried. The healing is the reconnect gate's
-        own, so it heals the same roles by the same rules; when it cannot, its
-        SafetyAbort propagates, and an unhealed drop ends the run the way one
-        measured between frames does (the abort's wind-down, which parks).
-        The hub's camera is read again after the gate, because a reconnect may
-        put a new device object in the role."""
+    async def _heal_failed_exposure(self, error: DeviceError, *,
+                                    retaken: bool = False) -> bool:
+        """Heal the imaging camera after an exposure failed in it, and say
+        whether the frame may be taken again (#16). ``retaken`` is True when
+        the exposure that failed was itself a retake.
+
+        Only when ``reconnect_resume`` is on. Two ways in:
+
+        * THE CAMERA NOW READS DROPPED (``connected`` False): reconnect it
+          through the gate and take the frame once more. A refusal from a
+          camera that still reads connected is not, by itself, a drop. This
+          is #16 and #1429, unchanged; a retake that fails too ends the run.
+        * THE LINK FAILED TWICE (`_is_transport_failure`, counted across
+          retakes and cleared by any exposure that returns): a camera reads
+          dropped only after a silence bound (twice the exposure plus 30 s,
+          never under 60 s), and two exposures lost to the transport in a row
+          are the evidence that bound is waiting for. The first is taken
+          again as it is, because one failed read can be a blip; the second
+          reaches here with `EXPOSURE_TRANSPORT_STREAK` counted, reconnects
+          the camera although it still reads connected
+          (``_reconnect_gate(force_camera=True)``) and takes the frame a
+          third time. A third failure ends the run.
+
+        The healing is the reconnect gate's own, so it heals the same roles by
+        the same rules; when it cannot, its SafetyAbort propagates, and an
+        unhealed drop ends the run the way one measured between frames does
+        (the abort's wind-down, which parks). The hub's camera is read again
+        after the gate, because a reconnect may put a new device object in the
+        role."""
         cfg = self._cfg
         cam = self.hub.devices.get("camera")
-        if (cfg is None or not cfg.escalation.reconnect_resume or cam is None
-                or getattr(cam, "connected", False)):
+        if self._is_transport_failure(error):
+            self._transport_failed_exposures += 1
+        else:
+            self._transport_failed_exposures = 0
+        if cfg is None or not cfg.escalation.reconnect_resume or cam is None:
             return False
-        bus.log("warning", f"the exposure failed ({error}) and the camera now "
-                           f"reads dropped: reconnecting it and taking the "
-                           f"frame again", "sequence")
-        await self._reconnect_gate()
+        dropped = not getattr(cam, "connected", False)
+        streak = self._transport_failed_exposures >= EXPOSURE_TRANSPORT_STREAK
+        if dropped:
+            if retaken:
+                return False
+            bus.log("warning", f"the exposure failed ({error}) and the camera "
+                               f"now reads dropped: reconnecting it and taking "
+                               f"the frame again", "sequence")
+        elif streak:
+            bus.log("warning", f"{self._transport_failed_exposures} exposures "
+                               f"in a row failed in the link to the camera "
+                               f"(the last: {_exception_words(error)}): "
+                               f"reconnecting it and taking the frame again",
+                    "sequence")
+        elif self._transport_failed_exposures and not retaken:
+            bus.log("warning", f"the exposure failed in the link to the camera "
+                               f"({_exception_words(error)}): taking the frame "
+                               f"again before reconnecting", "sequence")
+            return True
+        else:
+            return False
+        self._transport_failed_exposures = 0
+        # The keyword only when it is true: the gate's stand-ins take none.
+        await self._reconnect_gate(**({} if dropped else {"force_camera": True}))
         self._restart_frame_clock()
         return bool(getattr(self.hub.devices.get("camera"), "connected", False))
 
-    async def _reconnect_gate(self, *, check_silence: bool = True) -> bool:
+    async def _reconnect_gate(self, *, check_silence: bool = True,
+                              force_camera: bool = False) -> bool:
         """Heal a device that has dropped out, before the next exposure needs it.
 
         Answers whether it tried to reopen anything (True), so a caller that
@@ -14812,6 +14997,11 @@ class SequenceEngine:
         whose own wait took no frame on purpose (the cloud hold) has not
         measured a silence, and a healthy camera must not be reopened for it.
         What `connected` measures is still read.
+
+        ``force_camera=True`` reopens the imaging camera although it reads
+        connected: the caller has evidence the link is gone that `connected`
+        has not caught up with (`_heal_failed_exposure`, two exposures lost
+        to the transport in a row).
 
         ``escalation.reconnect_resume`` and ``reconnect_retries`` were stored,
         echoed by the API, rendered as a working Settings toggle — and read by
@@ -14869,8 +15059,9 @@ class SequenceEngine:
             # ONLY: the silent rule reads the imaging frame clock, which the
             # guide camera never ticks.
             if getattr(dev, "connected", False) and not (
-                    role == "camera" and check_silence
-                    and self._camera_is_silent()):
+                    role == "camera" and (
+                        force_camera
+                        or (check_silence and self._camera_is_silent()))):
                 if role == "guide_camera":
                     # It is back (reopened here, or by a profile activate),
                     # so an earlier give-up is over: a fresh outage is
@@ -16042,6 +16233,102 @@ class SequenceEngine:
             bus.log("warning" if after else "info",
                     f"sky verdict: {self._clouds.describe(now)}", "sequence")
 
+    def _weigh_sweep_stars(self, target: Target | None, settings: tuple,
+                           result: Any) -> None:
+        """Keep what a sweep began with, and read a failure for lack of stars
+        as cloud evidence (#1467).
+
+        ``result.start_stars`` is the probe frame's star count at the sweep's
+        start position. A successful sweep adds it to the target's reference
+        for these settings. A sweep that FAILED, was not merely declined
+        (``gated``), and began with at most `SWEEP_STARS_LOW_FRACTION` of the
+        median of that reference (itself at least `SWEEP_STARS_MANY`) says the
+        field gave far fewer stars than it did earlier tonight: one cloudy
+        vote for the cloud state. One vote and no more, so the state's own
+        debounce still wants a second frame to agree: the evidence is not the
+        verdict. The 2026-12-09 night's refocus failed on 2 stars on a field
+        whose first sweep began with 7125, twelve minutes before the frames
+        were rejected as cloud.
+
+        Never raises, and a result without a count (a stand-in, a provider
+        that does not measure one) says nothing."""
+        try:
+            if target is None or getattr(target, "calibration", False):
+                return
+            stars = getattr(result, "start_stars", None)
+            if isinstance(stars, bool) or not isinstance(stars, int) or stars < 0:
+                return
+            if getattr(result, "gated", False):
+                return
+            key = (target.id, *settings)
+            earlier = self._sweep_start_stars.setdefault(key, [])
+            if getattr(result, "success", False):
+                earlier.append(stars)
+                del earlier[:-6]
+                return
+            if not earlier:
+                return
+            reference = float(median(earlier))
+            if (reference >= SWEEP_STARS_MANY
+                    and stars <= SWEEP_STARS_LOW_FRACTION * reference):
+                self._cloud_vote(
+                    f"cloudy: the refocus began with {stars} stars where "
+                    f"this target's earlier sweeps began with about "
+                    f"{reference:.0f}")
+        except Exception as e:      # noqa: BLE001 - evidence never ends a run
+            self._say_swallowed(
+                "the stars a focus sweep began with could not be weighed as "
+                "cloud evidence", e)
+
+    def _cloud_vote(self, reason: str) -> None:
+        """One cloudy observation for the cloud state that is not a frame's
+        own verdict (#1467), through the same debounce and the same transition
+        line as `_observe_clouds`."""
+        now = time.time()
+        before = self._clouds.cloudy(now)
+        after = self._clouds.observe(True, now, score=None, reason=reason)
+        if after is not before and after is not None:
+            bus.log("warning", f"sky verdict: {self._clouds.describe(now)}",
+                    "sequence")
+
+    def _mark_recent_lights_suspect(self, target: Target | None) -> int:
+        """When a cloud hold opens: mark the lights banked on ``target`` in the
+        last `CLOUD_SUSPECT_WINDOW_S` seconds as suspect in the session's
+        ledger (#1467), and return how many. A field (``SessionFrame.suspect``)
+        and never a deletion: the frame stays accepted and counted, and the
+        gallery and the stacker can show the mark. Only frames the ledger
+        counts as accepted (an operator's override counts), and only lights.
+        Best-effort: the ledger never stops a hold."""
+        session = self._session
+        if session is None or target is None or target.calibration:
+            return 0
+        try:
+            light_steps = {step.id for step in target.steps
+                           if str(getattr(step, "frame_type", "")).lower()
+                           == "light"}
+            cutoff = time.time() - CLOUD_SUSPECT_WINDOW_S
+            marked = [sf for sf in session.frames
+                      if sf.target_id == target.id and sf.ts >= cutoff
+                      and sf.step_id in light_steps and sf.suspect is None
+                      and sf.effective()]
+            if not marked:
+                return 0
+            for sf in marked:
+                sf.suspect = SUSPECT_CLOUD_HOLD
+            session_store.save_run_state(session)
+            bus.log("warning",
+                    f"{len(marked)} light{'' if len(marked) == 1 else 's'} "
+                    f"on {target.name} from the last "
+                    f"{CLOUD_SUSPECT_WINDOW_S / 60:.0f} minutes marked "
+                    f"suspect: the cloud hold may mean they were shot "
+                    f"through cloud", "sequence")
+            return len(marked)
+        except Exception as e:      # noqa: BLE001 - the ledger never stops a hold
+            self._say_swallowed(
+                "the frames shot just before a cloud hold could not be "
+                "marked suspect", e)
+            return 0
+
     async def _unsafe_now(self) -> bool | None:
         """Tri-state safety, for the ``on_unsafe`` trigger only.
 
@@ -16220,6 +16507,10 @@ class SequenceEngine:
         self._hold_darks_want = None
         self._hold_darks_taken = 0
         self._hold_dropped_said = False
+        # THE LIGHTS JUST BEFORE THE HOLD MAY BE THE SKY'S (#1467): the hold
+        # opens when the cloud is recognised, which can be minutes after the
+        # frames went bad.
+        self._mark_recent_lights_suspect(target)
         detail = (f"held for cloud - {reason}. Checking at the science "
                   f"exposure, with up to {CLOUD_PROBE_EVERY_S / 60:.0f} min "
                   f"between checks; parks after {max_hold_s / 60:.0f} min")
@@ -24787,11 +25078,14 @@ class SequenceEngine:
                     # exposure setting: what measures depends on it (#1371).
                     kw.update(span_memory=self._span_memory,
                               span_key=(target.id, seconds, gain, binning))
-                return await run_autofocus(
+                swept = await run_autofocus(
                     cam, foc, hub=self.hub, exposure_s=seconds, gain=gain,
                     binning=binning, expose_guard=self.hub.exposure_guard,
                     tracking_check=self._sweep_probe if needs_tracking
                     else None, **kw)
+                self._weigh_sweep_stars(target, (seconds, gain, binning),
+                                        swept)
+                return swept
 
             result = await _sweep(exposure_s, gate=resweep)
             if getattr(result, "gated", False):
