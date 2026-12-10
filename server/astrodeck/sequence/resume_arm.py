@@ -563,6 +563,19 @@ LADDER_STEPS = ("starting", "safety", "focus", "autofocus", "solve", "limits",
 #: link that is not answering. Read at call time, so a test can shrink it.
 LADDER_STOP_WAIT_S = 35.0
 
+#: THE LADDER WAITS FOR AN OPERATOR WHO HAS THE MOUNT (#1445). The lanes an
+#: operator's polar alignment and goto/home/park hold on the hub. A three-point
+#: alignment is invalidated by anything that slews or syncs between its points,
+#: and on 2026-12-07 the ladder's blind solve SYNCED the mount between points 1
+#: and 2 of a live alignment. So before each step that slews or syncs, the
+#: ladder asks whether one of these is live, and waits, saying why. Read at call
+#: time, so a test can shrink the two numbers.
+LADDER_OPERATOR_LANES = ("polar", "goto")
+LADDER_MOUNT_WAIT_POLL_S = 2.0
+#: How long the ladder waits before it holds (and the caller's ten-minute retry
+#: follows): longer than an alignment (about two minutes) and a slew.
+LADDER_MOUNT_WAIT_MAX_S = 900.0
+
 
 def window_open(session: Session, site, twilight_deg: float, now: float) -> bool:
     """True when tonight's window for ANY of the session's targets is open
@@ -3246,6 +3259,12 @@ class ResumeArm:
         #    exactly the case where moving is a gamble.
         if self._must_stop():
             return None
+        # THE OPERATOR'S MOUNT (#1445): the blind solve syncs and step 3 slews.
+        waited = await self._wait_for_the_operators_mount("the pointing check")
+        if waited is not None:
+            return None if waited == "stop" else waited
+        if self._must_stop():
+            return None
         #: True when step 2 did not measure the sky, so step 3's solve at the
         #: target is the first one (and owns the no-light verdict, D).
         unsolved_sky = False
@@ -3661,6 +3680,9 @@ class ResumeArm:
             # follow an operator's stop (#220). A stop that arrives once the
             # goto is under way cancels this await; see ``stop_recovery`` for
             # what that does and does not do to the mount.
+            waited = await self._wait_for_the_operators_mount("the re-centre")
+            if waited is not None:
+                return None if waited == "stop" else waited
             if self._must_stop():
                 return None
             # ASKED AGAIN, ON THE HAZARD'S CLOCK (#867). Step 2 asked the
@@ -3896,6 +3918,44 @@ class ResumeArm:
         await between the question and the step.
         """
         return bool(self.engine.running)
+
+    def _operator_mount_lanes(self) -> list[str]:
+        """The operator's mount lanes that are live now (#1445), from the hub's
+        own list (`Hub.busy_lanes`); empty for a hub that has none."""
+        fn = getattr(self.hub, "busy_lanes", None)
+        if not callable(fn):
+            return []
+        try:
+            return [n for n in fn() if n in LADDER_OPERATOR_LANES]
+        except Exception:               # noqa: BLE001 - unreadable is not busy
+            return []
+
+    async def _wait_for_the_operators_mount(self, step: str) -> str | None:
+        """Wait while an operator's alignment, goto or home has the mount, then
+        return None. Returns the string ``"stop"`` when the ladder was asked to
+        stop or a run took over meanwhile, and a sentence for the hold when the
+        mount stayed busy past ``LADDER_MOUNT_WAIT_MAX_S`` (#1445).
+
+        Said once on entry, with the lane, and once when it clears; the caller
+        asks `_must_stop` again straight after, so the no-await rule between
+        that question and the slew still holds."""
+        lanes = self._operator_mount_lanes()
+        if not lanes:
+            return None
+        bus.log("info", f"auto-resume: waiting before {step}: the operator has "
+                        f"the mount ({', '.join(lanes)} is running), and a "
+                        f"slew or sync now would corrupt it", "sequence")
+        polls = max(1, int(LADDER_MOUNT_WAIT_MAX_S / LADDER_MOUNT_WAIT_POLL_S))
+        for _ in range(polls):
+            await asyncio.sleep(LADDER_MOUNT_WAIT_POLL_S)
+            if self._must_stop():
+                return "stop"
+            if not self._operator_mount_lanes():
+                bus.log("info", f"auto-resume: the operator is done with the "
+                                f"mount; carrying on with {step}", "sequence")
+                return None
+        return (f"the operator still has the mount ({', '.join(lanes)}) after "
+                f"waiting {LADDER_MOUNT_WAIT_MAX_S / 60:.0f} min; not moving it")
 
     def _must_stop(self) -> bool:
         """Should the ladder stop before its next step? When an operator

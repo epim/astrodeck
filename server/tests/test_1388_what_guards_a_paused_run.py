@@ -29,7 +29,7 @@ restored from it):
    / the frame alerts tick. Each turns its own `test_today_` test red.
  * NO-BOUNDARY, NO-GATE: `_enforce_stop_boundary` / `_safety_gate` return at
    once. Each turns its own "after resume" test red.
- * NO-WALLCLOCK, NO-PUBLISH, DAWN-VETO, SUN-ACTS: see each test.
+ * NO-WALLCLOCK, NO-PUBLISH, DAWN-VETO, SUN-VETO: see each test.
 """
 from __future__ import annotations
 
@@ -513,16 +513,17 @@ async def test_a_paused_run_does_not_veto_the_dawn_park(
         await night.close()
 
 
-async def test_today_a_paused_run_vetoes_the_sun_watch(
+async def test_a_paused_run_does_not_veto_the_sun_watch(
         group_hub, group_store, monkeypatch, bus_lines):
-    """DISARMED TODAY, and not a decision #1388 names: the sun watch's
-    hands-off test is `engine.running`, which stays True across a pause, so
-    with a REAL run paused and the tube pointing at the Sun it parks nothing
-    and says so at warning. The dawn park was changed for this exact reason
-    (aeb2a038); the sun watch was not. This does not say it SHOULD defer.
+    """ARMED (#1438): the sun watch's hands-off test reads `running and not
+    paused`, as the dawn park's does (aeb2a038). A paused run waits above its
+    own stop boundary, safety gate and frame alerts, so with a REAL run paused
+    and the tube pointing at the Sun the watch parks the mount and says, with
+    an alert, that the run is paused. Until #1438 this test was
+    `test_today_a_paused_run_vetoes_the_sun_watch` and pinned the opposite.
 
-    MUTANT SUN-ACTS (`SunWatch._hands_off_reason` reads `running and not
-    paused`): RED - the mount is parked.
+    MUTANT SUN-VETO (`SunWatch._hands_off_reason` loses its `and not
+    getattr(eng, "paused", False)`): RED - the mount is not parked.
     """
     conf = AppConfig()
     monkeypatch.setattr(sun_watch_mod, "config_store",
@@ -538,9 +539,10 @@ async def test_today_a_paused_run_vetoes_the_sun_watch(
             "premise: the tube is inside the exclusion cone")
         tel = _FakeTel(ra=0.0, dec=0.0, tracking=True)
         await SunWatch(_FakeHub(tel), eng, clock=lambda: JUNE_TS).tick()
-        assert tel.park_calls == 0
+        assert tel.park_calls == 1, "a paused run vetoed the sun watch"
         assert [m for lvl, m, _s in bus_lines
-                if lvl == "warning" and "sequence run is in progress" in m]
+                if lvl == "warning" and "PAUSED" in m]
+        assert eng.running and eng.paused
     finally:
         await night.close()
 

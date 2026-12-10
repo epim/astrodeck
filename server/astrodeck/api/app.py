@@ -865,6 +865,11 @@ def _sequence_envelope(engine) -> dict:
     that actually offers a fresh answer.
     """
     payload = engine.state | {"running": engine.running, "paused": engine.paused}
+    if "refocus_pending" in payload:
+        # A request is the live run's: one the run ended before serving must not
+        # read as pending on the next status (#1460).
+        payload["refocus_pending"] = bool(payload["refocus_pending"]
+                                          and engine.running)
     if engine.running and payload.get("state") == "idle":
         payload["state"] = "running"
     compute_live = getattr(engine, "_live_block", None)
@@ -2086,6 +2091,9 @@ class GotoBody(BaseModel):
     dec_deg: float
     center: bool = True
     force: bool = False
+    #: The operator's word that the mount may be moved under a live run
+    #: (#1445). NOT ``force``, which waives the horizon check only.
+    override_run: bool = False
     # allow_inf_nan=False: a NaN/inf rotation target would otherwise sail
     # through validation and blow up rotate_to_pa's mod-360 math (post-review
     # hardening). Default stays None (rotation is optional).
@@ -2114,6 +2122,8 @@ class NudgeBody(BaseModel):
     #: signed; + is east / north. allow_inf_nan=False for the same reason
     #: GotoBody.rotation_deg has it: a NaN must never reach the geometry.
     arcmin: float = Field(..., allow_inf_nan=False)
+    #: See ``GotoBody.override_run`` (#1445).
+    override_run: bool = False
 
 
 class FocuserMoveBody(BaseModel):
@@ -9799,9 +9809,52 @@ def create_app(*, bind_host: str | None = None,
             await tel.slew(slew_ra, slew_dec)
         bus.publish("mount", action="slew_complete")
 
+    def _refuse_while_run_owns_mount(refused: str, *, lane: str,
+                                     override: bool = False) -> None:
+        """Raise 409 ``run_owns_mount`` while a run is driving the mount, or
+        return (#1445). The ONE refusal the operator's alignment, Home, goto
+        and nudge share.
+
+        ASKED OF THE ENGINE AND THE RESUME LADDER, NOT OF THE HUB'S LANES. A
+        run between exposures, waiting on the guider or in a cloud hold holds
+        no lane, which is how all of these were accepted on 2026-12-07 while
+        the run was guiding: two owners of one mount, the guider torn off its
+        star by a Home and a cloud verdict taken from a frame of the field the
+        operator had slewed to.
+
+        A PAUSED RUN IS HANDED OVER ON PURPOSE: pausing is the operator's way
+        to put hands on the rig, a pause stands the guider down at the frame
+        boundary, and refusing here would leave only Abort. ``override`` is the
+        operator's explicit word that they mean to move the mount under a live
+        run; it is a separate field from ``GotoBody.force`` (the horizon
+        override), so a client that sends one cannot waive the other by
+        accident. Stop (``/api/mount/stop``), park and the pad jog are never
+        asked: an emergency stop and a safety park must work during a run."""
+        driving = engine.running and not engine.paused
+        recovering = bool(resume_arm.recovering)
+        if not (driving or recovering):
+            return
+        who = (f"the run '{engine.plan.name}'" if driving and engine.plan
+               else "a run" if driving
+               else "auto-resume's recovery")
+        if override:
+            bus.log("warning", f"{refused}: the operator overrode {who}, "
+                               f"which owns the mount", "mount")
+            return
+        raise _lane_409(
+            f"{who} is using the mount (guiding, a hold or a frame in "
+            f"progress), so {refused} is refused: the two would fight over "
+            f"the mount and the camera. Pause or stop the run first, or "
+            f"repeat the request with override_run set if you mean to move "
+            f"the mount under it",
+            code="run_owns_mount", lane=lane,
+            blocked_by="sequence" if driving else "auto_resume")
+
     @app.post("/api/mount/goto", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT, reaches={"Telescope.slew"})
     async def goto(body: GotoBody):
+        _refuse_while_run_owns_mount("a goto", lane="goto",
+                                     override=body.override_run)
         try:
             tel = hub.require("telescope")
         except DeviceError as e:
@@ -9847,6 +9900,8 @@ def create_app(*, bind_host: str | None = None,
         # which re-checks it at the mount; read there instead, it would be the
         # epoch the STOP had already advanced.
         entry_epoch = hub._motion_epoch
+        _refuse_while_run_owns_mount("a nudge", lane="goto",
+                                     override=body.override_run)
         try:
             tel = hub.require("telescope")
         except DeviceError as e:
@@ -10241,7 +10296,7 @@ def create_app(*, bind_host: str | None = None,
 
     @app.post("/api/mount/home", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT, reaches={"Telescope.find_home"})
-    async def find_home():
+    async def find_home(override_run: bool = False):
         """Send the mount to its mechanical home and leave it usable there.
 
         Same motion discipline as park: bump the fence FIRST so an in-flight
@@ -10249,6 +10304,8 @@ def create_app(*, bind_host: str | None = None,
         with ``replace=True`` so a prior goto is CANCELLED instead of 409-ing
         after the epoch bump already sabotaged it. Homing is a motion-committing
         abort for exactly the same reason parking is."""
+        _refuse_while_run_owns_mount("Home", lane="goto",
+                                     override=override_run)
         try:
             tel = hub.require("telescope")
         except DeviceError as e:
@@ -11476,6 +11533,24 @@ def create_app(*, bind_host: str | None = None,
         engine.resume()
         return {"paused": False}
 
+    @app.post("/api/sequence/refocus",
+              dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
+    @declare(CAP_CONTROL_MOUNT)
+    async def sequence_refocus():
+        """Ask the live run to refocus at its next frame boundary (#1460).
+
+        The run serves it with its own autofocus, so the camera, the wheel and
+        the guider stay with one owner; ``/api/focuser/autofocus`` keeps
+        refusing while a run exists, for that reason. Works while the run is
+        imaging or paused (a paused run serves it right after Resume). One shot:
+        asking twice is one sweep. ``refocus_pending`` on the sequence status
+        says it is still owed."""
+        why = engine.request_refocus()
+        if why is not None:
+            raise HTTPException(409, detail={"detail": why,
+                                             "code": "refocus_refused"})
+        return {"refocus_pending": True, "paused": engine.paused}
+
     @app.post("/api/sequence/abort", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT)
     async def sequence_abort():
@@ -12183,7 +12258,12 @@ def create_app(*, bind_host: str | None = None,
 
     @app.post("/api/polar/start", dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
     @declare(CAP_CONTROL_MOUNT, reaches={"PolarSession.start"})
-    async def polar_start():
+    async def polar_start(override_run: bool = False):
+        # A live run is the alignment's first rival (#1445): it guides, shoots
+        # and holds without owning a hub lane, so the lane table below cannot
+        # see it. Before the lanes, so the sentence names the run.
+        _refuse_while_run_owns_mount("polar alignment", lane="polar",
+                                     override=override_run)
         # BEFORE the session exists, not after: an alignment that begins while a
         # slew is still settling measures three positions the slew moved
         # between, and the circle fit reports a confident number computed from

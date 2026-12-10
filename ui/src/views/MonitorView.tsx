@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { u } from "../lib/base";
+import { refusalSentence } from "../lib/refusalSentence";
 import { newestPreviewId, showingLivePreview } from "../lib/lastFrameId";
 import {
   useSeq,
@@ -68,6 +69,7 @@ import {
   LiveTrendStrip,
   MetricStrip,
   PauseButton,
+  RefocusButton,
   PreviewTile,
   RmsVerdict,
   Sparkline,
@@ -556,7 +558,8 @@ export default function MonitorView() {
   // false about the rig: the route returns the instant the flag is set, while
   // the exposure it interrupts keeps running (see the PAUSING phase above), so
   // the toast said green-and-done over an open shutter.
-  const sendControl = (label: string, path: string, ok?: { title: string; detail?: string }) => {
+  const sendControl = (label: string, path: string, ok?: { title: string; detail?: string },
+    refusalDetail = false) => {
     const toast = useStore.getState().enqueueToast;
     void (async () => {
       try {
@@ -568,7 +571,11 @@ export default function MonitorView() {
               : undefined,
         });
         if (!res.ok) {
-          toast({ level: "error", title: `${label} failed (${res.status})` });
+          // The server's own sentence for a refusal, where the control asks
+          // for it (REFOCUS: "no sequence is running", "no focuser").
+          const why = refusalDetail ? await refusalSentence(res) : null;
+          toast({ level: "error", title: `${label} failed (${res.status})`,
+            ...(why ? { detail: why } : {}) });
           return;
         }
         toast({ level: "success", title: ok?.title ?? `${label} sent`, detail: ok?.detail });
@@ -806,6 +813,21 @@ export default function MonitorView() {
                   })}
                   onResume={() => sendControl("Resume", "/api/sequence/resume")}
                 />
+                {/* REFOCUS NOW (#1460): the run serves it at its next frame
+                    boundary (a paused run: right after Resume). Not offered
+                    mid-teardown or on a rig with no focuser. */}
+                {!aborting && !!status?.connected?.focuser && (
+                  <RefocusButton
+                    disabled={!canRun}
+                    pending={seq.refocus_pending === true}
+                    onRefocus={() => sendControl("Refocus", "/api/sequence/refocus", {
+                      title: "Refocus requested",
+                      detail: paused
+                        ? "The run refocuses as soon as it is resumed, before its next frame."
+                        : "The run refocuses at its next frame boundary.",
+                    }, true)}
+                  />
+                )}
                 {/* THE ABORT STAYS ON SCREEN FOR THE WHOLE TEARDOWN — it is how
                     the operator knows the press landed — but it reports instead
                     of inviting a second hold. The engine no-ops a second abort

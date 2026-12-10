@@ -272,6 +272,35 @@ export function PauseButton({
   );
 }
 
+/** REFOCUS NOW (#1460): asks the live run to refocus at its next frame
+ *  boundary. `pending` locks it while a request is already owed. */
+export function RefocusButton({
+  onRefocus,
+  pending,
+  disabled,
+}: {
+  onRefocus: () => void;
+  pending: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled || pending}
+      onClick={onRefocus}
+      className="btn inline-flex items-center gap-1.5 min-h-[44px] !px-4"
+      aria-label={pending ? "A refocus is already asked for" : "Refocus now"}
+      title={pending
+        ? "A refocus is already asked for - the run does it at its next frame boundary."
+        : undefined}
+      data-testid="monitor-refocus"
+    >
+      <Icon name="focus" size={14} />
+      {pending ? "Refocus asked" : "Refocus now"}
+    </button>
+  );
+}
+
 // ============================================================ SPARKLINE
 const SPARK_W = 240;
 const SPARK_H = 56;
