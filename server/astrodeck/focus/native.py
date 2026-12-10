@@ -664,6 +664,9 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
 
     #: The REQUESTED point count — the engine may extend past it to bracket a
     #: minimum, so the narration says "point 5 of ~9" honestly as an estimate.
+    #: It falls when the engine cuts the sweep (`_follow_cap`) and rises when
+    #: the engine asks for a point past it (`_activity`), so the panel never
+    #: reads a point number above its own total (#1444).
     points_planned = 2 * steps_each_side + 1
     #: Whether the engine can shrink the sweep and say what it shrank to; set
     #: where the sweep is built (``_new_sweep``).
@@ -732,7 +735,14 @@ async def _run_native_sweep(camera: Camera, focuser: Focuser, *,
         """Narrate what the sweep is doing THIS second (mirrors the polar
         driver's `activity`, 2026-08-07). Each point is exposure_s of shutter
         plus 2-4 s of measurement, and a chart that grows every ~8 s reads as
-        hung in between — the same dead air the Align screen had."""
+        hung in between — the same dead air the Align screen had.
+
+        A point past the plan raises the plan to it (still an estimate, the
+        panel keeps its "~"): the engine extends to bracket a minimum, and the
+        count of points handled keeps rising with each one (#1444)."""
+        nonlocal points_planned
+        if index is not None and index + 1 > points_planned:
+            points_planned = index + 1
         bus.publish("focus", state="running", points=_pts(), best=None,
                     activity=activity, exposure_s=exposure_s,
                     point_index=index, points_planned=points_planned,

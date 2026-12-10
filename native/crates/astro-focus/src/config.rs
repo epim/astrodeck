@@ -92,10 +92,12 @@ pub struct FocusConfig {
     /// behaviour: fail `NotEnoughSpread` at once. Two is the least that can
     /// give a fit, because a side needs two points to count.
     pub spread_extensions: u32,
-    /// How many times the extension stage may hand out one position without a
-    /// measurement coming back before it fails `NoMeasurement` (host
-    /// extension, not in the NINA dossier). `0`, the default, is NINA's
-    /// behaviour: the position is handed out for as long as the host asks.
+    /// How many times the machine may hand out one move without a measurement
+    /// coming back before it fails `NoMeasurement` (host extension, not in the
+    /// NINA dossier). It bounds the three moves the machine repeats for as long
+    /// as it is asked: the baseline at the start, an extension position and the
+    /// validation move. `0`, the default, is NINA's behaviour: the move is
+    /// handed out for as long as the host asks.
     pub max_unmeasured_tries: u32,
 }
 
