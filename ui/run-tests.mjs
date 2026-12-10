@@ -817,8 +817,10 @@ const FAILING_LINES_SHOWN = 40;
 const TAIL_LINES_SHOWN = 60;
 const LINE_CHARS_SHOWN = 300;
 // The first non-blank character of a failure line in the suite's own
-// conventions: `x name: why`, a ballot-x mark, `FAIL`.
-const FAILING_LINE = /^\s*(?:x|\u2717|FAIL|FAILED)\b/;
+// conventions: `x name: why`, a ballot-x mark, `FAIL`. The word boundary
+// belongs to the alternatives that END in a word character: the ballot-x mark
+// is not one, so a boundary after it never holds before a space (#1439).
+const FAILING_LINE = /^\s*(?:(?:x|FAIL|FAILED)\b|\u2717)/;
 
 const clipLine = (line) => (line.length > LINE_CHARS_SHOWN
   ? `${line.slice(0, LINE_CHARS_SHOWN)} ...[line cut]`
