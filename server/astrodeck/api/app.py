@@ -180,6 +180,7 @@ from ..flows.continuation import _MODE_WORDS
 # dropped-steps one so the numbers have one source.
 from ..flows.continuation import reopen_detail, reopen_report
 from ..flows.doctor import UNGUIDED_SUB_LINE_S, check as flow_doctor
+from ..flows import nina_import             # NINA sequencer files (#766)
 from ..flows.models import (MY_FLOWS_FOLDER, FlowGraph, FlowRecord,
                             MigrationNote)
 from ..flows.progress import continue_night, flow_progress, replay_facts
@@ -2885,6 +2886,25 @@ class FlowSaveBody(BaseModel):
     library card draws.
     """
     flow: FlowRecord
+
+
+class NinaOpticsIn(BaseModel):
+    """The camera field of the rig, for a mosaic's overlap (#766). Optional on
+    the import: a NINA file records no field, so without it a mosaic imports
+    with none and says so."""
+    fov_x_deg: float = Field(gt=0, le=panel_csv.FOV_MAX_DEG)
+    fov_y_deg: float = Field(gt=0, le=panel_csv.FOV_MAX_DEG)
+    from_: str = Field("", alias="from", max_length=80)
+
+    model_config = {"populate_by_name": True}
+
+
+class FlowNinaImportBody(BaseModel):
+    """``POST /api/flows/import/nina``. The size is checked by the importer
+    (``nina_import.MAX_TEXT_BYTES``), so an oversize file is refused with its
+    reason and a body model does not echo megabytes back in a 422."""
+    text: str
+    optics: NinaOpticsIn | None = None
 
 
 #: What a SAVE'S answer says in ``migrated`` when the save switched a TARGET
@@ -7369,6 +7389,30 @@ def create_app(*, bind_host: str | None = None,
     # ORDERING: every static /api/flows/<segment> route MUST be declared before
     # /api/flows/{flow_id}, or Starlette matches the parameterised route first
     # and "folders" arrives as a flow id — a 404 on a route that exists.
+    @app.post("/api/flows/import/nina",
+              dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
+    @declare(CAP_CONTROL_CAPTURE)
+    async def import_nina_sequence(body: FlowNinaImportBody) -> dict:
+        """A NINA Advanced Sequencer file as an UNSAVED flow, with a warning
+        for everything that did not carry over (#766, docs/flows/nina-import.md).
+
+        NOTHING IS STORED. The answer is ``{flow, warnings, summary}``; the
+        operator reviews it and saves through ``POST /api/flows``, which
+        applies the save rules and runs the doctor. The same capability as that
+        route: somebody who may save a flow may import one. A refusal is a 422
+        ``{detail, code}`` (``nina_import.REFUSALS``)."""
+        optics = None
+        if body.optics is not None:
+            optics = {"fov_x_deg": body.optics.fov_x_deg,
+                      "fov_y_deg": body.optics.fov_y_deg,
+                      "from": body.optics.from_}
+        try:
+            result = await asyncio.to_thread(
+                nina_import.import_nina, body.text, optics=optics)
+        except nina_import.NinaImportError as e:
+            raise HTTPException(422, detail={"detail": str(e), "code": e.code}) from None
+        return result.as_dict()
+
     @app.post("/api/flows/wizard",
               dependencies=[Depends(require(CAP_CONTROL_CAPTURE))])
     @declare(CAP_CONTROL_CAPTURE)

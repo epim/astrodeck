@@ -1,7 +1,7 @@
 # Importing NINA Advanced Sequencer files into AstroFlows
 
 - Date: 2026-11-09
-- Status: design for the owner to read. No importer code exists; none is written until the owner has read this (ruling D-L on #766, consolidation plan WP 6.3).
+- Status: BUILT 2026-12-10 (wave 20, package 20.9) with the recommended answer to each section-12 question, ruled by the coordinator on the owner's instruction (see section 12). The importer is `server/astrodeck/flows/nina_import.py` and `nina_mosaic.py`, the route is `POST /api/flows/import/nina`, and the entry point is IMPORT NINA SEQUENCE in the Flows library. Sections 1 to 11 describe what was built; where the build differs from them, section 10 says how.
 - Issue: #766, "Plan and Flow imports should support NINA Sequencer files." Its body: "Add support to Astrodeck to support NINA sequencer files for importing. These should be translated into AstroFlows."
 - Fixtures: `server/tests/fixtures/nina/` (six pairs, each a NINA file and the flow it should import to). Their README lists what each exercises.
 
@@ -233,6 +233,7 @@ The codes are closed. A test reads this table and checks that every code the fix
 | `engine_does_it` | note | The run does this on its own, with or without a node. |
 | `annotations_dropped` | note | Comments and message boxes were dropped, with a count. |
 | `progress_ignored` | note | NINA's own progress counters were dropped; the ledger starts empty. |
+| `disabled_skipped` | note | A step, container, condition or trigger disabled in NINA (`Status` 5 / "DISABLED", or `IsDisabled`) was not imported. |
 | `dither_cadence` | note | The file guides and never dithers: the cadence is 0. |
 | `autofocus_not_asked` | note | The file has no autofocus: the flow's autofocus is off. |
 | `autofocus_added` | note | This target had no autofocus, and AstroDeck focuses at the start of every target. |
@@ -280,6 +281,18 @@ A plan for a later work package, not code.
 
 Mutants for those tests would be named in the work package: skipping the angle conversion, reading NINA's panel number as the column, reading the cached provider time, and quoting an ignored field.
 
+**As built (2026-12-10).** The plan above held, with these differences.
+
+- The reader and the graph builder are one module, `nina_import.py` (`import_nina`, `load_tree`, `NinaImportError`, the closed `CODES` and `REFUSALS`); the panel logic is `nina_mosaic.py` (`grid_from_centres`, `numbered_run`, `broken_after`, `NotAGrid`). `catalog/panel_csv.py` gained public aliases (`fit_centre`, `layout_cells`, `mean_direction`, `most_common`, `cells_text`, `node_ra`, `node_dec`, `turn_deg`) instead of renaming its private names.
+- The route is `POST /api/flows/import/nina` with `{text, optics}`; `optics` is `{fov_x_deg, fov_y_deg, from}`, each field checked by the body model (above 0, at most `panel_csv.FOV_MAX_DEG`).
+- The answer's `summary` is `{targets, frames, nodes, wires, warn, note, lines}`; `lines` carries the question-7 sentence.
+- Panel names that run 1, 2, then break (a renamed third panel while a fourth still carries the number) are not a block: all import separately with `mosaic_not_a_grid` ("the numbering is broken").
+- The comparator of `AltitudeCondition` and `AboveHorizonCondition` is not read (the table lists none); `WaitForAltitude` is an "above" wait only for comparators 3 and 4.
+- `CenterAndRotate` and `SolveAndRotate` give the `converted` note only. `Center` and `SlewScopeToRaDec` give `absorbed`.
+- A DOME CONTROL node, when `OpenDomeShutter` asks for one, sits at x 30, y 270.
+- The UI is `NinaImportSheet.tsx` reached from IMPORT NINA SEQUENCE in the Flows library; the plan door only points to it.
+- Tests: `tests/test_nina_import.py`, `tests/test_nina_import_route.py`, `ui/src/components/flows/__tests__/ninaImportSheet.test.tsx` and `ui/src/lib/__tests__/planFile.test.ts`.
+
 ## 11. Fixtures
 
 `server/tests/fixtures/nina/`, six pairs and a README:
@@ -297,16 +310,16 @@ Each `*.expected.json` is a body `POST /api/flows` accepts (`{"flow": ...}`) wit
 
 ## 12. Open questions, with a recommended answer
 
-1. **The angle.** Import as `rotation = -PositionAngle`, the same as the Telescopius path, with the note on every converted angle and the half-turn warning for tops that point south? NINA's solver adds a half turn the file does not show (section 6) and AstroDeck's rotator sense is #145. Recommended: yes, and do not trust a commanded rotation from an imported file until the pier-east check on #145 is done.
-2. **The two flow settings.** May the importer write `quickDitherEvery` and `quickAutofocus`? `nodes.py` says `wizard.quick` is the only writer, and the names say "quick". Without them the plan dithers every 3 frames and focuses at every target whatever the file said. Recommended: yes. The key names stay (renaming them is a migration), and the comment in `nodes.py` is reworded to say the importer writes them too.
-3. **The plan import door.** The issue title says "Plan and Flow imports". A NINA file becomes a flow, not a plan. Recommended: one importer, in Flows. The plan import door recognises a NINA file and points to it, rather than a second translation into plans.
-4. **Draft or saved.** Recommended: the import returns an unsaved draft that opens in the editor after the review sheet, and nothing is stored until the operator saves.
-5. **The HFR threshold.** NINA's default of 5 percent is a trend, AstroDeck's is a single frame, so 1.05 can refocus on seeing alone. Recommended: carry the number as written and warn below 1.10 (section 4.5), rather than raise it silently. The alternative is a floor of 1.15, with a warning when it applies.
-6. **Clock bounds on earlier targets.** An earlier target's clock condition becomes a `maxTime` counted from the previous clock boundary, an approximation. Recommended: approximate when the boundary is a clock time, refuse the repeat-with-no-count shape (`unbounded_repeat`), and say so.
-7. **An end time the file lacks.** NINA runs until the sequence ends and AstroDeck's window stops at dawn. Recommended: keep Dawn and say so in the summary (not a warning per target).
-8. **Progress.** NINA's counters are ignored and the ledger starts at zero. Recommended: yes. A half-shot NINA night is not continued from the file.
-9. **One file per panel.** Recommended: not in the first version; accept several files in one request later, grouped by the same tests.
-10. **A real file.** The fixtures are written from the source and the shipped examples. Recommended: the owner supplies two real files, one whole sequence that uses a plugin and one framing-assistant mosaic, with the target names changed if wished, and they replace or join the fixtures before the importer is built. This also answers whether NINA writes a disabled instruction into the file at all: the source marks no `Status` property for serialisation, so the importer as designed has no way to skip a disabled item, and the first real file shows whether one needs a rule.
+1. **The angle.** Import as `rotation = -PositionAngle`, the same as the Telescopius path, with the note on every converted angle and the half-turn warning for tops that point south? NINA's solver adds a half turn the file does not show (section 6) and AstroDeck's rotator sense is #145. Recommended: yes, and do not trust a commanded rotation from an imported file until the pier-east check on #145 is done. Ruled 2026-12-10 (coordinator): Yes: `rotation = -PositionAngle`, through `rotation_from_pa_east`, with the converted note and the half-turn warning. Built as written. An imported rotation is not to be trusted on a rotator until the pier-east check on #145 is done.
+2. **The two flow settings.** May the importer write `quickDitherEvery` and `quickAutofocus`? `nodes.py` says `wizard.quick` is the only writer, and the names say "quick". Without them the plan dithers every 3 frames and focuses at every target whatever the file said. Recommended: yes. The key names stay (renaming them is a migration), and the comment in `nodes.py` is reworded to say the importer writes them too. Ruled 2026-12-10 (coordinator): Yes. The importer writes `quickDitherEvery` and `quickAutofocus` under the same key names; the comment in `nodes.py` now says the importer writes them too.
+3. **The plan import door.** The issue title says "Plan and Flow imports". A NINA file becomes a flow, not a plan. Recommended: one importer, in Flows. The plan import door recognises a NINA file and points to it, rather than a second translation into plans. Ruled 2026-12-10 (coordinator): Yes: one importer, in Flows. The plan import door (`PlanLibraryPanel`, `planFile.isNinaSequence`) recognises a NINA file and points the operator to IMPORT NINA SEQUENCE in the Flows library; it does not translate into a plan.
+4. **Draft or saved.** Recommended: the import returns an unsaved draft that opens in the editor after the review sheet, and nothing is stored until the operator saves. Ruled 2026-12-10 (coordinator): Draft. `POST /api/flows/import/nina` stores nothing and returns `{flow, warnings, summary}`. The review sheet shows the warnings (warn first, then notes) and SAVE FLOW posts the draft through the ordinary `POST /api/flows` and opens the saved flow in the editor; CANCEL leaves nothing behind. The editor is not opened on an unsaved draft: the library and the editor load flows by id.
+5. **The HFR threshold.** NINA's default of 5 percent is a trend, AstroDeck's is a single frame, so 1.05 can refocus on seeing alone. Recommended: carry the number as written and warn below 1.10 (section 4.5), rather than raise it silently. The alternative is a floor of 1.15, with a warning when it applies. Ruled 2026-12-10 (coordinator): Carry the number as written and warn below 1.10 (built as in 4.5). The threshold is cut at 5.0, and an `Amount` of 0 or less is dropped.
+6. **Clock bounds on earlier targets.** An earlier target's clock condition becomes a `maxTime` counted from the previous clock boundary, an approximation. Recommended: approximate when the boundary is a clock time, refuse the repeat-with-no-count shape (`unbounded_repeat`), and say so. Ruled 2026-12-10 (coordinator): Approximate when the boundary is a clock time, say so, and refuse the repeat-with-no-count shape with `unbounded_repeat`. Built as in 4.3.
+7. **An end time the file lacks.** NINA runs until the sequence ends and AstroDeck's window stops at dawn. Recommended: keep Dawn and say so in the summary (not a warning per target). Ruled 2026-12-10 (coordinator): Keep Dawn. The summary says so (`summary.lines`: "The file has no stop time: the window stops at dawn."); there is no warning per target.
+8. **Progress.** NINA's counters are ignored and the ledger starts at zero. Recommended: yes. A half-shot NINA night is not continued from the file. Ruled 2026-12-10 (coordinator): Yes. NINA's counters are ignored, the ledger starts at zero, and `progress_ignored` says so once.
+9. **One file per panel.** Recommended: not in the first version; accept several files in one request later, grouped by the same tests. Ruled 2026-12-10 (coordinator): Not in the first version: one request is one file. Several files at once are a later change that groups them with the same tests.
+10. **A real file.** The fixtures are written from the source and the shipped examples. Recommended: the owner supplies two real files, one whole sequence that uses a plugin and one framing-assistant mosaic, with the target names changed if wished, and they replace or join the fixtures before the importer is built. This also answers whether NINA writes a disabled instruction into the file at all: the source marks no `Status` property for serialisation, so the importer as designed has no way to skip a disabled item, and the first real file shows whether one needs a rule. Ruled 2026-12-10 (coordinator): Not supplied. The fixtures stand as the check, and the first real file the owner supplies is the check on them. Follow-up the same day: the importer now skips anything marked disabled (`Status` 5 or "DISABLED", or `IsDisabled`/`Disabled` true) and names it in a `disabled_skipped` note; which spelling NINA really writes is what a real file settles.
 
 ## 13. Sources
 

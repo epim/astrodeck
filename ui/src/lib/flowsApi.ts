@@ -537,9 +537,37 @@ export const FLOWS_FOLDERS = "/api/flows/folders";
 export const FLOWS_COMPILE_DRAFT = "/api/flows/compile";
 export const FLOWS_WIZARD = "/api/flows/wizard";
 export const FLOWS_QUICK = "/api/flows/quick";
+export const FLOWS_IMPORT_NINA = "/api/flows/import/nina";
 export const CALIBRATION_HEALTH = "/api/calibration/health";
 
 const one = (id: string) => `${FLOWS_BASE}/${encodeURIComponent(id)}`;
+
+/** One thing a NINA import did not carry over as written (#766): `warn` is a
+ *  change the operator should look at, `note` is something the run does anyway.
+ *  `type` is the NINA class it is about (empty for a whole-file finding) and
+ *  `path` names the containers it sat in. The codes are
+ *  docs/flows/nina-import.md section 9's. */
+export interface NinaWarning {
+  code: string;
+  level: "warn" | "note";
+  type: string;
+  path: string;
+  text: string;
+}
+
+/** `POST /api/flows/import/nina`'s answer: an UNSAVED flow (`FlowRecord`, saved
+ *  by `flowsApi.create`), what did not carry over, and a summary. */
+export interface NinaImportResult {
+  flow: Record<string, unknown> & { name: string };
+  warnings: NinaWarning[];
+  summary: {
+    targets: number; frames: number; nodes: number; wires: number;
+    warn: number; note: number; lines: string[];
+  };
+}
+
+/** The rig's camera field, for the overlap of an imported mosaic. */
+export interface NinaOptics { fov_x_deg: number; fov_y_deg: number; from: string }
 
 export const flowsApi = {
   list: () => api.get<FlowCard[]>(FLOWS_BASE),
@@ -572,6 +600,10 @@ export const flowsApi = {
    *  builds a capture loop with no filter name rather than inventing a slot. */
   quick: (answers: QuickFlowAnswers) =>
     api.post<QuickFlowResult>(FLOWS_QUICK, answers),
+  /** A NINA Advanced Sequencer file as an unsaved flow and the list of what
+   *  did not carry over. Stores nothing: SAVE goes through `create`. */
+  importNina: (text: string, optics?: NinaOptics | null) =>
+    api.post<NinaImportResult>(FLOWS_IMPORT_NINA, optics ? { text, optics } : { text }),
   save: (id: string, flow: unknown) => api.put<unknown>(one(id), { flow }),
   remove: (id: string) => api.del<{ deleted: string }>(one(id)),
 

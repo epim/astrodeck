@@ -830,3 +830,20 @@ def parse_csv(text: str) -> dict:
         "warnings": warnings,
         "convention": CONVENTION,
     }
+
+
+# ------------------------------------------- the pieces the NINA import reuses
+#
+# The NINA sequence import (``flows/nina_import.py``, #766) lays panels out and
+# writes coordinates with the SAME functions this module uses, so the two doors
+# cannot disagree about a centre to the arcsecond. They are the private names
+# above under public ones: a rename of the originals would touch every test of
+# this module, and an importer must not reach a leading underscore.
+fit_centre = _fit_centre
+layout_cells = _layout
+mean_direction = _mean_direction
+most_common = _most_common
+cells_text = _cells_text
+node_ra = _node_ra
+node_dec = _node_dec
+turn_deg = _turn
