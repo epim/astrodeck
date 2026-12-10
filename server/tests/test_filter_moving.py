@@ -60,10 +60,13 @@ async def test_a_wheel_that_cannot_tell_says_not_moving():
 
 # ----------------------------------------------------------------------- sim
 
-async def test_the_sim_wheel_is_moving_for_the_whole_turn():
+async def test_the_sim_wheel_is_moving_for_the_whole_turn(monkeypatch):
     """And the slot only flips at the END, exactly like real hardware — if the
     sim updated the position instantly there would be nothing to pulse against
-    and this behaviour could not be exercised off-telescope."""
+    and this behaviour could not be exercised off-telescope. It opts out of the
+    fast-test switch: the turn is a real dwell here because the dwell is what
+    is observed (#1428)."""
+    monkeypatch.delenv("ASTRODECK_FAST_TEST", raising=False)
     fw = SimFilterWheel(SimRig())
     await fw.connect()
     assert not await fw.is_moving()
@@ -78,9 +81,12 @@ async def test_the_sim_wheel_is_moving_for_the_whole_turn():
     assert await fw.get_position() == 4
 
 
-async def test_a_cancelled_filter_change_does_not_leave_the_sim_claiming_motion():
+async def test_a_cancelled_filter_change_does_not_leave_the_sim_claiming_motion(
+        monkeypatch):
     """The flag is cleared in a `finally`. A cancelled change that left it set
-    would pulse the Capture screen for the rest of the session."""
+    would pulse the Capture screen for the rest of the session. It needs a
+    turn in flight to cancel, so it opts out of the fast-test switch (#1428)."""
+    monkeypatch.delenv("ASTRODECK_FAST_TEST", raising=False)
     fw = SimFilterWheel(SimRig())
     await fw.connect()
     task = asyncio.create_task(fw.set_position(6))
@@ -230,7 +236,9 @@ async def test_a_jammed_snowflake_stops_claiming_motion(monkeypatch):
 
 # ------------------------------------------------------------- status payload
 
-async def test_status_publishes_the_wheels_moving_flag(filter_store):
+async def test_status_publishes_the_wheels_moving_flag(filter_store, monkeypatch):
+    # A turn in flight is what is observed, so it keeps its real dwell (#1428).
+    monkeypatch.delenv("ASTRODECK_FAST_TEST", raising=False)
     h = Hub()
     await h.connect_sim()
     try:

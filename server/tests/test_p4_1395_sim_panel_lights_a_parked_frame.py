@@ -66,7 +66,9 @@ async def test_the_unparked_render_is_unchanged():
     assert abs(await _median(cam, 0.5) - 171.0) < 3
     assert abs(await _median(cam, 1.0) - 182.0) < 3
     await cc.calibrator_on(40)
-    assert abs(await _median(cam, 1.0) - 2582.0) < 30
+    # 40 * 60 ADU/s, times the gain's 1 + 100/200 (the panel follows the gain as
+    # the sky does, #1395), plus the 182 ADU of bias and sky above: 3782.
+    assert abs(await _median(cam, 1.0) - 3782.0) < 30
 
 
 async def test_lit_against_unlit_is_a_wide_gap():
