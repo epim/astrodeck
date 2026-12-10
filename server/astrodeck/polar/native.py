@@ -38,6 +38,9 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from .. import sky_angle as _sky_angle
@@ -46,6 +49,7 @@ from ..events import bus
 from ..mount_offset import POSITION_UNKNOWN_SAFE_ORDER
 from ..sequence.schedule import hour_angle_h
 from ..site_gate import site_lat_lon
+from .rigid import fit_rigid_mount
 from .session import wait_if_paused
 
 # --- guarded native import -------------------------------------------------
@@ -389,11 +393,15 @@ async def _drive(session: Any, hub: Any) -> None:
     #: against what the mount was really told rather than against the intention
     #: (see ``_rotate_in_ra``'s return value).
     commanded: list[float] = []
+    #: What the server could SEE about this arc besides the three solves: the
+    #: raw material of the panel's refusal text (``_refuse_if_the_axis_moved``).
+    arc = _ArcEvidence()
+    can_turn_axis = _can_rotate_one_axis(tel)
     for i in range(3):
         _check_alive(hub, epoch)
         await wait_if_paused(session)
         frame, result, geom = await _solve_until_it_works(
-            hub, solver, session, epoch, what=f"point {i + 1}/3")
+            hub, solver, session, epoch, what=f"point {i + 1}/3", arc=arc)
         if i == 0:
             # The authoritative check: where the sky says we are, not where the
             # mount claims. Costs one exposure that was being taken anyway.
@@ -442,7 +450,9 @@ async def _drive(session: Any, hub: Any) -> None:
                 _refuse_if_it_flipped(prev[1], prev[0], result, i)
         pa_raw.append(getattr(result, "rotation_deg", None))
         solves.append(_engine_solve(frame, result))
-        await _log_measurement(hub, tel, i, result, frame)
+        believed = await _log_measurement(hub, tel, i, result, frame)
+        arc.note_point(solves[-1], believed,
+                       None if can_turn_axis else arc_dec, i)
         session._publish(state="running", source="native", phase="measuring",
                          progress=0.1 + 0.15 * (i + 1), point_index=i,
                          message=f"native TPPA: measured point {i + 1}/3")
@@ -465,7 +475,10 @@ async def _drive(session: Any, hub: Any) -> None:
     # Last gate before the fit: three points determine the axis EXACTLY, so a
     # wrecked input produces a confident number, never a bad residual. This is
     # the only layer that can still tell.
-    _refuse_if_the_axis_moved(solves)
+    _refuse_if_the_axis_moved(solves, arc, session=session, hub=hub)
+    # Past the circle check: a refusal that follows is a different fault, so
+    # "the same refusal again" (see that function) starts counting from here.
+    _note_axis_moved_refusals(session, 0)
     opts = _options(hub, geom)
     out = _native.tppa_from_three(solves, site, opts)
     model = out["model"]
@@ -520,6 +533,7 @@ async def _drive(session: Any, hub: Any) -> None:
     # same recovery a cloud needs, with a bound.
     updates_published = 0
     stale_updates = 0
+    _live_log_reset(session)
     for _ in range(_MAX_ADJUST_UPDATES):
         _check_alive(hub, epoch)
         await wait_if_paused(session)
@@ -534,6 +548,9 @@ async def _drive(session: Any, hub: Any) -> None:
             # adjustment by an unmistakable margin. Settle on the terminal
             # state below rather than exposing for another three minutes.
             break
+        # After a failure, the next frame is solved without the mount's
+        # position as a hint (see ``_capture_and_solve``, #1456).
+        _set_blind_next_solve(session, stale_updates >= 1)
         try:
             frame, result, _ = await _capture_and_solve(hub, solver, session)
         except asyncio.CancelledError:
@@ -547,6 +564,8 @@ async def _drive(session: Any, hub: Any) -> None:
                     "polar")
             _publish_stale(session, stale_updates)
             continue
+        finally:
+            _set_blind_next_solve(session, False)
         solve = _engine_solve(frame, result)
         try:
             err = _native.tppa_update(model, solve)
@@ -558,6 +577,21 @@ async def _drive(session: Any, hub: Any) -> None:
             _publish_stale(session, stale_updates)
             continue
         updates_published += 1
+        # EVERY live update that CHANGES WHAT THE OPERATOR SEES is logged, the
+        # successes too (#1456): a successful one used to leave no line at all,
+        # so the durable log could not say what the operator was looking at.
+        # A success is logged when the knob words changed, after a failure, or
+        # at most once every ``_LIVE_LOG_EVERY_S`` otherwise, so an adjust phase
+        # (one update a second) cannot flush the 200-entry log ring. Failures
+        # log every time (above). The headline figure only, as the panel shows
+        # it, and the knob words; the per-axis figures stay out.
+        if _live_update_is_due_in_the_log(session, err, stale_updates):
+            bus.log("info",
+                    f"native TPPA live update: showing total "
+                    f"{err['total_arcmin']:.1f}' ("
+                    f"{err.get('az_direction')}, {err.get('alt_direction')})"
+                    f"{f', after {stale_updates} failed' if stale_updates else ''}",
+                    "polar", site_derived=True)
         was_stale, stale_updates = stale_updates, 0
         if was_stale:
             # Say so when it CATCHES UP too. A warning that only ever appears
@@ -607,7 +641,7 @@ async def _drive(session: Any, hub: Any) -> None:
 
 
 async def _solve_until_it_works(hub: Any, solver: Any, session: Any, epoch: int,
-                                *, what: str):
+                                *, what: str, arc: "_ArcEvidence | None" = None):
     """Expose + plate solve, retrying until it succeeds or the operator stops.
 
     A failed solve used to end the whole session, in both phases. On a real rig
@@ -654,6 +688,11 @@ async def _solve_until_it_works(hub: Any, solver: Any, session: Any, epoch: int,
             # Re-checking the fence here keeps a STOP a STOP rather than
             # something this loop politely retries forever.
             _check_alive(hub, epoch)
+            # Who held the camera is evidence for a refusal later in this
+            # arc (#1457): a retry against someone else's exposure is the one
+            # thing the server SAW that the circle check cannot.
+            if arc is not None:
+                arc.note_failure(e)
             # Raised OUTSIDE the try, so its DeviceError propagates as the
             # terminal error it is instead of being retried like weather.
             await _refuse_if_no_longer_measurable(hub, what)
@@ -874,6 +913,15 @@ async def _capture_and_solve(hub: Any, solver: Any, session: Any = None):
             ra_hint, dec_hint = await hub.from_mount_frame(tel, ra_hint, dec_hint)
     except Exception:
         ra_hint = dec_hint = None
+    # A LIVE UPDATE THAT HAS JUST FAILED SOLVES WITHOUT THE HINT (#1456). The
+    # hint is where the mount BELIEVES it points, and an alt/az bolt turn
+    # moves the sky under a mount that does not know it was turned, so the
+    # hint is wrong by the size of the turn. The adjust loop sets this flag
+    # after a failure and clears it on a success; the next frame is then
+    # searched everywhere instead of near a position it has left.
+    blind = bool(getattr(session, "_blind_next_solve", False))
+    if blind:
+        ra_hint = dec_hint = None
 
     try:
         await _apply_solve_filter(hub, cfg.get("filter"))
@@ -908,20 +956,138 @@ async def _capture_and_solve(hub: Any, solver: Any, session: Any = None):
         # would be the exact lie this field exists to remove.
         _publish_activity(session, None)
     from ..solve import light as _light
+    settings_key = (cfg.get("exposure_s"), cfg.get("gain"), cfg.get("offset"),
+                    cfg.get("binning"), cfg.get("filter"))
     if not result.success:
+        # Kept, not just replaced by the next frame: the one inspection copy
+        # is overwritten by the very next solve, so a failed frame was gone
+        # before anyone could read it (#1456).
+        await _keep_failed_polar_frame(tmp)
         # Judged for light (#251): a capped optic says "not enough stars" in
         # the words a cloud does, and ``_solve_until_it_works`` would tell the
         # operator to wait for the sky. The verdict is still a DeviceError, so
         # that retry loop is unchanged; its line now says which it is.
-        raise await _light.failed_solve_error(
+        err = await _light.failed_solve_error(
             frame, result, prefix="polar plate solve failed", hub=hub)
+        if not isinstance(err, _light.NoLightError):
+            # ...and against this session's own earlier frames (#1456): "no
+            # solution" in the solver's words, when the frame holds a fraction
+            # of the stars the same settings gave minutes ago, is not about the
+            # solver.
+            words = await _much_less_light_than_before(session, frame,
+                                                       settings_key)
+            if words:
+                bus.log("warning", f"native TPPA: {words}", "polar")
+                raise DeviceError(f"polar plate solve failed: {words}") from err
+        raise err
     _light.clear_no_light(hub)
+    await _remember_polar_frame_light(session, frame, settings_key)
     await _sky_angle.note_solved_rotation(hub, result, source="polar alignment",
                                           context=angle)
 
     h, w = frame.data.shape
     scale = (result.pixel_scale_arcsec or opt.get("image_scale_arcsec_px") or 1.55)
     return frame, result, (float(scale), float(w), float(h))
+
+
+#: Pixels over this many robust sigmas above the sky median count as light from
+#: stars (or a hot pixel, which a comparison of two frames of one camera
+#: cancels).
+_STAR_SIGMAS = 8.0
+#: A session reference must hold at least this many such pixels to be a
+#: reference: a sparse field proves nothing about a frame that has fewer.
+_MIN_REFERENCE_STAR_PIXELS = 200
+#: A failed frame holding under this fraction of the reference's star pixels,
+#: at the same settings, is "far less light", not "a field the solver could
+#: not match". The 2026-12-07 frame held 4 percent of its sibling's.
+_FAR_LESS_LIGHT = 0.25
+#: How many failed polar frames are kept, newest replacing the oldest.
+_FAILED_FRAMES_KEPT = 3
+
+
+def _star_pixels(data: Any) -> tuple[float, int] | None:
+    """``(sky median, pixels over _STAR_SIGMAS robust sigmas)`` of a frame, or
+    None for a frame with no pixels. Blocking: callers use a thread."""
+    import numpy as np
+    a = np.asarray(data).astype(np.float32).ravel()
+    if a.size == 0:
+        return None
+    median = float(np.median(a))
+    sigma = float(np.median(np.abs(a - median))) * 1.4826
+    return median, int((a > median + _STAR_SIGMAS * max(sigma, 1e-3)).sum())
+
+
+async def _remember_polar_frame_light(session: Any, frame: Any,
+                                      settings_key: tuple) -> None:
+    """Keep what a SOLVED frame of this session looked like, for the next
+    failure to be compared with. Best-effort: a reference that cannot be taken
+    is no reference, never a failed solve."""
+    if session is None:
+        return
+    try:
+        got = await asyncio.to_thread(_star_pixels, frame.data)
+        if got is not None:
+            session._polar_light_ref = (settings_key, got[0], got[1])
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - no reference only means no light comparison later; the solve already succeeded
+        pass
+
+
+async def _much_less_light_than_before(session: Any, frame: Any,
+                                       settings_key: tuple) -> str | None:
+    """Words for a failed frame that holds far fewer stars than this session's
+    last SOLVED frame at the same settings, else None (#1456).
+
+    Only the same settings are comparable: another exposure or filter changes
+    the star count by itself. No reference, a reference that is itself sparse,
+    or a frame that cannot be read, is no verdict."""
+    ref = getattr(session, "_polar_light_ref", None)
+    if ref is None or ref[0] != settings_key or ref[2] < _MIN_REFERENCE_STAR_PIXELS:
+        return None
+    try:
+        got = await asyncio.to_thread(_star_pixels, frame.data)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001
+        return None
+    if got is None or got[1] >= _FAR_LESS_LIGHT * ref[2]:
+        return None
+    pct = round(100.0 * got[1] / ref[2])
+    return (f"this frame shows about {pct}% of the stars this session's "
+            f"earlier frames showed at the same settings. Something is in "
+            f"front of the telescope, or the mount is being moved. Keep clear "
+            f"of the telescope and the tripod while it measures.")
+
+
+def _keep_failed_polar_frame_sync(solved_path: Any) -> None:
+    """Copy the polar inspection frame to one of ``_FAILED_FRAMES_KEPT`` slots,
+    taking an empty slot or else the oldest. Blocking; never raises."""
+    import shutil
+    from pathlib import Path
+
+    from ..hub import SOLVE_LATEST_PREFIX
+    try:
+        folder = Path(solved_path).parent
+        source = folder / f"{SOLVE_LATEST_PREFIX}polar.fits"
+        if not source.is_file():
+            return
+        slots = [folder / f"failed-polar-{n}.fits"
+                 for n in range(_FAILED_FRAMES_KEPT)]
+        free = [p for p in slots if not p.exists()]
+        target = free[0] if free else min(slots, key=lambda p: p.stat().st_mtime)
+        shutil.copyfile(source, target)
+    except Exception:  # noqa: BLE001 - an inspection copy is never worth a run
+        pass
+
+
+async def _keep_failed_polar_frame(solved_path: Any) -> None:
+    try:
+        await asyncio.to_thread(_keep_failed_polar_frame_sync, solved_path)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - the kept copy is an inspection aid; the failed solve is reported either way
+        pass
 
 
 async def _pier_side(tel: Any) -> str | None:
@@ -1440,7 +1606,143 @@ def _refuse_if_it_did_not_arrive(previous: dict, result: Any,
 _AXIS_MOVED_DEC_BEND_DEG = 0.75
 
 
-def _refuse_if_the_axis_moved(solves: list[dict]) -> None:
+#: A declination move this large, commanded by the driver on one goto leg,
+#: counts as "the driver itself moved the axis" in the refusal's words
+#: (#1457). A goto that holds the declination commands +0.0'.
+_DRIVER_DEC_MOVE_ARCMIN = 1.0
+
+_CAMERA_BUSY = re.compile(r"camera is busy \(([^)]*)\)")
+
+
+@dataclass
+class _ArcEvidence:
+    """What the server SAW about one measuring arc besides the three solves.
+
+    The circle check sees three declinations and nothing else, which is why its
+    refusal could name no cause (#1457: it listed three at once, which is the
+    same as naming none). The server holds more than the check does, and each
+    thing here is a fact it observed, not a guess: the labels of the other
+    exposures it ran into, the declination moves the driver itself commanded
+    on a goto arc, and the mount's own belief at every point (the half of the
+    data the circle fit throws away, see ``polar/rigid.py``)."""
+    #: Labels of other exposures this arc's frames were refused for, in the
+    #: order first seen ("capture light").
+    camera_held_by: list = field(default_factory=list)
+    #: Declination moves the driver commanded on a goto leg, arcminutes, one
+    #: per leg. Empty on a mount that turns its RA axis alone.
+    dec_moves_arcmin: list = field(default_factory=list)
+    #: The rigid-fit input, one dict per point that had a believed position.
+    points: list = field(default_factory=list)
+
+    def note_failure(self, exc: BaseException) -> None:
+        """Record who held the camera when a frame was refused for it."""
+        m = _CAMERA_BUSY.search(str(exc))
+        if m and m.group(1) not in self.camera_held_by:
+            self.camera_held_by.append(m.group(1))
+
+    def note_point(self, solve: dict, believed: tuple | None,
+                   pinned_dec: float | None, index: int) -> None:
+        """Record point ``index``: its solve, the mount's belief, and (on a
+        goto arc, ``pinned_dec`` not None, for the two points a leg follows)
+        the declination move the next goto will command."""
+        if believed is None:
+            return
+        self.points.append({
+            "solved_ra_hours": solve["ra_hours"],
+            "solved_dec_deg": solve["dec_deg"],
+            "mount_ra_hours": believed[0],
+            "mount_dec_deg": believed[1],
+            "timestamp_unix_s": solve["timestamp_unix_s"]})
+        if pinned_dec is not None and index < 2:
+            self.dec_moves_arcmin.append((float(pinned_dec) - believed[1]) * 60.0)
+
+    def driver_moved_declination(self) -> float | None:
+        """The largest declination move the driver commanded, in arcminutes,
+        when it is big enough to be the explanation; else None."""
+        big = [m for m in self.dec_moves_arcmin
+               if abs(m) >= _DRIVER_DEC_MOVE_ARCMIN]
+        return max(big, key=abs) if big else None
+
+
+def _note_axis_moved_refusals(session: Any, value: int | None) -> int:
+    """Read the count of consecutive circle-check refusals kept on the session
+    (it outlives a run: ``hub.polar`` is one object), add one when ``value`` is
+    None, or set it. A bare test session without the slot reads 0."""
+    if session is None:
+        return 0
+    if value is None:
+        value = int(getattr(session, "_axis_moved_refusals", 0)) + 1
+    try:
+        session._axis_moved_refusals = value
+    except Exception:  # noqa: BLE001 - a frozen test double is not a refusal
+        pass
+    return value
+
+
+def _other_users_of_the_rig(hub: Any, evidence: _ArcEvidence | None
+                            ) -> list[tuple[str, str]]:
+    """``(what the server saw, what to stop)`` for everything else on the mount
+    or the camera during this arc. Each entry is something the server READ:
+    the run's task, the guider's lane, a camera refusal it was handed. Nothing
+    is inferred."""
+    found: list[tuple[str, str]] = []
+    eng = getattr(hub, "engine", None)
+    try:
+        run_live = bool(eng is not None and getattr(eng, "running", False))
+    except Exception:  # noqa: BLE001
+        run_live = False
+    if run_live:
+        name = None
+        state = getattr(eng, "state", None)
+        if isinstance(state, dict) and isinstance(state.get("target"), str):
+            name = state["target"].strip() or None
+        found.append((f"a run is using the mount and the camera"
+                      f"{f' ({name})' if name else ''}", "the run"))
+    lanes: set = set()
+    try:
+        getter = getattr(hub, "busy_lanes", None)
+        lanes = set(getter()) if callable(getter) else set()
+    except Exception:  # noqa: BLE001
+        lanes = set()
+    if lanes & {"guide", "dither"}:
+        found.append(("the guider is guiding", "guiding"))
+    if evidence is not None and evidence.camera_held_by and not run_live:
+        held = ", ".join(evidence.camera_held_by)
+        found.append((f"something else was using the camera ({held})",
+                      "that exposure"))
+    return found
+
+
+def _coarse_axis_words(fit: Any) -> str:
+    """The rigid fit as one operator sentence, or '' when it has nothing to
+    say. On-sky degrees to the nearest degree, in words, with the misfit: no
+    azimuth figure of the tool, and no total, so the sentence can sit beside
+    the tool's own numbers without giving the site away."""
+    if fit is None:
+        return ""
+    parts = []
+    if fit.east_deg is not None:
+        n = max(1, round(abs(fit.east_deg)))
+        side = "east" if fit.east_deg > 0 else "west"
+        turn = "west" if fit.east_deg > 0 else "east"
+        parts.append(f"about {n} degree{'s' if n != 1 else ''} {side} of the "
+                     f"pole, so the mount needs to turn {turn} in azimuth")
+    if fit.high_deg is not None:
+        n = max(1, round(abs(fit.high_deg)))
+        side = "above" if fit.high_deg > 0 else "below"
+        move = "lowered" if fit.high_deg > 0 else "raised"
+        parts.append(f"about {n} degree{'s' if n != 1 else ''} {side} the "
+                     f"pole, so the altitude needs to be {move}")
+    if not parts:
+        return ""
+    return ("A rough reading from the mount's own positions puts the polar "
+            f"axis {' and '.join(parts)}. This is a coarse figure: the points "
+            f"disagree with it by {fit.residual_arcmin:.0f} arcminutes.")
+
+
+def _refuse_if_the_axis_moved(solves: list[dict],
+                              evidence: _ArcEvidence | None = None, *,
+                              session: Any = None, hub: Any = None) -> None:
     """Refuse a measuring arc whose three points do not lie on ONE cone.
 
     The three points are pure RA rotations of a rigid axis: the solved Dec may
@@ -1449,17 +1751,27 @@ def _refuse_if_the_axis_moved(solves: list[dict]) -> None:
     :data:`_AXIS_MOVED_DEC_BEND_DEG`). A bend past that means the geometry the
     fit assumes was not the geometry that happened: the mount not arriving in
     declination where it was sent, a cable or tripod leg settling, an alt/az
-    adjustment made mid-run. Three points determine the fit exactly, so nothing
-    downstream can notice — this is the only place the wreck is visible.
+    adjustment made mid-run, something else using the mount. Three points
+    determine the fit exactly, so nothing downstream can notice — this is the
+    only place the wreck is visible.
 
-    THE MESSAGE STATES THE OBSERVATION, NEVER A DIAGNOSIS. It used to open with
-    "the mount's axis moved while it was being measured" and close by telling the
-    operator to leave the bolts alone — and on 2026-08-06/07 it fired run after
-    run on a rig nobody had touched, because the DRIVER was commanding the
-    declination motion itself (see :func:`_rotate_in_ra`). A refusal that names a
-    cause it cannot know sends the one person who could have diagnosed it looking
-    at the wrong thing, and there is no evidence here that distinguishes the
-    causes: this check sees three declinations and nothing else."""
+    TWO CHANNELS, SPLIT BY WHO READS THEM (#1457). The figures (the two
+    declination steps, the bend) go to the LOG line, where the person
+    diagnosing reads them. The text the operator sees at the mount, the
+    refusal's message, says what happened in plain words and then what to do.
+    It used to be 95 words of geometry and three guessed causes, ending in a
+    verdict on the mount that would have been false on the night it was read.
+
+    A CAUSE IS NAMED ONLY WHERE THE SERVER HOLDS THE EVIDENCE. The original
+    text named one ("the axis moved, leave the bolts alone") and was wrong for
+    two nights, 2026-08-06/07, when the DRIVER was commanding the declination
+    axis. Listing every candidate was the next version and is the same as
+    naming none. The rule that survives both: observation, and a cause only for
+    a thing the server read: another user of the rig (``_other_users_of_the_rig``),
+    a declination move this driver commanded (``_ArcEvidence``), the same
+    refusal twice running. With none of those it says only that the telescope
+    moved and what to do, plus the coarse answer the mount's own positions
+    give (``polar/rigid.py``, #1449) when they give one."""
     if len(solves) < 3:
         return
     d1 = float(solves[1]["dec_deg"]) - float(solves[0]["dec_deg"])
@@ -1467,16 +1779,48 @@ def _refuse_if_the_axis_moved(solves: list[dict]) -> None:
     bend = abs(d2 - d1)
     if bend <= _AXIS_MOVED_DEC_BEND_DEG:
         return
+    count = _note_axis_moved_refusals(session, None)
+    others = _other_users_of_the_rig(hub, evidence)
+    driver_move = None if evidence is None else evidence.driver_moved_declination()
+    bus.log("warning",
+            f"native TPPA: measurement refused, the three measurement points "
+            f"do not lie on one circle: declination stepped {d1 * 60:+.1f}' "
+            f"then {d2 * 60:+.1f}' across two equal RA rotations, a bend of "
+            f"{bend * 60:.0f}' that no fixed axis can produce. Refusal "
+            f"{count} in a row; other users of the rig seen: "
+            f"{'; '.join(w for w, _ in others) or 'none'}; declination moved "
+            f"by the driver: "
+            f"{'no' if driver_move is None else f'{driver_move:+.1f} arcmin'}",
+            "polar")
+    opener = "Measurement thrown out: "
+    if others:
+        what = "; ".join(w for w, _ in others)
+        stop = " and ".join(a for _, a in others)
+        raise DeviceError(
+            f"{opener}{what}. The telescope moved between the three frames, "
+            f"so the number would have been wrong. Stop {stop}, then start "
+            f"the alignment again.")
+    if driver_move is not None:
+        raise DeviceError(
+            f"{opener}this mount cannot turn its RA axis on its own, so each "
+            f"leg of the arc is a goto, and the goto moved the declination "
+            f"axis by itself. Starting again will not change that. The "
+            f"figures are in the log under 'native TPPA'.")
+    coarse = ""
+    if evidence is not None and hub is not None:
+        try:
+            lat, lon = _site_coords(hub)
+            coarse = _coarse_axis_words(
+                fit_rigid_mount(evidence.points, lat, lon))
+        except Exception:  # noqa: BLE001 - a coarse answer is a bonus
+            coarse = ""
+    said = ("The same measurement was thrown out last time too. "
+            if count >= 2 else "")
     raise DeviceError(
-        f"the three measurement points do not lie on one circle: declination "
-        f"stepped {d1 * 60:+.1f}' then {d2 * 60:+.1f}' across two equal RA "
-        f"rotations, a bend of {bend * 60:.0f}' that no fixed axis can produce, "
-        f"so the fit would have reported the wreck as a confident number. "
-        f"Nothing has been reported. That bend can come from the mount not "
-        f"arriving in declination where it was sent, from a cable or a tripod "
-        f"leg settling, or from an alt/az adjustment made during the measuring "
-        f"arc. Run the alignment again — if it repeats, the mount is not "
-        f"holding declination across gotos.")
+        f"{opener}the telescope moved between the three frames, so the number "
+        f"would have been wrong. {said}{coarse}{' ' if coarse else ''}"
+        f"Press Start Alignment again and keep your hands off the mount until "
+        f"it says 'adjust the mount'.")
 
 
 #: How far the rotation MEASURED about the fitted axis, between two consecutive
@@ -1828,7 +2172,7 @@ def _refuse_low_arc(hub: Any, result: Any, step_hours: float) -> None:
 
 
 async def _log_measurement(hub: Any, tel: Any, index: int, result: Any,
-                           frame: Any) -> None:
+                           frame: Any) -> tuple[float, float] | None:
     """Record what a measurement point actually was — from BOTH witnesses.
 
     The fit consumes three solved positions and publishes one number. Until this
@@ -1853,11 +2197,14 @@ async def _log_measurement(hub: Any, tel: Any, index: int, result: Any,
     mount that will not answer a position query must not abort a measurement
     that already SUCCEEDED — losing the diagnostic is a far smaller loss than
     losing the alignment it was describing."""
+    believed: tuple[float, float] | None = None
     try:
         m_ra, m_dec = await tel.get_position()
         claimed = ("the mount would not say where it is"
                    if m_ra is None or m_dec is None else
                    f"mount says RA {float(m_ra):.4f}h Dec {float(m_dec):+.3f}°")
+        if m_ra is not None and m_dec is not None:
+            believed = (float(m_ra), float(m_dec))
     except Exception:  # noqa: BLE001 — see above
         claimed = "the mount would not say where it is"
     try:
@@ -1870,6 +2217,9 @@ async def _log_measurement(hub: Any, tel: Any, index: int, result: Any,
                 f"{claimed}", "polar", site_derived=True)
     except Exception:  # noqa: BLE001 — see above; a log line is never worth a run
         pass
+    # What the mount BELIEVED, handed back for the coarse axis fit (#1449): the
+    # half of the data the circle fit throws away.
+    return believed
 
 
 def _reject_implausible_fit(err: dict, hub: Any) -> None:
@@ -1927,6 +2277,55 @@ def _log_pa_spread(err: dict) -> None:
             "before turning a bolt", "polar")
 
 
+#: Consecutive failed live updates after which the panel says that a fresh
+#: measurement is the way back. A live update is one exposure and one solve, so
+#: ten is well under a minute on this rig's settings and long enough that the
+#: operator has plainly lost the number.
+_STALE_REMEASURE_AFTER = 10
+
+
+#: Seconds between two logged live updates that show the same knob words.
+_LIVE_LOG_EVERY_S = 30.0
+
+
+def _live_update_is_due_in_the_log(session: Any, err: dict,
+                                   stale_updates: int) -> bool:
+    """Should this SUCCESSFUL live update get a log line? Yes after a failure,
+    when the knob words differ from the last logged one, or when
+    ``_LIVE_LOG_EVERY_S`` have passed since the last logged one. The state
+    lives on the session; one without the slot logs every update."""
+    words = (err.get("az_direction"), err.get("alt_direction"))
+    now = time.monotonic()
+    last = getattr(session, "_live_log_last", None)
+    due = (bool(stale_updates) or last is None or last[0] != words
+           or now - last[1] >= _LIVE_LOG_EVERY_S)
+    if due:
+        try:
+            session._live_log_last = (words, now)
+        except Exception:  # noqa: BLE001 - a session that refuses the slot just logs every update
+            pass
+    return due
+
+
+def _live_log_reset(session: Any) -> None:
+    """A new adjust phase starts with nothing logged, so its first update is."""
+    try:
+        session._live_log_last = None
+    except Exception:  # noqa: BLE001 - a session that refuses the slot just logs every update
+        pass
+
+
+def _set_blind_next_solve(session: Any, blind: bool) -> None:
+    """Tell the next ``_capture_and_solve`` whether to leave out the position
+    hint. A session without the slot (a bare test double) ignores it."""
+    if session is None:
+        return
+    try:
+        session._blind_next_solve = bool(blind)
+    except Exception:  # noqa: BLE001 - a session that refuses the slot simply never solves blind
+        pass
+
+
 def _publish_stale(session: Any, stale_updates: int) -> None:
     """Tell the panel how far behind the displayed number is, AS IT HAPPENS.
 
@@ -1936,17 +2335,34 @@ def _publish_stale(session: Any, stale_updates: int) -> None:
     that had quietly stopped answering the bolts, which is the one thing an
     adjust phase must never do: the whole interaction is "turn, watch it move".
 
+    The number's AGE is said too (#1456), in seconds, taken from the session's
+    own ``reading_ts`` (stamped whenever a number was published), and past
+    ``_STALE_REMEASURE_AFTER`` failures the text names the way back: a fresh
+    measurement. "N measurement(s) did not solve" said only the first half.
+
     Deliberately its own publish rather than a field on ``_publish_error``: a
     failed update has no new error to publish, and inventing one to carry the
     staleness would republish a stale reading as though it were fresh.
 
     ``0`` is published on recovery, so the warning clears itself."""
+    if not stale_updates:
+        session._publish(state="running", source="native", phase="adjusting",
+                         point_index=2, progress=0.85,
+                         message="adjust the mount", stale_updates=0,
+                         stale_age_s=None)
+        return
+    ts = getattr(session, "state", {}).get("reading_ts") if isinstance(
+        getattr(session, "state", None), dict) else None
+    age = None if ts is None else max(0, round(time.time() - float(ts)))
+    text = f"not updating — {stale_updates} measurement(s) did not solve"
+    if age is not None:
+        text += f"; the number shown is {age} s old"
+    if stale_updates >= _STALE_REMEASURE_AFTER:
+        text += (". Stop, then press Start Alignment for a fresh "
+                 "three-point measurement")
     session._publish(state="running", source="native", phase="adjusting",
-                     point_index=2, progress=0.85,
-                     message=("adjust the mount" if not stale_updates else
-                              f"not updating — {stale_updates} measurement(s) "
-                              f"did not solve"),
-                     stale_updates=stale_updates)
+                     point_index=2, progress=0.85, message=text,
+                     stale_updates=stale_updates, stale_age_s=age)
 
 
 def _publish_error(session: Any, err: dict, *, phase: str, point_index: int,

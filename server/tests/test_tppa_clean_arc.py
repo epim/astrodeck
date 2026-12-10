@@ -654,7 +654,8 @@ async def test_the_guard_refuses_the_goto_arc_it_cannot_measure(sim_hub):
     fit = await _first_fit(h)
     assert fit.get("state") == "error", fit
     assert ("did not turn by what the mount was told to turn" in fit["message"]
-            or "do not lie on one circle" in fit["message"]), fit["message"]
+            or fit["message"].startswith("Measurement thrown out")), \
+        fit["message"]
 
 
 @pytest.mark.native
