@@ -37,6 +37,7 @@ from astropy.io import fits
 
 import astrodeck.hub as hub_module
 from astrodeck.calibration.library import CalibrationLibrary
+from astrodeck.devices.base import DeviceError
 from astrodeck.hub import Hub
 from astrodeck.rotation import sky_to_mechanical
 from astrodeck.sequence import engine as engine_module
@@ -59,6 +60,12 @@ async def sim_hub(tmp_path, monkeypatch):
     monkeypatch.setattr(hub_module, "CAPTURE_DIR", tmp_path)
     monkeypatch.setattr(hub_module.config_store.cfg().safety,
                         "solar_avoidance", False)
+    # The stage's Sun gate (#1220) reads the site and the Sun: a made-up site
+    # and a dark sky, so no case depends on the hour the suite runs at.
+    import astrodeck.site_gate as site_gate
+    monkeypatch.setattr(site_gate, "site_lat_lon", lambda _site: (10.0, 20.0))
+    monkeypatch.setattr(engine_module.schedule, "sun_altitude",
+                        lambda _lat, _lon, _t: -20.0)
     h = Hub()
     await h.connect_sim()
     yield h
@@ -78,6 +85,22 @@ def _calibrate(hub, monkeypatch, *, sign=1, offset=ANCHOR_OFFSET) -> None:
         "mechanical_deg": ANCHOR_MECH, "rotator_before_deg": None,
         "offset_deg": offset}, raising=False)
     monkeypatch.setattr(hub, "_rotator_sky_sign", sign, raising=False)
+
+
+def _calibration_cannot_run(hub, monkeypatch) -> None:
+    """The stage's own calibration of an unknown anchor (#1220) finds no sky
+    to solve: the goto's centring measures nothing and both hub calibrations
+    raise, as a solve of a bright twilight does. Leaves the premise of a refusal case, a rotator the stage cannot
+    name an angle on."""
+    async def no_sky(*a, **kw):
+        raise DeviceError("plate solve failed: no stars found")
+
+    async def goto(ra, dec, **kw):
+        return {}
+
+    monkeypatch.setattr(hub, "goto_and_center", goto)
+    monkeypatch.setattr(hub, "ensure_rotator_ready", no_sky)
+    monkeypatch.setattr(hub, "sync_rotator_to_sky", no_sky)
 
 
 def _panel(i: int, sky: float | None, filters=("L", "R")) -> Target:
@@ -242,15 +265,18 @@ async def test_it_refuses_rather_than_shoot_at_an_angle_it_cannot_name(
         monkeypatch.setattr(sim_hub, "_rotation_trusted", False)
     elif why == "sign unknown":
         monkeypatch.setattr(sim_hub, "_rotator_sky_sign", None)
+        _calibration_cannot_run(sim_hub, monkeypatch)
     else:
         monkeypatch.setattr(sim_hub, "last_sky_angle", None, raising=False)
+        _calibration_cannot_run(sim_hub, monkeypatch)
     lines = _log_spy(monkeypatch)
     _, w = await _run(sim_hub, _plan([10.0, 100.0]), monkeypatch)
     assert w.flats == [], w.flats
     assert w.scheduled == 1
     assert sim_hub.devices["rotator"].moves == []
     said = [m for lv, m in lines
-            if lv == "warning" and "DUSK FLATS" in m and "rotator" in m]
+            if lv == "warning" and "DUSK FLATS: no flats are shot" in m
+            and "rotator" in m]
     assert len(said) == 1, lines
 
 

@@ -621,6 +621,19 @@ FLAT_RESOLVE_EVERY = 5
 #: ``MOVE_TIMEOUT_S`` (180 s). Past it the stage ends as any other failure of
 #: it does, and the night goes on to its lights.
 DUSK_FLATS_ROTATE_TIMEOUT_S = 400.0
+#: The most the DUSK FLATS stage gives the rotator preflight it runs when the
+#: sky anchor is unknown (#1220): the sign calibration and the follow test are
+#: two solves each (83 s apiece, by the arithmetic at
+#: ``ROTATOR_SELF_TEST_TIMEOUT_S``) and a small known step each, 352 s, and
+#: 480 leaves two minutes over. A device await like every other, so an expiry
+#: is a safety abort (`_bounded`), as the first-target self-test's is.
+DUSK_FLATS_ANCHOR_TIMEOUT_S = 480.0
+#: The Sun's altitude, in degrees, above which the DUSK FLATS stage does not
+#: try to calibrate the rotator against the sky (#1220): the sky is too bright
+#: for a short plate-solve exposure to find stars, and the attempt would cost a
+#: slew and a failed solve for nothing. The owner's ruling. The figure is
+#: never said in a log line.
+DUSK_FLATS_ANCHOR_SUN_MAX_DEG = -8.0
 #: What `SequenceEngine._dusk_flats` returns, from every exit, and the word the
 #: stage's canvas node then reads (#1231). The stage reports its own failures
 #: without raising, so only its own return can tell "nothing was owed" from "it
@@ -17750,6 +17763,138 @@ class SequenceEngine:
             bins.setdefault(rotator_bin(mech, width), mech)
         return list(bins.values()), ""
 
+    def _dusk_flats_anchor_wanted(self):
+        """The plan's first light target that names a sky angle when the
+        stage will need the rotator's sky anchor and does not have it, else
+        None (#1220).
+
+        The conditions are the ones `_dusk_flat_angles` refuses on for want of
+        a MEASUREMENT: the plan names angles, a rotator is connected and has
+        not failed its self-test (a failure is an answer, not a gap, and the
+        stage refuses on it as it did), and either its sign was never learned
+        or its calibration anchor is unknown. The anchor lives in process
+        memory only (`Hub._rotator_sync_anchor` reads the newest sky-angle
+        record), so a server restarted since the last solve has none, and a
+        fresh process reaches this stage before any solve has happened."""
+        plan, hub = self.plan, self.hub
+        first = next((t for t in (plan.targets if plan else ())
+                      if not t.calibration and t.rotation_deg is not None),
+                     None)
+        rot = hub.devices.get("rotator")
+        if first is None or rot is None or not getattr(rot, "connected", False):
+            return None
+        if hub._rotation_trusted is False:
+            return None
+        anchor_mech, _offset = hub._rotator_sync_anchor(rot, math.nan)
+        if hub._rotator_sky_sign is not None and not math.isnan(anchor_mech):
+            return None
+        return first
+
+    def _dusk_flats_sky_too_bright(self) -> bool:
+        """Is the Sun above ``DUSK_FLATS_ANCHOR_SUN_MAX_DEG``? False when no
+        site is saved, since the Sun cannot be placed and the attempt is then
+        the one thing that can find out."""
+        from ..site_gate import site_lat_lon
+        latlon = site_lat_lon(self.hub.site)
+        if latlon is None:
+            return False
+        return (schedule.sun_altitude(*latlon, time.time())
+                > DUSK_FLATS_ANCHOR_SUN_MAX_DEG)
+
+    async def _dusk_flats_establish_anchor(self, first) -> None:
+        """Calibrate the rotator against the sky, so the stage can name the
+        mechanical angle of each panel (#1220, option 1 of the issue; nothing
+        is persisted, the anchor stays in process memory).
+
+        Runs the calibrations the first-target setup and the TEST ROTATOR
+        button run, asking only for what the stage still lacks. Every solve of
+        the imaging camera calibrates the rotator
+        (`sky_angle.note_solved_rotation`), so the goto's centring solve may
+        leave the anchor on its own. Then ``Hub.ensure_rotator_ready`` (the
+        sign, and the follow test, D-05) while the sign is unlearned, or the
+        anchor is unknown and the follow test unmeasured (its solves leave the
+        anchor), then ``Hub.sync_rotator_to_sky`` when the anchor is still
+        unknown and the follow test has not failed.
+
+        THE MOUNT GOES FIRST to the first panel's field, centred once and
+        without an angle, as `_ensure_rotator_self_test` puts it there, since
+        a solve needs a field and the mount is wherever the last night left
+        it. The sky stage slews to its own flat spot afterwards, as it did.
+
+        IT CAN FAIL AND THE STAGE GOES ON. Twilight may be too bright to
+        solve, the camera may not see the sky, the mount may be halted: each
+        is said in words and returns, and `_dusk_flat_angles` then refuses
+        exactly as it did before this ran, so the night goes on without flats
+        and says why. A cancel, a ``SafetyAbort`` and a bound that fired
+        (`_bounded`) propagate: nothing may carry on past a timeout as if the
+        rotator had been calibrated. The position-unknown refusal of the goto
+        ends the run, as it does at every other goto.
+
+        NOT WHILE THE SKY IS TOO BRIGHT: with the Sun above
+        ``DUSK_FLATS_ANCHOR_SUN_MAX_DEG`` it says so and returns before the
+        mount moves. The panel method puts no mount position of its own on
+        the stage (its frames are shot through the cover wherever the tube
+        points: `_run_calibration` never slews), so there is none to return
+        the mount to after the calibration."""
+        hub = self.hub
+        ready = getattr(hub, "ensure_rotator_ready", None)
+        sync = getattr(hub, "sync_rotator_to_sky", None)
+        if not callable(ready) or not callable(sync):
+            return
+        if self._dusk_flats_sky_too_bright():
+            # Flagged: the moment of this line is the Sun crossing a known
+            # altitude, which is the site. No figure is said.
+            bus.log("warning",
+                    "DUSK FLATS: the rotator has not been calibrated against "
+                    "the sky and the sky is too bright to solve yet, so no "
+                    "calibration is attempted; the stage goes on as it "
+                    "would without one", "sequence", site_derived=True)
+            return
+        bus.log("info",
+                "DUSK FLATS: the plan's panels name rotator angles and this "
+                "rotator has not been calibrated against the sky since the "
+                "server started, so it is calibrated now, before the flats, "
+                "from a plate solve at the first panel's field: the flats "
+                "must be shot at the angles the lights will use", "sequence")
+        try:
+            tel = hub.devices.get("telescope")
+            if tel is not None and getattr(tel, "connected", True):
+                self._note_centring_begins()
+                placed = await _bounded(
+                    hub.goto_and_center(
+                        first.ra_hours, first.dec_deg, rotation_deg=None,
+                        **{**self._centring_kwargs(first), "max_attempts": 1}),
+                    GOTO_TIMEOUT_S,
+                    f"goto+center {first.name} for the rotator calibration")
+                await self._stop_if_centring_refused_unknown(
+                    placed, first, "the rotator calibration before the "
+                                   "dusk flats")
+                if isinstance(placed, dict) and placed.get("aborted"):
+                    raise DeviceError("the mount was stopped on its way to "
+                                      "the first panel's field")
+            rot = hub.devices["rotator"]
+
+            def anchorless() -> bool:
+                return math.isnan(hub._rotator_sync_anchor(rot, math.nan)[0])
+
+            # The goto's own centring solve is an imaging-camera solve, so it
+            # may already have calibrated the rotator: ask only for what the
+            # stage still lacks.
+            if hub._rotator_sky_sign is None or (
+                    anchorless() and hub._rotation_trusted is None):
+                await _bounded(ready(), DUSK_FLATS_ANCHOR_TIMEOUT_S,
+                               "rotator preflight for the dusk flats")
+            if hub._rotation_trusted is not False and anchorless():
+                await _bounded(sync(), ROTATOR_SELF_TEST_TIMEOUT_S,
+                               "rotator sync for the dusk flats")
+        except (SafetyAbort, asyncio.CancelledError):
+            raise
+        except Exception as e:           # noqa: BLE001 - said, then as before
+            bus.log("warning",
+                    f"DUSK FLATS: the rotator could not be calibrated against "
+                    f"the sky ({e}); the stage goes on as it would without "
+                    f"a calibration", "sequence")
+
     async def _dusk_flats_turn_rotator(self, mech: float) -> None:
         """Turn the rotator to the mechanical angle ``mech``, one-sided like
         every other rotator move (#526), bounded by
@@ -17996,7 +18141,10 @@ class SequenceEngine:
         every distinct panel angle (`_dusk_flat_angles`) and shoots the filters
         there; the frames carry the angle as ROTMECH. Where the angles cannot
         be named it shoots none and says so. With no rotator, or a plan with
-        no angle, there is one set, at the angle the rotator is at.
+        no angle, there is one set, at the angle the rotator is at. A rotator
+        with no sky anchor yet (a restarted server has none, #1220) is
+        calibrated first (`_dusk_flats_establish_anchor`); where that cannot
+        run it says why and the stage refuses as above.
 
         WITHOUT A FLAT SOURCE (the panel method) it says so once and the night
         goes on. A failed stage never stops the night, as the day darks do
@@ -18087,6 +18235,13 @@ class SequenceEngine:
             for name in missing:
                 bus.log("warning", f"DUSK FLATS: filter '{name}' is not in "
                                    f"the wheel - no flats for it", "sequence")
+            # THE ROTATOR'S SKY ANCHOR IS MEMORY ONLY (#1220): a server
+            # restarted since the last solve has none, and this stage runs
+            # before the night's first light. Establish it here, once, rather
+            # than shoot none of the angle-keyed flats.
+            wanted = self._dusk_flats_anchor_wanted()
+            if wanted is not None:
+                await self._dusk_flats_establish_anchor(wanted)
             angles, refusal = self._dusk_flat_angles()
             if refusal:
                 bus.log("warning", f"DUSK FLATS: no flats are shot, because "
