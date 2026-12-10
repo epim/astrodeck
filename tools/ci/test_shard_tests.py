@@ -534,6 +534,35 @@ class WorkflowRatchetTests(unittest.TestCase):
         self.assertEqual(len(audit), 1)
         self.assertEqual(str(audit[0]["if"]).strip(), "matrix.shard == 1")
 
+    def failure_step(self):
+        steps = [s for s in self.job["steps"] if "dmesg" in str(s.get("run", ""))]
+        self.assertEqual(len(steps), 1, "exactly one step reads the kernel log (#1485)")
+        return steps[0]
+
+    def test_a_failed_shard_prints_the_kernel_log_so_a_killed_worker_names_its_cause(self):
+        # An xdist worker that dies with "node down: Not properly terminated" leaves no
+        # Python traceback (#1278, #1485): an OOM kill is in the kernel log and nowhere else.
+        step = self.failure_step()
+        self.assertEqual(str(step["if"]).strip(), "failure()")
+        script = step["run"]
+        self.assertRegex(script, r"dmesg[^\n]*\|\s*tail -50")
+        self.assertIn("journalctl -k", script)
+        self.assertIn("free -m", script)
+
+    def test_the_kernel_log_step_tolerates_a_runner_that_refuses_it_and_fails_nothing_itself(self):
+        script = self.failure_step()["run"]
+        self.assertIn("|| true", script)
+        self.assertTrue(script.rstrip().endswith("exit 0"), script)
+
+    def test_the_kernel_log_step_runs_after_pytest_and_before_the_audit(self):
+        names = [s.get("name", "") for s in self.job["steps"]]
+        step_name = self.failure_step()["name"]
+        self.assertGreater(names.index(step_name), names.index("pytest"))
+        self.assertLess(names.index(step_name), names.index("pip-audit (fail on a vulnerable dependency)"))
+
+    def test_the_pytest_step_dumps_stacks_of_a_hung_worker(self):
+        self.assertIn("-o faulthandler_timeout=300", self.steps["pytest"]["run"])
+
     def test_each_shard_keeps_its_own_duration_list_on_main(self):
         keep = self.steps["Keep the whole duration list (main only)"]
         self.assertIn("refs/heads/main", keep["if"])
