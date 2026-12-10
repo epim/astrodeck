@@ -167,11 +167,12 @@ class _Watch:
             self.reconnects.append(name)
             return await real_role(name)
 
-        async def gate():
-            # The watchdog's own measure, read without tripping it.
+        async def gate(**kw):
+            # The watchdog's own measure, read without tripping it. The hold's
+            # own pass asks the gate with ``check_silence=False`` (#1430).
             self.idle_at_gate.append(_CLOCK.time() - eng._last_frame_at)
             self.bound_at_gate.append(_silent_bound(eng))
-            return await real_gate()
+            return await real_gate(**kw)
 
         monkeypatch.setattr(hub, "reconnect_role", role)
         monkeypatch.setattr(eng, "_reconnect_gate", gate)

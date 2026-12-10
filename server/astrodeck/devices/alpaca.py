@@ -679,6 +679,26 @@ class AlpacaCamera(_AlpacaDevice, Camera):
     async def expose(self, seconds: float, gain: int, offset: int, binning: int = 1,
                      light: bool = True, save: bool = False,
                      target: str = "") -> CameraFrame:
+        """One exposure; a transport failure leaves as ONE ``DeviceError``.
+
+        ``_get``, ``_put`` and the image download measure ``connected`` false
+        on a ``httpx.TransportError`` and re-raise it unchanged (their callers
+        and tests rely on the raw type), but this is the boundary the sequence
+        engine's in-exposure heal reads: it catches ``DeviceError`` and asks
+        whether the camera now reads dropped (#16). A raw httpx error passed it
+        and ended the run in the generic arm with the heal never asked (#1429).
+        The words are the type's name and the camera's, never the driver's or
+        the transport's text; the cause rides ``__cause__``."""
+        try:
+            return await self._expose(seconds, gain, offset, binning, light,
+                                      save, target)
+        except httpx.TransportError as e:
+            raise DeviceError(
+                f"{self.name}: the Alpaca server stopped answering during the "
+                f"exposure ({type(e).__name__})") from e
+
+    async def _expose(self, seconds: float, gain: int, offset: int, binning: int,
+                      light: bool, save: bool, target: str) -> CameraFrame:
         if self.max_gain:
             await self._put("gain", Gain=gain)
         try:

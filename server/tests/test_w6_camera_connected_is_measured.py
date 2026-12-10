@@ -269,8 +269,10 @@ async def test_alpaca_transport_failure_measures_connected_false():
     cam.connected = True
     assert cam.connected is True, "precondition"
 
-    with pytest.raises(httpx.ConnectError):
+    # One DeviceError out of ``expose`` (#1429), the transport failure its cause.
+    with pytest.raises(DeviceError) as info:
         await cam.expose(0.01, 100, 30, binning=1)
+    assert isinstance(info.value.__cause__, httpx.ConnectError)
 
     assert cam.connected is False
 

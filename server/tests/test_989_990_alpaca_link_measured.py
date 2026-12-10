@@ -243,8 +243,11 @@ async def test_an_exposure_whose_download_finds_no_server_measures_false(failure
 
     cam = _camera_that_has_read_its_sensor(await _device("camera", handler))
     try:
-        with pytest.raises(failure):
+        # ONE DeviceError out of ``expose`` (#1429), the transport failure as
+        # its cause: the engine's in-exposure heal reads that type.
+        with pytest.raises(DeviceError) as info:
             await cam.expose(0.01, 100, 30, binning=1)
+        assert isinstance(info.value.__cause__, failure)
         assert cam.connected is False
         assert cam._exposing is False
     finally:
