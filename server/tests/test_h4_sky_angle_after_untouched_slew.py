@@ -191,9 +191,6 @@ async def test_two_unrotated_targets_give_two_rows(group_hub, monkeypatch):
         {"exposed_at": gotos["B"], "target": "B", "pier_side": "west",
          "mechanical_deg": MECH, "pa_deg": 278.5,
          "source": "plate solve + sync"}], rows
-    again = SessionReporter.attach_existing(night.engine.reporter.id)
-    kept = [dict(r) for r in again.build().sky_angles] if again else None
-    assert kept == rows, f"a re-attached report lost its sky angles: {kept}"
 
 
 async def test_control_a_slew_that_turned_the_rotator_adds_no_row(

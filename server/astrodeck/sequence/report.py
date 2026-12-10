@@ -25,9 +25,10 @@ Persistence model (resolves the "second blocking full-file rewrite" critique):
 * :meth:`finalize` stamps ``ended_at`` + ``end_reason`` and writes one last time,
   on the caller's thread; a retry of that write runs on a thread of its own
   (#477).
-* :meth:`attach_existing` re-hydrates a reporter from disk. It is a tested
-  helper with no production caller today: a crash-resume starts a new report
-  (the session's ``nights`` list gains one), it does not append to the old one.
+* A crash-resume starts a NEW report (the session's ``nights`` list gains
+  one); it never appends to the old one, and nothing re-hydrates a reporter
+  from disk (``attach_existing`` had no production caller and was removed,
+  #1357).
 
 The header is recomputed from the frame list every snapshot, so a report loaded
 mid-run is always internally consistent.
@@ -1447,48 +1448,6 @@ class SessionReporter:
                     f"summary, so each was read in full once and summarised "
                     f"for the next Tonight read", "report")
         return out
-
-    @staticmethod
-    def attach_existing(report_id: str) -> "SessionReporter | None":
-        """Re-hydrate a reporter from a persisted report so a crash-resume keeps
-        appending to the same file (C2-5). Returns ``None`` if it's gone."""
-        rep = SessionReporter.load(report_id)
-        if rep is None:
-            return None
-        r = SessionReporter.__new__(SessionReporter)
-        r.id = rep.id
-        r.plan_name = rep.plan_name
-        r.started_at = rep.started_at
-        r._frames = list(rep.frames)
-        # Seed cumulative totals from the persisted header (the TRUE totals),
-        # not by re-deriving over rep.frames — those may have been downsampled.
-        r._totals = _Totals.from_report(rep)
-        r._safety = list(rep.safety_events)
-        r._ended_at = rep.ended_at
-        r._end_reason = rep.end_reason
-        # With the reason, so a re-attached report never shows a reason beside
-        # another ending's cause.
-        r._end_cause = rep.end_cause
-        r._window_end = rep.window_end
-        # RESTORED FROM DISK, not left empty and not re-resolved. This is a
-        # crash-resume appending to the SAME night's file, and the settings that
-        # night ran under are the ones already recorded in it - re-resolving
-        # would silently rewrite history with whatever Settings says now.
-        # `__new__` skips __init__, so every private field has to be set here;
-        # this one was the reminder of that.
-        r._policy = dict(getattr(rep, "policy", {}) or {})
-        # The night's sky angles so far, for the same reason (#526 part 3): a
-        # crash-resume appends to them, and one that started the list empty
-        # would write the night's first half out of the file at its first
-        # snapshot.
-        r._sky_angles = [dict(x) for x in getattr(rep, "sky_angles", []) or []]
-        r._lock = asyncio.Lock()
-        r._persist_lock = threading.Lock()
-        r._built = 0
-        r._written = 0
-        r._final_retry = None
-        r._pending = set()
-        return r
 
     @staticmethod
     def trends(report: SessionReport, max_points: int = 200) -> dict[str, list]:
