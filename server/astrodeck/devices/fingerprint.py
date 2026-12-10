@@ -420,7 +420,7 @@ def _write(path: Path, fields: dict) -> None:
             started = time.monotonic()
             outcome = "took"
             try:
-                write_json_atomic(path, {
+                payload = {
                     # _last_pos, not the argument: a focuser that has dropped
                     # off the bus reports None, and writing that would blank
                     # the one number the next boot has to compare against — an
@@ -431,7 +431,17 @@ def _write(path: Path, fields: dict) -> None:
                     # note on _write_lock.
                     "focuser_position": _last_pos,
                     **fields,
-                }, backup=False)
+                }
+                # An unchanged file is not rewritten (#1447). A parked rig
+                # reports the same six numbers all night, and each rewrite is
+                # a temp file, an fsync of it and of the directory and a
+                # rename: on the rig that is the disk cost that showed up
+                # beside the event-loop stalls. The comparison is against
+                # the file itself, never a remembered copy, so a file that was
+                # deleted, truncated or replaced is written again.
+                if read_json_or(path, None) == payload:
+                    return
+                write_json_atomic(path, payload, backup=False)
             except Exception:
                 outcome = "failed after"
                 raise

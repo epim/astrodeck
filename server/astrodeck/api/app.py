@@ -9878,7 +9878,14 @@ def create_app(*, bind_host: str | None = None,
             return _spawn("goto", hub.goto_and_center(body.ra_hours, body.dec_deg,
                                                        rotation_deg=body.rotation_deg))
 
-        return _spawn("goto", _plain_goto(body.ra_hours, body.dec_deg))
+        started = _spawn("goto", _plain_goto(body.ra_hours, body.dec_deg))
+        # From this 200 the status frame says the mount is slewing, until the
+        # goto task ends (the driver's slew returns once the mount has settled
+        # or raised): the driver itself says so only after its own first
+        # commands, several serial round trips later (#1462). No await between
+        # the spawn and this line.
+        hub.note_plain_goto(hub._busy.get("goto"))
+        return started
 
     @app.post("/api/mount/nudge",
               dependencies=[Depends(require(CAP_CONTROL_MOUNT))])

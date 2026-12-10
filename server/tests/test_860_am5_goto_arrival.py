@@ -455,9 +455,9 @@ async def test_an_unknown_goto_code_stays_out_of_the_reason(fixed_env):
 
     NAMED MUTANT M15 "code in the reason" (``reason=_goto_refusal_reason(
     reply)`` -> ``reason=words``): RED, the no-digit assertion (the reason
-    holds "(code e3)").
+    holds "(code e99)").
     """
-    fl, tel = await _tel(None, ms="e3")
+    fl, tel = await _tel(None, ms="e99")
 
     with pytest.raises(GotoRefused) as info:
         await tel.slew(T_RA, T_DEC)
@@ -465,7 +465,7 @@ async def test_an_unknown_goto_code_stays_out_of_the_reason(fixed_env):
     e = info.value
     assert e.reason == am5.GOTO_UNKNOWN_REFUSAL_REASON
     assert not re.search(r"\d", e.reason), e.reason
-    assert "code e3" in str(e)
+    assert "code e99" in str(e)
 
 
 async def test_a_link_failure_on_the_goto_is_not_resent_and_halts(

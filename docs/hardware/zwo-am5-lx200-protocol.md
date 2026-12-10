@@ -119,10 +119,14 @@ The post-restart re-centre asked for NGC 604 at **~9 degrees altitude** and `:MS
 the identical goto succeeded later the same night once the target had risen. That is the
 AM5's own horizon/altitude limit refusing the destination — not AstroDeck's safety floor,
 which had already passed it. **The rest of the `eN` table is UNVERIFIED**: ZWO publishes no
-e-code list, and `e14` and `e6` are the only two this project has seen on the wire, so the
-driver (`_GOTO_REFUSALS` in `server/astrodeck/devices/backends/zwo_am5.py`) puts words to
-those two and says only "altitude, meridian or park limits are the usual reasons" for any
-other code. Do not add a meaning here without a capture to back it.
+e-code list. The INDIGO driver (`asi_error_string`) reads e1 to e13 as parameter out of range, format
+error, mount not initialized, mount is moving, target below the horizon, below the altitude limit, time
+and location not set, meridian reached, target on the other side of the meridian, altitude inverted,
+sync near the pole refused, sync too far from the current position, target above the altitude limit.
+The driver (`_GOTO_REFUSALS` in `server/astrodeck/devices/backends/zwo_am5.py`) uses those words, each
+marked "as the INDIGO driver reads it" unless this rig confirmed it (e6 and e14). e11 and e12 were seen
+on syncs and fit the table; e3 came twice but not as "not initialized": both times a second command
+was on the wire. A sync refused with e12 says its limit lies between 3.9 and 6.7 degrees.
 
 **`e11#` = seen in answer to `:CM#` (sync) at the HOME position (bench, 2026-10-08,
 fw 1.8.8).** Every sync sent with the tube at home was refused: all but one answered

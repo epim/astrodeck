@@ -1372,12 +1372,12 @@ async def test_an_unevidenced_goto_code_still_gets_a_sentence(fixed_env):
     the honest generic reading rather than an invented meaning."""
     s = _connect_script()
     s["Sr11:00:00"] = "1"; s["Sd+45*00:00"] = "1"
-    s["MS"] = "e3"
+    s["MS"] = "e99"
     fl, tel = await _connected_tel(s)
     with pytest.raises(DeviceError) as exc:
         await tel.slew(11.0, 45.0)
     msg = str(exc.value)
-    assert "code e3" in msg, msg
+    assert "code e99" in msg, msg
     assert "limits" in msg, msg
 
 
@@ -1591,12 +1591,12 @@ async def test_e14_is_a_sync_refused_with_the_parked_words(fixed_env, gps,
 
 
 async def test_an_unknown_error_code_is_quoted_without_a_meaning(fixed_env):
-    fl, tel = await _model_tel(pos=(9.5, 20.0), cm_reply="e3", moves=False)
+    fl, tel = await _model_tel(pos=(9.5, 20.0), cm_reply="e99", moves=False)
 
     with pytest.raises(SyncRefused) as exc:
         await tel.sync(_T_RA, _T_DEC)
 
-    assert exc.value.code == "e3"
+    assert exc.value.code == "e99"
     assert "no meaning is known" in exc.value.reason, exc.value.reason
 
 
