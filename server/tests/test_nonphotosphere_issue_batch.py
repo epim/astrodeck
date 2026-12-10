@@ -120,7 +120,8 @@ async def test_cloud_probe_keeps_science_settings_without_saving(exposure):
     target = Target(name="Synthetic field", ra_hours=1, dec_deg=20)
     await eng._cloud_probe(target)
     assert calls == [((float(exposure), 125, 30, 2),
-                     {"save": False, "target": "Synthetic field", "frame_type": "Light"})]
+                     {"save": False, "target": "Synthetic field", "frame_type": "Light",
+                      "probe": True})]
     assert eng._frames_done == 0
 
 
