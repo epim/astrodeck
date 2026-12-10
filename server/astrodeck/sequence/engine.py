@@ -11915,6 +11915,20 @@ class SequenceEngine:
         raise PositionUnknownStop(POSITION_UNKNOWN_STOP)
 
     @staticmethod
+    def _goto_short_and_unsolved(res) -> bool:
+        """A centring whose goto stopped short (``goto_not_arrived``) and
+        whose solve of the field where it stopped failed (``solve_failed``),
+        and which is no stop of anyone's (#1483): not the aborted shape (an
+        operator STOP, a safety halt, an unknown position), and no sync the
+        mount would not take."""
+        return (isinstance(res, dict) and bool(res.get("solve_failed"))
+                and bool(res.get("goto_not_arrived"))
+                and not res.get("aborted") and not res.get("centered")
+                and not res.get("position_unknown")
+                and not res.get("sync_refused")
+                and not res.get("sync_unverified"))
+
+    @staticmethod
     def _centring_unsolved(res) -> bool:
         """A centring whose solve failed (``solve_failed``): the hub then
         fell back to a raw GoTo, which on a desynced mount is no motion at
@@ -22534,6 +22548,10 @@ class SequenceEngine:
            ``CENTRING_NO_LIGHT`` only if that hold ends unsolved (ruling R2).
         4. Good evidence clears the unverified mark and re-bases the pointing
            re-check (`_note_centring_evidence`).
+        5. A GOTO THAT STOPPED SHORT WHOSE FIELD DID NOT SOLVE (#1483) is
+           sent once more, as this call's second attempt and not a new
+           budget, before the target is stopped for a mount that "did not
+           reach the target". A second such result stops it as before.
 
         The goto keeps setup's exact call shape (``goto_and_center(ra, dec,
         rotation_deg=..., **self._centring_kwargs(target))``), the target's
@@ -22586,6 +22604,26 @@ class SequenceEngine:
             self._record_sky_angle(target, since=t0, commanded=commanded,
                                    result=res, rec=self._sky_angle_now())
             sync_check(res)
+            if attempt == 1 and self._goto_short_and_unsolved(res):
+                # THE GOTO STOPPED SHORT AND THE SOLVE WHERE IT STOPPED FAILED
+                # (#1483). One failed solve of a field the mount never
+                # reached says nothing about the sky, so the goto is sent
+                # once more and the field centred again, BEFORE the stop
+                # below reads the missing figure as a mount that cannot get
+                # there. It is attempt 2 of this one re-centre, not a new
+                # budget: a second miss stops the target as it always did.
+                # The dawn / stop boundary and the safety gate are asked
+                # again first, as a hold for light asks them before a retry;
+                # the position gate is the top of the loop's.
+                self._enforce_stop_boundary(target)      # may raise StopTarget
+                await self._safety_gate(context="slew", target=target)
+                bus.log("warning",
+                        f"{name}: {where}: the goto stopped short and the "
+                        f"field there did not solve; sending the goto once "
+                        f"more", "sequence")
+                self._set_state(
+                    detail="re-centring: sending the goto once more")
+                continue
             self._stop_if_centring_missed(res, target, where)
             self._stop_if_angle_not_reached(res, target, where, since=t0,
                                             commanded=commanded)
