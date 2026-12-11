@@ -53,7 +53,8 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from ..aio import reap
-from ..devices.base import Camera, DeviceError, Telescope
+from ..devices.base import (Camera, DeviceError, GuideStarNotFound,
+                            Telescope)
 from .. import tracking_probe
 from ..events import bus, night_key
 from ..providers import NATIVE_AVAILABLE
@@ -1003,6 +1004,10 @@ class NativeGuider(Guider):
         # contract). ``_reacquire`` counts consecutive star_lost frames.
         self._active = False
         self._lost = False
+        #: The last loop ended because its star was lost and not found again
+        #: (not a camera fault): the start's own error is then a
+        #: ``GuideStarNotFound`` (#1488).
+        self._star_lost_fatal = False
         self._reacquire = 0
         self._fault_frames = 0
         # WP-15 (#135) ORCHESTRATOR RULING: True for the span between a
@@ -1457,6 +1462,7 @@ class NativeGuider(Guider):
                 self._reopen_armed = True
                 self._camera_reopened = False
                 self._lost = False
+                self._star_lost_fatal = False
                 self._reacquire = 0
                 self._fault_frames = 0
                 self._settle_open = False
@@ -1616,7 +1622,7 @@ class NativeGuider(Guider):
                             stars, _meta = _native.guide_star_find(frame.data)
                             stars = stars_without_trails(stars)
                             if not stars:
-                                raise DeviceError(
+                                raise GuideStarNotFound(
                                     "native guider: no guide star found — cannot "
                                     "start guiding")
                             # Strip the image_scale_arcsec SIDECAR key (fix round
@@ -1859,7 +1865,7 @@ class NativeGuider(Guider):
             stars, _meta = _native.guide_star_find(frame.data)
             stars = stars_without_trails(stars)
             if not stars:
-                raise DeviceError(
+                raise GuideStarNotFound(
                     "native guider: no guide star found — cannot calibrate")
             x0, y0 = float(stars[0]["x"]), float(stars[0]["y"])
             self._engine.begin_calibration(x0, y0)
@@ -1989,7 +1995,7 @@ class NativeGuider(Guider):
                                          "starless": starless,
                                          "walk": walk[-160:]})
                     if stalled > _CAL_STARLESS_S:
-                        raise DeviceError(
+                        raise GuideStarNotFound(
                             "native guider: lost the calibration star — "
                             + self._cal_evidence(cal_steps, walk, starless,
                                                  last_leg, last_dir)
@@ -2948,6 +2954,10 @@ class NativeGuider(Guider):
             await self._end_failed_start(task)
             if user_stopped:
                 self._abort_if_stopped("while the calibration was being checked")
+            # A loop that died because its star was lost for good is the guide
+            # camera seeing no star (#1488): its own type, same words.
+            if getattr(self, "_star_lost_fatal", False):
+                raise GuideStarNotFound(PROBATION_LOOP_DIED_MSG)
             raise DeviceError(PROBATION_LOOP_DIED_MSG)
         bus.log("info", L_CONTINUES, "guide")
 
@@ -3250,6 +3260,7 @@ class NativeGuider(Guider):
                         "native guider: guide star not reacquired — stopping",
                         "guide")
                 self._lost = True
+                self._star_lost_fatal = True
                 self._active = False
                 self._stop.set()
             return

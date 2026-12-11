@@ -51,7 +51,8 @@ from .. import (capture_geometry, naming, site_horizon, tracking_probe,
                 rotator_watch as _rotator_watch)
 from ..devices.cameras.adapter import CameraGone
 from ..devices.base import (DeviceError, DomePolicy, DomeShutterState,
-                            GotoNotArrived, PierSide, SyncRefused, SyncUnverified,
+                            GotoNotArrived, GuideStarNotFound, PierSide,
+                            SyncRefused, SyncUnverified,
                             is_present, position_known_for_motion,
                             quotable_sync_reply, rig_position_known)
 from ..mount_offset import (POSITION_UNKNOWN_MOTION_DETAIL,
@@ -172,6 +173,18 @@ PAUSE_GUARD_TICK_S = SAFETY_PAUSE_POLL_S
 # short enough that a clearing sky is noticed within a couple of minutes, long
 # enough that a two-hour hold costs sixty exposures rather than a thousand.
 CLOUD_PROBE_EVERY_S = 120.0
+
+#: #1488: the operator-facing words when the guide camera finds no star while
+#: the main camera sees a clear sky full of them (a guide-scope lens cap on,
+#: a dewed or blocked guide scope). Owner-chosen wording, used verbatim.
+GUIDE_SCOPE_OBSTRUCTED_MSG = ("Guide scope obstructed. Main camera sees stars, "
+                              "but the guide scope can't see anything")
+#: Guiding attempts in a row (starts and recoveries) that found or held no
+#: star before the message above is raised.
+GUIDE_NOSTAR_ATTEMPTS = 2
+#: The main camera's sky verdict counts as "in the same window" for at most
+#: this long: a ten-minute retry cadence puts two or three attempts inside it.
+GUIDE_OBSTRUCTED_SKY_MAX_AGE_S = 1800.0
 # Probes use the interrupted science exposure so cloud measurements remain
 # comparable. They are unsaved and do not advance science frame numbering.
 # Consecutive CLEAR probes before the run goes back to work. The frame-level
@@ -2028,6 +2041,7 @@ class SequenceEngine:
         #: (`_sky_closed_before_recovery`): an unsolved re-centre after it is
         #: the pointing's fault, not the sky's (ruling R2).
         self._pre_recovery_saw_stars: bool = False
+        self._reset_guide_obstruction_tracking()
         #: #849: the pause stood the guider down, so the frame loop's next
         #: `_maybe_recover_guiding` restarts it (uncharged); and where the
         #: mount was when it did, for a target that will not re-centre.
@@ -3212,6 +3226,7 @@ class SequenceEngine:
         self._fire_state = {}
         self._clouds = CloudState()
         self._holding_for_clear = False
+        self._reset_guide_obstruction_tracking()
         # The step a probe copies is THIS run's own (#711): it was set per frame
         # and never cleared, so a run on an engine that had run before probed in
         # its first frames through the previous run's exposure, gain and binning.
@@ -13266,6 +13281,7 @@ class SequenceEngine:
                     raise
                 except Exception as e:
                     self._say_lane(target, "guide", "failed")
+                    self._note_guide_start_failed(e)
                     if defers:
                         raise PanelDeferred("guiding did not start",
                                             kind="guide_start",
@@ -13304,6 +13320,7 @@ class SequenceEngine:
                     # the hop's own setup.
                     self._hop_guide_started = True
                     self._guide_ran_this_hop = True
+                    self._note_guide_started()
                     self._say_lane(target, "guide", "done")
                     if member is not None:
                         # A guider that starts is not dead, so a group that
@@ -19709,6 +19726,8 @@ class SequenceEngine:
         # night that produced the #72 issue this bound exists for.
         if guided:
             self._guiding_recoveries = 0
+            if not getattr(target, "calibration", False):
+                self._reset_guide_obstruction()
         # ledger append + atomic session save replaces the retired resume-file
         # _persist (same per-frame write cost — sessions spec §3).
         self._record_session_frame(target, step, info, auto_accepted=accepted,
@@ -21775,6 +21794,8 @@ class SequenceEngine:
             self._pre_recovery_blind = True
             return False
         cloudy, _score, reason = got
+        if cloudy:
+            self._note_guide_sky_verdict(clear=False, saw_stars=False)
         if not cloudy:
             stars = info.get("stars")
             self._pre_recovery_blind = not (
@@ -21790,6 +21811,9 @@ class SequenceEngine:
             bus.log("info",
                     f"{why}: the sky reads {said}; recovering guiding",
                     "sequence")
+            self._note_guide_sky_verdict(
+                clear=True, saw_stars=self._pre_recovery_saw_stars)
+            self._maybe_raise_guide_scope_obstructed()
             return False
         await self._hold_for_clear(
             f"{why}, and a fresh frame through a broadband filter says the "
@@ -21822,6 +21846,89 @@ class SequenceEngine:
                     f"{getattr(target, 'name', 'this target')}", "sequence")
             raise StopTarget(why)
 
+    def _reset_guide_obstruction_tracking(self) -> None:
+        """A run's (and the engine's) clean slate for the #1488 detector."""
+        #: Guiding attempts in a row that found or held no star.
+        self._guide_nostar_streak = 0
+        #: A start returned and its star has not been lost since: the next
+        #: ``phase == "lost"`` is a NEW failure to hold, not the echo of a
+        #: start failure already counted.
+        self._guide_start_ok_pending = False
+        #: The main camera's latest sky verdict: ``(clear, saw_stars,
+        #: monotonic)``, None until one is read.
+        self._guide_sky_verdict: tuple[bool, bool, float] | None = None
+        #: The message was raised for this episode (once per episode).
+        self._guide_obstructed_alerted = False
+
+    def _note_guide_sky_verdict(self, *, clear: bool, saw_stars: bool) -> None:
+        self._guide_sky_verdict = (bool(clear), bool(saw_stars),
+                                   time.monotonic())
+
+    def _note_guide_started(self) -> None:
+        """A guiding start returned. It is NOT a reset: a start that reuses a
+        calibration returns at once and loses its star seconds later (#1488),
+        so only a banked guided frame ends an episode."""
+        self._guide_start_ok_pending = True
+
+    def _note_guide_start_failed(self, exc: BaseException) -> None:
+        """A guiding start (or restart) raised. A no-star failure, told by its
+        type (`GuideStarNotFound`), extends the run of them; any other failure
+        (a bad calibration, a refusal, a timeout) ends it, so the message
+        never names a guide scope for a fault that is not one."""
+        self._guide_start_ok_pending = False
+        if isinstance(exc, GuideStarNotFound):
+            self._guide_nostar_streak += 1
+            self._maybe_raise_guide_scope_obstructed()
+        else:
+            self._guide_nostar_streak = 0
+
+    def _note_guide_star_lost(self) -> None:
+        """Called with the guider inactive. Counts a guider that STARTED and
+        then lost its star for good (``phase == "lost"``), once per start."""
+        if not self._guide_start_ok_pending:
+            return
+        if self._guider_phase() == "lost":
+            self._guide_start_ok_pending = False
+            self._guide_nostar_streak += 1
+            self._maybe_raise_guide_scope_obstructed()
+
+    def _maybe_raise_guide_scope_obstructed(self) -> bool:
+        """Raise the #1488 operator alert once per episode: guiding has found
+        or held no star on `GUIDE_NOSTAR_ATTEMPTS` attempts in a row while the
+        main camera's most recent sky verdict (within
+        `GUIDE_OBSTRUCTED_SKY_MAX_AGE_S`) is clear AND counted stars. A
+        cloudy or unreadable sky leaves the cloud paths as they were.
+
+        Logged at error on the bus (the alert dispatcher pages it) and put in
+        the run state as ``guide_scope_obstructed`` (and the detail line), so
+        the status the UI reads carries it. The run keeps retrying. Returns
+        True when it raised."""
+        if (self._guide_obstructed_alerted
+                or self._guide_nostar_streak < GUIDE_NOSTAR_ATTEMPTS):
+            return False
+        verdict = self._guide_sky_verdict
+        if verdict is None:
+            return False
+        clear, saw_stars, at = verdict
+        if not (clear and saw_stars):
+            return False
+        if time.monotonic() - at > GUIDE_OBSTRUCTED_SKY_MAX_AGE_S:
+            return False
+        self._guide_obstructed_alerted = True
+        bus.log("error", GUIDE_SCOPE_OBSTRUCTED_MSG, "sequence")
+        self._set_state(
+            detail=GUIDE_SCOPE_OBSTRUCTED_MSG,
+            guide_scope_obstructed={"message": GUIDE_SCOPE_OBSTRUCTED_MSG,
+                                    "failures": self._guide_nostar_streak})
+        return True
+
+    def _reset_guide_obstruction(self) -> None:
+        """Guiding held (a guided frame banked): the episode is over."""
+        self._guide_nostar_streak = 0
+        self._guide_obstructed_alerted = False
+        if self.state.pop("guide_scope_obstructed", None) is not None:
+            self._set_state()
+
     async def _maybe_recover_guiding(self, target=None) -> None:
         # #849 (RULING R1): a pause stood the guider down (`_checkpoint`), so
         # this, the first recovery point after the frame loop's gates, gives
@@ -21840,6 +21947,10 @@ class SequenceEngine:
                 return
         except Exception:
             return
+        # A guider that started and then lost its star for good is a failure
+        # to HOLD a star (#1488): one more in the run of no-star attempts.
+        if not resumed:
+            self._note_guide_star_lost()
         # THE SKY BEFORE ANYTHING IS SPENT (#621), and before the bound below
         # as well as before the attempt is charged: a lost star under cloud
         # is not an attempt, and with the attempts already spent the bound's
@@ -22117,6 +22228,7 @@ class SequenceEngine:
                         "sequence")
             else:
                 bus.log("warning", f"guiding recovery failed: {e}", "sequence")
+            self._note_guide_start_failed(e)
             # A CALIBRATION THAT FOUND NO STAR is the one thing the reading
             # above could not have seen: the sky may have closed since (#621:
             # "the last 14 frame(s) found no star" was cloud). Asked again,
@@ -22139,6 +22251,7 @@ class SequenceEngine:
                     self._recovery_recentres[charged_key] = max(
                         0, self._recovery_recentres.get(charged_key, 0) - 1)
             return
+        self._note_guide_started()
         self._guide_ran_this_hop = True
         self._guide_unsettled = True
         # ...and do not hand control back until the guider has stopped pulsing.
@@ -22335,6 +22448,7 @@ class SequenceEngine:
             bus.log("warning",
                     f"guiding restart after the recalibration failed: {e}",
                     "sequence")
+            self._note_guide_start_failed(e)
             return
         self._guide_ran_this_hop = True
         self._guide_unsettled = True
@@ -22483,6 +22597,7 @@ class SequenceEngine:
             bus.log("warning",
                     f"guiding restart after the hold failed: {e}",
                     "sequence")
+            self._note_guide_start_failed(e)
             # The calibration found no star: ask the sky once more, as
             # `_maybe_recover_guiding`'s tail does, so the next attempt is
             # not spent against cloud that closed while this one ran (#621).

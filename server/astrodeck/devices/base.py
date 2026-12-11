@@ -27,6 +27,17 @@ class DeviceError(RuntimeError):
     """Raised when a device call fails. Message is user-presentable."""
 
 
+class GuideStarNotFound(DeviceError):
+    """A guider could not find or hold a guide star: its frames showed none.
+
+    Its own type so the layers above (the sequence engine's "guide scope
+    obstructed" detector, #1488) can tell "the guide camera sees no star" from
+    every other way a guider fails to start (a bad calibration geometry, the
+    mount refusing pulses, a timeout) WITHOUT matching on message text. The
+    message stays user-presentable and unchanged from the plain ``DeviceError``
+    it replaces, so every existing handler still applies."""
+
+
 class GotoRefused(DeviceError):
     """A mount answered a goto with a refusal code instead of moving.
 
