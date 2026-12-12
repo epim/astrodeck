@@ -46,12 +46,12 @@ from tests.test_w3_4_scorer import ramped_result
 SHORT_PX = float(min(CAM.width, CAM.height))
 
 #: `gates` of the synthetic main case's ideal result, as on main before this package: adding a gate for any of the
-#: fields above fails the pin below (#1416, #1417).
+#: fields above fails the pin below (#1416, #1417). `false_open_max_deg` (#1492) is the one deliberate addition.
 MAIN_GATE_KEYS = [
     "landmarks_p95_lt_0_5", "landmarks_p99_lt_1", "no_omissions", "no_duplicates", "horizon_p95_lt_1",
     "no_missed_obstructions", "overlay_moving_p95_lt_1", "no_duplicate_frames", "capture_p95_le_1500",
     "every_hold_captured", "coverage_ge_0_95", "overlay_complete", "never_below_profile", "measured_is_honest",
-    "measured_share", "unknown_where_unobservable", "loop_residual_lt_0_25", "focal_err_lt_0_5pct", "north_err_lt_1",
+    "measured_share", "false_open_max_deg", "unknown_where_unobservable", "loop_residual_lt_0_25", "focal_err_lt_0_5pct", "north_err_lt_1",
     "north_sigma_honest", "live_fill_p95_le_1000", "pass",
 ]
 

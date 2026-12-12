@@ -173,6 +173,11 @@ LANDMARK_FOOTPRINT_MARGIN_DEG = 1.5
 #: The scene's own flags, read from ``manifest.grading``.
 GRADING_FLAGS = ("still_pivot", "fully_observable", "daylight",
                  "north_graded", "expect_closure")
+#: #1492, the unsafe direction: no Measured bin may publish a floor more than this many degrees BELOW the truth's highest obstruction over the bin
+#: (a false open: the engine would image into it). Not hedged, not banded: a Measured bin that sits low is an error at any distance from an edge.
+FALSE_OPEN_LIMIT_DEG = 0.5
+#: Larger deficits the per-bin counts of ``false_open`` also report, so a report can say how far the worst bins reach.
+FALSE_OPEN_COUNT_STEPS_DEG = (0.0, 1.0, 2.0)
 #: The gates a ruling may give a limit: the boundary percentile each one reads.
 RULED_PERCENTILE = {"horizon_p95_lt_1": "p95", "measured_is_honest": "p99"}
 #: The ring correction needs at least this much turn to the closing keyframe.
@@ -1359,6 +1364,42 @@ def _truth_bin_boundary(truth: np.ndarray, owner: np.ndarray) -> np.ndarray:
     return boundary
 
 
+def _false_open(truth: np.ndarray, alt: np.ndarray, resolved: np.ndarray, owner: np.ndarray,
+                limit_deg: float = FALSE_OPEN_LIMIT_DEG) -> dict:
+    """#1492: how far below the truth each Measured bin publishes, counted per bin.
+
+    ``truth`` and ``alt`` are on the truth's own azimuths (``alt`` is the
+    published polyline sampled there), ``resolved`` marks the samples whose
+    bin is Measured, ``owner`` maps a sample to its profile bin. A sample's
+    deficit is ``truth - alt``: positive means the published floor is LOWER
+    than the obstruction, which is the unsafe direction. A bin's deficit is
+    the largest of its samples, so a bin with one bad sample is a false-open
+    bin. Only Measured bins count; a bin published closed is not an error
+    however far its traced altitude was from the truth. The gate
+    ``false_open_max_deg`` is ``bins_over_limit == 0``.
+
+    ``max_deg`` is the worst bin's deficit, ``None`` when no bin is Measured,
+    and ``worst_bin`` that bin's index. ``bins`` lists the bins over the
+    limit, so a report can say where.
+    """
+    deficit = np.full(PROFILE_BINS, -np.inf)
+    sample_deficit = truth - alt
+    np.maximum.at(deficit, owner[resolved], sample_deficit[resolved])
+    measured = np.isfinite(deficit)
+    over = measured & (deficit > limit_deg)
+    out = {
+        "limit_deg": limit_deg,
+        "measured_bins": int(measured.sum()),
+        "bins_over_limit": int(over.sum()),
+        "bins": [int(i) for i in np.flatnonzero(over)],
+        "max_deg": float(deficit[measured].max()) if measured.any() else None,
+        "worst_bin": int(np.argmax(np.where(measured, deficit, -np.inf))) if measured.any() else None,
+    }
+    for step_deg in FALSE_OPEN_COUNT_STEPS_DEG:
+        out[f"bins_gt_{step_deg:g}"] = int((measured & (deficit > step_deg)).sum())
+    return out
+
+
 def _score_horizon_v2(reference: dict, parsed: dict, visibility) -> dict:
     """The version 2 boundary: the polyline over Measured bins, and the profile.
 
@@ -1508,6 +1549,7 @@ def _score_horizon_v2(reference: dict, parsed: dict, visibility) -> dict:
         "measured_share": share,
         "unknown_where_unobservable": unobservable,
         "false_open_sr": float(np.clip(difference, 0.0, None).sum()),
+        "false_open": _false_open(truth, alt, resolved, owner),
         "false_blocked_sr": float(np.clip(-difference, 0.0, None).sum()),
         "unresolved_sr": float(np.count_nonzero(unresolved_samples) * column_sr),
         "obstacles": obstacles,
@@ -1907,6 +1949,9 @@ def _gates_v2(gates: dict, *, pan: bool, horizon: dict, overlay: dict,
             gates["measured_share"] = (
                 share is not None
                 and (share["share"] is None or share["share"] >= GATE_MEASURED_SHARE))
+        false_open = horizon.get("false_open")
+        if false_open is not None:
+            gates["false_open_max_deg"] = false_open["bins_over_limit"] == 0
         unobservable = horizon["unknown_where_unobservable"]
         if unobservable is not None:
             gates["unknown_where_unobservable"] = unobservable["deep"] == 0

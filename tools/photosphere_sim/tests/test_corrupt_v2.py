@@ -64,10 +64,12 @@ class NewCorruptions(Base):
         (a deficit of exactly 1.0 is not over 1.0) still pass, which is the
         corruption sitting exactly on the gate's own size.
 
+        Since #1492 it also fails `false_open_max_deg` (a degree under the truth is over the 0.5 limit); at 0.5 the limit is not exceeded.
+
         MUTATION: shifting by 0.5 passes `horizon_p95_lt_1`.
         """
         scores, _ = self.corrupted("shift-line-down-1")
-        self.assertEqual(failing(scores), {"horizon_p95_lt_1", "never_below_profile"})
+        self.assertEqual(failing(scores), {"horizon_p95_lt_1", "never_below_profile", "false_open_max_deg"})
         errors = scores["horizon"]["signed_error_deg"]
         self.assertAlmostEqual(errors["median"], -1.0, places=9)
         self.assertAlmostEqual(errors["p95"], 1.0, places=9)
@@ -77,7 +79,7 @@ class NewCorruptions(Base):
     def test_dent_one_bin_fails_never_below_profile(self):
         """One flat bin of ground, two degrees under its profile at both edges.
 
-        The only gate it fails is its own. The dent is a floor of one bin and a
+        It fails its own gate and, since #1492, `false_open_max_deg`: the dented floor is two degrees under the truth. The dent is a floor of one bin and a
         ramp of one bin each side, 15 of the 2880 graded samples, which the
         1 per cent of the p99 does not reach. Three bins are under the profile:
         the dented one and the two whose shared edge it lowered.
@@ -86,12 +88,12 @@ class NewCorruptions(Base):
         two bins' edges only, and the count below becomes 2.
         """
         scores, _ = self.corrupted("dent-one-bin")
-        self.assertEqual(failing(scores), {"never_below_profile"})
+        self.assertEqual(failing(scores), {"never_below_profile", "false_open_max_deg"})
         self.assertEqual(scores["horizon"]["below_profile_bins"], 3)
         self.assertGreater(scores["horizon"]["signed_error_deg"]["max"], 1.9)
         # Named bin: the same dent anywhere.
         scores, _ = self.corrupted("dent-one-bin", key="c-dent-0", bin_index=0, deg=0.5)
-        self.assertEqual(failing(scores), {"never_below_profile"})
+        self.assertEqual(failing(scores), {"never_below_profile"}, "half a degree is exactly the false-open limit, which is not over it")
 
     def test_relabel_unknown_measured_fails_the_unobservable_gate(self):
         """The 120 dark bins are called Measured at their published 90.
@@ -253,7 +255,7 @@ class ExistingCorruptionsOnVersion2(Base):
         self.assertEqual(failing(scores), {
             "north_err_lt_1", "north_sigma_honest", "horizon_p95_lt_1", "measured_is_honest",
             "no_missed_obstructions", "landmarks_p95_lt_0_5", "landmarks_p99_lt_1",
-            "no_omissions", "unknown_where_unobservable"})
+            "no_omissions", "unknown_where_unobservable", "false_open_max_deg"})
         # What does not move: the loop closure is a relative rotation.
         self.assertTrue(scores["gates"]["loop_residual_lt_0_25"])
         self.assertLess(scores["loop"]["residual_deg"], 1e-6)
