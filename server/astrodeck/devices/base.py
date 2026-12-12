@@ -62,6 +62,19 @@ class GotoRefused(DeviceError):
         self.reason = reason
 
 
+class SetParkRefused(DeviceError):
+    """A mount's "set park here" was refused, by the driver before a byte was
+    sent or by the mount's own answer (#1495). Its own type so the route can
+    tell "no, and here is why" (the operator can fix it) from a dead link, and
+    so the reason is fixed words. ``code`` is the mount's reply when it was the
+    mount that refused, else ``""``; ``reason`` is what to tell a person."""
+
+    def __init__(self, message: str, *, code: str = "", reason: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.reason = reason or message
+
+
 class GotoNotArrived(DeviceError):
     """A mount ACCEPTED a goto and did not get there by its own report (#860),
     or the goto command itself was lost on the link, so nobody knows whether
@@ -622,6 +635,13 @@ class Telescope(Device):
     #: work (house rule: no dead controls).
     can_find_home: bool = False
 
+    #: capability flag (#1495) -- set True only by backends whose mount can
+    #: store its CURRENT pose as the park position (``set_park_here``): the ZWO
+    #: AM5 on firmware 1.8.8+ (the mount keeps it in its own flash) and an
+    #: Alpaca mount that says ``CanSetPark``. Gates whether either UI offers
+    #: "Set park here" at all, so a mount that cannot never shows a dead button.
+    can_set_park: bool = False
+
     #: capability flag (GN-09, 2026-09-06) -- set True only by backends whose
     #: unguided tracking cannot hold a sub of ordinary length: a mount with a
     #: harmonic drive and large periodic error. Read by the flow doctor, which
@@ -759,6 +779,23 @@ class Telescope(Device):
         Default: refuse. A mount that cannot home says so rather than silently
         doing nothing."""
         raise DeviceError(f"{self.name} cannot find home")
+
+    async def set_park_here(self) -> dict:
+        """Store the mount's CURRENT pose as its park position (#1495), so
+        every later park (manual, dawn, safety) goes there. NEVER commands
+        motion. Returns a dict with at least ``status`` and ``message``;
+        raises ``SetParkRefused`` with the reason when it will not.
+
+        Default: refuse. A mount that cannot store a park pose says so
+        rather than silently doing nothing."""
+        raise SetParkRefused(
+            f"{self.name} cannot store a park position",
+            reason="this mount cannot store a park position")
+
+    async def park_info(self) -> dict:
+        """What the mount says about its stored park, READ ONLY and moving
+        nothing (#1495). Default: refuse, as ``set_park_here`` does."""
+        raise DeviceError(f"{self.name} has no stored park position to read")
 
     @abstractmethod
     async def get_position(self) -> tuple[float, float]:

@@ -5,6 +5,11 @@ import { api } from "../api";
 import { useStore, useStatus } from "../store";
 import { Panel, Stat, Toggle, IconButton, LockedNote, SegmentedControl } from "../components/ui";
 import { confirmDialog } from "../components/ConfirmDialog";
+import {
+  SET_PARK_CONFIRM_BODY, SET_PARK_CONFIRM_LABEL, SET_PARK_CONFIRM_TITLE,
+  SET_PARK_LABEL_CLASSIC, SET_PARK_MOVING_REASON, SET_PARK_PARKED_REASON,
+  SET_PARK_TITLE, postSetPark, setParkOutcome,
+} from "../lib/setPark";
 import SlewPad from "../components/SlewPad";
 import { Icon } from "../components/icons";
 import { useCanControlMount, useCapability } from "../lib/caps";
@@ -317,6 +322,36 @@ export default function MountView() {
     });
   };
 
+  // SET PARK HERE (#1495): the mount stores its current pose as its park
+  // position, so every later park goes there, the dawn park and the safety
+  // parks included. Offered only to a caller holding BOTH control.mount and
+  // config.safety, on a mount that says it can (`can_set_park`). Out of service,
+  // with the reason in its tooltip, while a request is out, the mount is moving
+  // or it is parked (already at its park pose).
+  const canConfigSafety = useCapability("config.safety");
+  const showSetPark = m?.can_set_park === true && canMount && canConfigSafety;
+  const setParkBlocked = pending !== null || laneBusy || !!m?.slewing || !!m?.parked;
+  const setParkReason = pending !== null
+    ? "A mount command is already on the wire."
+    : (laneBusy || m?.slewing) ? SET_PARK_MOVING_REASON
+      : m?.parked ? SET_PARK_PARKED_REASON : SET_PARK_TITLE;
+  const setParkHere = async (): Promise<void> => {
+    if (setParkBlocked) return;
+    const sure = await confirmDialog({
+      title: SET_PARK_CONFIRM_TITLE,
+      body: SET_PARK_CONFIRM_BODY,
+      tone: "warn",
+      mode: "confirm",
+      confirmLabel: SET_PARK_CONFIRM_LABEL,
+    });
+    if (!sure) return;
+    await act("set_park", async () => {
+      const res = await postSetPark();
+      const { title, detail } = setParkOutcome(res);
+      enqueueToast({ level: "success", title, detail });
+    });
+  };
+
   // Same debounce as the Atlas's CatalogSearch, and it had the same race:
   // `clearTimeout` cancels a debounce that has not fired, but a request already
   // ON THE WIRE still lands and still calls setResults. Over a phone's link to
@@ -546,6 +581,16 @@ export default function MountView() {
                   onClick={() => void runMotion("home", undefined, "/api/mount/home")}
                 >
                   {homing ? "Homing…" : "Home"}
+                </button>
+              )}
+              {showSetPark && (
+                <button className="btn tap min-h-[44px]"
+                  data-testid="mount-set-park"
+                  disabled={setParkBlocked}
+                  aria-busy={pending === "set_park" || undefined}
+                  title={setParkReason}
+                  onClick={() => void setParkHere()}>
+                  {SET_PARK_LABEL_CLASSIC}
                 </button>
               )}
               <button className="btn tap min-h-[44px] text-bad"

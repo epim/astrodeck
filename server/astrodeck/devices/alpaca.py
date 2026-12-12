@@ -35,6 +35,7 @@ from .base import (
     PierSide,
     Rotator,
     SafetyMonitor,
+    SetParkRefused,
     Switch,
     SwitchPort,
     Telescope,
@@ -957,6 +958,13 @@ class AlpacaTelescope(_AlpacaDevice, Telescope):
         except Exception:
             pass
 
+        # Probe CanSetPark ONCE at connect (#1495), for the same reason: the
+        # UI offers "Set park here" only for a mount that says it can.
+        try:
+            self.can_set_park = bool(await self._get("cansetpark"))
+        except Exception:
+            pass
+
         # Probe CanMoveAxis + AxisRates for the PRIMARY (RA) axis ONCE at
         # connect (TPPA clean arc, 2026-09-09) — same rationale again: the
         # polar-alignment driver picks its rotation mechanism before the first
@@ -1096,6 +1104,50 @@ class AlpacaTelescope(_AlpacaDevice, Telescope):
                 # slewing" so we still return rather than hanging to the cap.
                 if not await self.is_slewing():
                     return
+
+    async def set_park_here(self) -> dict:
+        """ASCOM ``SetPark``: the driver stores the mount's current pose as
+        its park position. Never commands motion by itself. Refused, with the
+        reason, when the mount said at connect that it cannot, or while it is
+        slewing or parked (a parked mount is already at its park pose)."""
+        if not self.can_set_park:
+            raise SetParkRefused(
+                f"{self.name}: park position not set: the driver does not "
+                "support SetPark",
+                reason="the driver does not support SetPark")
+        try:
+            moving = bool(await self._get("slewing"))
+            parked = bool(await self._get("atpark"))
+        except Exception as exc:  # noqa: BLE001 - any read failure is a refusal
+            raise SetParkRefused(
+                f"{self.name}: park position not set: the mount's state "
+                f"could not be read ({exc})",
+                reason="the mount's state could not be read") from exc
+        if moving:
+            raise SetParkRefused(
+                f"{self.name}: park position not set: the mount is slewing",
+                reason="the mount is slewing; wait for it to stop")
+        if parked:
+            raise SetParkRefused(
+                f"{self.name}: park position not set: the mount is parked, so "
+                "it is already at its park pose",
+                reason="the mount is parked; unpark it and move the tube to "
+                       "where the park should be")
+        await self._put("setpark")
+        return {"status": "stored", "code": "",
+                "message": "Park position stored by the mount's driver.",
+                "tracking_stopped": False,
+                "readback": {"raw": None, "parsed": None, "verified": False,
+                             "note": "ASCOM offers no read-back of the stored "
+                                     "park position"}}
+
+    async def park_info(self) -> dict:
+        """Read-only: what ASCOM can say about the park (no stored pose)."""
+        try:
+            parked = bool(await self._get("atpark"))
+        except Exception:  # noqa: BLE001 - one field, not the call
+            parked = None
+        return {"can_set_park": bool(self.can_set_park), "parked": parked}
 
     async def park(self) -> None:
         await self._put("park")

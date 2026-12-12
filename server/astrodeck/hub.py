@@ -11505,6 +11505,9 @@ class Hub:
                     # button on this, so a mount with no home sensor never shows
                     # a control that would 400.
                     "can_find_home": getattr(tel, "can_find_home", False),
+                    # "Set park here" (#1495): the clients offer the control
+                    # only for a mount that can store its own park pose.
+                    "can_set_park": bool(getattr(tel, "can_set_park", False)),
                     # HOW FAST THIS MOUNT WILL ACTUALLY SLEW (D-RIG-4), deg/s,
                     # or null when the driver cannot say. The manual-move clamp
                     # prefers it over TOUCH_MAX_RATE_DEG_S, and the slew pad

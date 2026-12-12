@@ -68,6 +68,11 @@ export interface MountStatus {
   /** Mount advertises a home position (Home control, 2026-07-30). Absent on
    *  older servers, so the control is simply not offered there. */
   can_find_home?: boolean;
+  /** The mount can store its current pose as its park position (#1495): the
+   *  AM5 on firmware 1.8.8+, or an Alpaca mount that says CanSetPark. The
+   *  "Set park here" control is offered only when this is true AND the caller
+   *  holds both control.mount and config.safety. Absent on older servers. */
+  can_set_park?: boolean;
   /** Was this pointing CONFIRMED against the sky by a plate solve, or is it the
    *  mount's own model? A raw-GoTo fallback used to be indistinguishable from a
    *  successful centering on screen. */

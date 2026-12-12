@@ -159,7 +159,13 @@ class SerialLink:
         """One write + read on the handle. CALLER HOLDS ``_port_lock``.
 
         Blocking; runs on a worker thread (``request``) or on whatever thread
-        called ``request_sync``. Never on the event loop."""
+        called ``request_sync``. Never on the event loop.
+
+        THE ONE PLACE BYTES ARE WRITTEN, so it is the one place that refuses
+        the commands no caller may send (``lx200.FORBIDDEN_COMMANDS``, #1495).
+        Checked before the handle is touched and outside the ``OSError``
+        handler below, so a refusal is neither a dead link nor retried."""
+        lx200.check_sendable(cmd)
         try:
             self._ser.reset_input_buffer()
             self._ser.write(lx200.build(cmd))

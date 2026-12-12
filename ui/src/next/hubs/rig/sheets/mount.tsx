@@ -74,6 +74,11 @@ import {
   believedPointing, believedRaDec, positionKnown, type Axis, type Dir,
 } from "../../../../lib/slewController";
 import { altTone, fmtAlt, fmtMag } from "../../../../lib/catalogFormat";
+import {
+  SET_PARK_CONFIRM_BODY, SET_PARK_CONFIRM_LABEL, SET_PARK_CONFIRM_TITLE,
+  SET_PARK_LABEL, SET_PARK_MOVING_REASON, SET_PARK_PARKED_REASON, SET_PARK_TITLE,
+  postSetPark, setParkOutcome,
+} from "../../../../lib/setPark";
 import { confirmDialog } from "../../../../components/ConfirmDialog";
 import SlewPad from "../../../../components/SlewPad";
 import GotoStrip from "../../../../components/GotoStrip";
@@ -662,6 +667,37 @@ export function MountSheet(_props: SheetProps): JSX.Element {
     });
   };
 
+  // SET PARK HERE (#1495). Offered only to a caller who holds BOTH caps and
+  // only on a mount that says it can: it changes where every park goes, the
+  // dawn park and the safety parks included, so a control that merely locks
+  // for an operator would advertise a thing they may not do. Locked, with the
+  // reason, while a request is out, a flow owns the mount, the lane is busy,
+  // the mount is moving, or it is parked (already at its park pose).
+  const canConfigSafety = useCapability("config.safety");
+  const showSetPark = m?.can_set_park === true && canMount && canConfigSafety;
+  const setParkReason = firstReason(
+    base.lockedReason, laneGoto.lockedReason,
+    sending ? SENDING_REASON : null,
+    m?.slewing || laneBusy ? SET_PARK_MOVING_REASON : null,
+    m?.parked ? SET_PARK_PARKED_REASON : null,
+    flowExtra,
+  );
+  const setParkHere = async (): Promise<void> => {
+    if (setParkReason) { explain(setParkReason); return; }
+    // ASKED FIRST, in the words of what is written and where it applies.
+    const sure = await confirmDialog({
+      title: SET_PARK_CONFIRM_TITLE,
+      body: SET_PARK_CONFIRM_BODY,
+      tone: "warn", mode: "confirm", confirmLabel: SET_PARK_CONFIRM_LABEL,
+    });
+    if (!sure) return;
+    await act("set_park", async () => {
+      const res = await postSetPark();
+      const { title, detail } = setParkOutcome(res);
+      enqueueToast({ level: "success", title, detail });
+    });
+  };
+
   const pressSolve = () => {
     if (sending || solving) return;
     solveAskedFrom.current = newestSolveLine();
@@ -1010,6 +1046,19 @@ export function MountSheet(_props: SheetProps): JSX.Element {
               data-testid="mount-home"
             >
               {homing ? "HOMING…" : "FIND HOME"}
+            </ActionButton>
+          </span>
+        )}
+        {showSetPark && (
+          <span title={SET_PARK_TITLE}>
+            <ActionButton
+              kind="secondary" full
+              lockedReason={setParkReason} onExplain={explain}
+              busy={sending === "set_park"}
+              onPress={() => void setParkHere()}
+              data-testid="mount-set-park"
+            >
+              {SET_PARK_LABEL}
             </ActionButton>
           </span>
         )}
