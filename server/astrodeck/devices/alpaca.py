@@ -963,6 +963,8 @@ class AlpacaTelescope(_AlpacaDevice, Telescope):
         try:
             self.can_set_park = bool(await self._get("cansetpark"))
         except Exception:
+            # A driver without CanSetPark, or any transport error, leaves the
+            # flag False, so the control stays hidden.
             pass
 
         # Probe CanMoveAxis + AxisRates for the PRIMARY (RA) axis ONCE at

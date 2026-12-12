@@ -53,7 +53,12 @@ def _dispatcher(monkeypatch):
 
     async def send(s, ev):
         sent.append((s.id, ev.type, ev.message))
-        everything.append(repr({k: getattr(ev, k) for k in ev.__slots__}))
+        # Every field the sink was handed EXCEPT the clock: ``ts`` is a float
+        # such as 1797117486.3763187, and the digits "187" in it made the
+        # absence check below fail by chance (#1497). A timestamp carries no
+        # words of the line, so excluding it keeps the withholding meaning.
+        everything.append(repr({k: getattr(ev, k) for k in ev.__slots__
+                                if k != "ts"}))
         return True, None
 
     monkeypatch.setattr(disp, "_send", send)
