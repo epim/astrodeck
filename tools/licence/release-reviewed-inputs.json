@@ -10,15 +10,15 @@
     },
     {
       "path": "native/crates/astro-focus/src/config.rs",
-      "sha256": "acf93140005eb7c9723364837a2a11afc6b335a3edf6c5fcf5c8c9929d034a61",
-      "review": "Read all 40 diff lines: four new FocusConfig fields (max_outer_caps, min_step, spread_extensions, max_unmeasured_tries) with doc comments and zero or one defaults, the sweep-machine knobs of WP 14.6 (#1306, #1369) and WP 17.14 (#1370, #1396); first-party Rust, no data, no dependency change.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "7a1a874679548453c5b39651244488c7c0ae0b4ebc106857f2853f320f2ebcfd",
+      "review": "Read the whole diff: a doc comment on max_unmeasured_tries is reworded to say the cap now bounds three repeated moves (baseline, extension position, validation move); comment text only, from WP-19-D (#1433 #1435 #1444 #1450), no code, data or notice change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "native/crates/astro-focus/src/sweep.rs",
-      "sha256": "62754aa6bca5dd6e66185c445acd7602d6cf1033aca9c0d3c0ad19369db944df",
-      "review": "Read all 657 diff lines: the autofocus sweep state machine gains max_outer_caps (initial pass halves when its outer point cannot be measured, #1396 line), spread_extensions (#1370), max_unmeasured_tries with a new NoMeasurement fail reason, geometry() and stuck() accessors, a capped_geometry helper and about 400 lines of own unit tests driven by synthetic hyperbolas; first-party Rust, no copied code or external data (comments say behaviour matches NINA order but no NINA code is present).",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "4f8e20a4c8d443af787d2b8c931d7abf8a97bb39e6de709008120b979b342f56",
+      "review": "Read all 253 diff lines: the focus sweep state machine now bounds the unmeasured baseline and validation moves with max_unmeasured_tries via new awaiting_a_measurement and give_up_unmeasured helpers, plus seven new unit tests (WP-19-D, #1433 #1435 #1444 #1450); pure first-party Rust, no data or dependency change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "native/crates/astro-focus/tests/sweep_scenarios.rs",
@@ -39,6 +39,12 @@
       "reviewed_revision": "7ad2deba67ff012fe07d3a99a8dbf689338bc3a4"
     },
     {
+      "path": "native/crates/astro-guide/src/select.rs",
+      "sha256": "74fa9b6e5f2cfa9c7e759beeafcfd065119f1b22577ea9f26d8b81952d8bdb69",
+      "review": "Read the whole diff: adds a trail_mask rule (a straight line of six or more bright candidates is a satellite or aircraft trail) and makes select_primary skip trail candidates in all three passes, with five constants and four unit tests on synthetic points; first-party guide code from W20 WP-20.4 (#1473), no outside source.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "native/crates/astro-guide/src/types.rs",
       "sha256": "e44c95696d54bdf2b98db3cc7c8e27561314026a721ec01f99ac3c274cad449b",
       "review": "Read the complete diff from b3ce0f1b: adds the StarShape struct (flux, hfd) with its doc comment, the type engine.rs publishes (#1083, #1085). First-party Rust."
@@ -50,9 +56,9 @@
     },
     {
       "path": "native/crates/astrodeck-native/src/lib.rs",
-      "sha256": "68579959185fb976e1b6177b13d01cc23aaa0647ae7e3fca1342d935ba63ca50",
-      "review": "Read all 48 diff lines: the PyO3 binding passes the four new focus config fields (max_outer_caps, min_step, spread_extensions, max_unmeasured_tries), adds the no_measurement fail label, a geometry() method and a detail string carrying the stuck position and try count; first-party glue for the sweep.rs change (#1396, #1370), nothing foreign.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "9dc4d8828ccb3f7268ce2d35ece30b0cb819f97c17a8e068ed72da313e2e898a",
+      "review": "Read the whole 39-line diff: it adds an ENGINE_API integer constant (level 3) with its doc comment and exports it to Python, so the host can compare engine builds (#1470, with levels naming #1306, #1370, #1433 and #1473); first-party code, no data or notice change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "packaging/astrodeck.spec",
@@ -78,21 +84,27 @@
     },
     {
       "path": "server/astrodeck/__init__.py",
-      "sha256": "dc67710ed35f8cb075fdf15039c3e4b1f84e86c37b5bd640c7e872fb73788a24",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7",
-      "review": "Carried by version_bump_evidence from the approved copy at 00bdbb7f344d: the version line changed from 0.3.50 to 0.3.51 and nothing else."
+      "sha256": "ed505b8696ee752ee99c3d15a099a435d9daa0033afd14b3e2fc11686c5e8e48",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2",
+      "review": "Carried by version_bump_evidence from the approved copy at 22fd1b9c8bbd: the version line changed from 0.3.51 to 0.3.52 and nothing else."
     },
     {
       "path": "server/astrodeck/alerting.py",
-      "sha256": "96ceb9ba669152f68f30f5485eeeb471bf2f261fdccfaf899fcf1606945bf4d4",
-      "review": "Read the whole 22-line diff: the run_end alert now appends the engine's clipped end_cause words after the end reason (#1357, wave 17 WP 17.4); plain first-party string logic, no data or notice.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "26144aff7c9b40f94866eb1df652d729520502c7dc3d661053f7615ef8a085d8",
+      "review": "Read the whole 76-line diff: the alert dispatcher now remembers whether the open run's ending was already paged and sends one run_end per run, skipping engine publishes flagged as not an ending (#1475, WP 20.2); first-party logic, no data or notices.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/align/polar_drift.py",
+      "sha256": "bc679ac4e21a9d453b03a12045297dac8e66563bf1e7ad31300445bd95c5aae0",
+      "review": "New file, 83 lines carrying the project's own Apache-2.0 header: a coarse polar-misalignment lower bound from drift of two solved centres over an interval, returned as words only (WP-20.4, #1448); the only constant is the sidereal rate of 15.0410686 arcmin per minute, a physical constant, and the 2026-12-07 resume figures in the docstring are the project's own measurements.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/api/app.py",
-      "sha256": "618830ae331c536667b5d96d392e1459e883e2d2caf7ba4092981ed0d44818bd",
-      "review": "Read all 313 diff lines: first-party route changes for Home sending the mount's own go-home and no longer refused on unknown position (#1464), 422 for an unreadable profile file (#1376), end_cause on abort callers and the recover card (#1357), guide_scale in /api/config (#1284), solve_saved_lights made optional (#1311), and measured/assumed parity headers on the mosaic preview (#1228); no third-party code, data or dependency.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "0670422a74f46754384f30f91f343200c561c27f5c0f22c9efadf169a4653eb3",
+      "review": "Read all 599 diff lines: first-party routes and helpers for the NINA sequence import endpoint (#766), a shared horizon verdict that sets aside down targets whose plan says advance (#1465), run-owns-mount refusals with override_run (#1445), refocus a running plan (#1460), the rotator-watch acknowledge route (#1387), the drift polar start (#1449) and a native engine identity log line (#1470); no third-party code or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/api/redact.py",
@@ -110,6 +122,12 @@
       "path": "server/astrodeck/auth/audit.py",
       "sha256": "5669e9cac39574f1df6a027cf5313216305b1adfe26c14c58e88a6cf3dc3c7e1",
       "review": "Read the complete diff from b3ce0f1b: record() gains a category argument (auth, attest or admin, a ValueError otherwise) that leads the audit line, with the CATEGORIES tuple (#794). First-party."
+    },
+    {
+      "path": "server/astrodeck/auto_home.py",
+      "sha256": "92b836e2471ed84e4dc349c6b722d496a61e9f3c9f56498e6180c49c27a0eae8",
+      "review": "Read the whole 169-line new file: a first-party module (project's own two-line Apache-2.0 header) that sends the mount's own go-home once per position-unknown episode for the resume ladder and the sun watch (#1464, WP 18.6); the :hC# go-home is a protocol fact from the project's own 2026-12-09 measurements on the AM5 and the module cites no outside source.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/bootcause.py",
@@ -161,9 +179,9 @@
     },
     {
       "path": "server/astrodeck/catalog/panel_csv.py",
-      "sha256": "f8a7936a8d7ef2b81d3e3ec341f94c13803b6528b349aa3ea7fc5fd1a440a2f6",
-      "review": "Read all 11 diff lines: a single docstring line renamed to point at the _ra_cell and _dec_cell helpers instead of _sky_text; comment-only first-party edit with no code, data or licence change.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "104cc706ad178f4f29083905d07f74124c9de435499a5d5967e62a9e564bc5be",
+      "review": "Read the whole 17-line addition: public aliases (fit_centre, layout_cells, mean_direction, node_ra and similar) for existing private helpers so the NINA sequence import reuses the same panel layout code; first-party, W20 WP-20.9 (#766), no data or notice change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/catalog/visibility.py",
@@ -173,56 +191,57 @@
     },
     {
       "path": "server/astrodeck/config.py",
-      "sha256": "47d7d158616639ea13f8fdef0ac5e0bc53b529661baeae19c40ee394b983c6b9",
-      "review": "Read all 3 hunks: a new optional guide_pixel_size_um optics field (#1284, WP 14.4), set_wcs_stamp taking None to leave the saved-lights option alone, and the config payload reporting the option the run uses (#1311, WP 13.5); first-party config code with no data or notice change.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "0b61972c85dc85be5143ce8f5e45935e8dbd4d7fd4d1b0dde163faacda269dfa",
+      "review": "Read the whole diff: adds the auto_home_when_position_unknown setting (default on, from the AM5 go-home work, #1464, WP-18.6) and a comment on dither_pixels being unbinned guide pixels (#1443, WP-19-B); first-party config fields and comments, the :hC# go-home string being a protocol fact named in the project's own comment.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/dawn_park.py",
-      "sha256": "dfe137a5d6d0bb530fd9861eca0b2596bd5db1d2668edbab9796556381cb03c1",
-      "review": "Read the complete diff from b3ce0f1b: dawn-park warnings and errors that must still page are published with bus.log_with_alert, and the moment-bearing info lines are flagged site_derived (D-H, #748). Message wording is kept except one alert-safe variant without the Sun altitude. First-party."
+      "sha256": "d19b446a811b07d393bd3b5eb5d4709514e1b227f39352bb5e4d8a63627ec961",
+      "review": "Read the whole diff: it rewords the POSITION_UNKNOWN_LINE message to say press Home first before Trust position, matching the AM5 home-sensor change (#1464); one message string, first-party text.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/alpaca.py",
-      "sha256": "8a9a10da11a9da262f55242eed3dc9f3d7a7b96b1ca2dee4420be0f32e661079",
-      "review": "Read both hunks: an imageready timeout now asks the Alpaca camera whether it still says connected through a new _confirm_still_connected helper and clears connected on a false answer (#1385, wave 17 WP 17.23); protocol calls are the existing _get, no new device data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "de63b98d51bd686d4962c7e7bbdc94007c71a97e9684ff16e989f88c89753560",
+      "review": "Read all 129 diff lines: adds _heard and _silence_bound_passed hooks, a LinkSilence mixin on AlpacaCamera, and an expose wrapper that turns httpx transport errors into a single DeviceError so the in-exposure heal sees them (WP-19-A #1429, WP-20.3a #1385 #1436 #1476 #1384); first-party device-client logic using standard Alpaca method names, no third-party code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/backends/asiair_backend.py",
-      "sha256": "fea2449e5d2bd0e8f11462d32aef90f970292a8371b1d22daabe319dba5e455e",
-      "review": "Read all 282 diff lines: ASIAIR link code that retires a failed stop lane and resends on the main client (#1194), measures camera connected via transport_down with a probe_link (#1385), and removes an unnamed preview left by an interrupted save (#1281); the protocol facts are the project's own RPC wrapper logic, no copied code, data or URL.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "9e2ba554d3485f19a5349ac4037b5b8a7e3472226782d814222923a0c789c965",
+      "review": "Read the whole 350-line diff: the ASIAIR link joins the LinkSilence bound (#1385) and the new attribute_new_file rule with a FileVerdict dataclass decides which new file in the save folder is the exposure's, for download and cleanup alike (#1367), plus a trust_lone_new_file option; all project-written logic, the Light_0001.fit name in a docstring is only an illustration.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/backends/zwo_am5.py",
-      "sha256": "7c604532cb2f3640cef707e138b6616f5f785b2c6de1ddc5deeb9cbc07590a3f",
-      "review": "Read the whole diff: AM5 find_home now sends the mount's own go-home command hC and waits on the H flag of the GU status word (#1464, commit 3c214412); the command strings, status letters and timeouts are protocol facts from the project's own 2026-12-09 rig measurements and its docs/hardware/zwo-am5-lx200-protocol.md, with the INDI lx200am5 driver named only as the place hC is also used (no code copied).",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "253b8ec3f62e598616c0f6cf091e69cc17edba150522804d8c922daec0efe27f",
+      "review": "Read the whole diff: AM5 driver changes from W18 WP-18.6 (#1464), W19-C and W20 WP-20.3b (#1446): press-Home wording, an outstanding-guide-pulse counter that makes goto, unpark and home wait then refuse, the mount's status word logged beside a refusal, and reply words for e1 to e13 and a sync e12 reason. These are protocol facts (reply codes and status letters) written as the project's own paraphrased words; the comments name the INDIGO driver table (indigo_mount_asi.c, asi_error_string) as the published reading and the project's own rig sightings of e3, e6, e11, e12; no INDIGO code was copied.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/base.py",
-      "sha256": "e78d09209ba07fa3963b03b7074f51893a566895638ab8b8fdeea0d44cf33f69",
-      "review": "Read the whole 34-line diff: docstring-only rewording of position_known_for_motion and the home contract to say AM5 Home is now the recovery and park stays a goto to the model home (#1464); the mentioned command strings (:hP#, :hC#) are the project's own protocol notes, no code change.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "3e5b4300f2b067895ea9a986434f7d9c0667b6680ad5bfffd6eaae8558e5599e",
+      "review": "Read all 147 diff lines: a GuideStarNotFound error subtype (#1488), the camera link-silence bound and LinkSilence mixin (#1385, WP 20.3a) and filter wheel move tracking through an __init_subclass__ wrapper for the status poll (#1469, WP 19-C); original code, no foreign headers or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/fingerprint.py",
-      "sha256": "6d3588f7c6e1db3d7c4626ecde5cf990749bd6ba3fc55cb2c312ba4c9f54f704",
-      "review": "Read both hunks: an asyncio import and a _thread_clause helper that appends 'on the event loop' or 'off the event loop' to the slow fingerprint write notice (#1297, plan 3 WP 14.7); pure first-party logging code.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "ca0b5146535ab6eebfdc4d6f71a926b5e05ee59cd56c8872230d173e839df5e7",
+      "review": "Read the whole diff: the fingerprint writer now builds the payload first and skips the atomic rewrite when the file already holds the same content (#1447), a small first-party disk-cost fix.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/nina.py",
-      "sha256": "f78f1db7bc74a1345bfcd5942f11664d1589a45928733e6c05ec56e292fe3573",
-      "review": "Read all 8 hunks: NINA camera link_lost tracking and measured connected state (#1385, WP 17.23, endpoint paths are the existing /equipment/camera ones) and NINA guide-graph step stamping by window overlap, newest-first handling and an unaligned-window warning (#1283, WP 14.3); first-party code, no protocol table or foreign attribution added.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "13775caa904185c76c20da05c62290d893ee9eb259580aa24f290b75451e769f",
+      "review": "Read the whole 151-line diff: NinaCamera adopts LinkSilence (#1385) so a transport failure only marks the link lost after the silence bound, expose now raises a DeviceError in the camera's own words (#1476), abort_exposure catches transport errors (#1436), and the filter wheel drops its cached info after a move; all first-party code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/devices/sim.py",
-      "sha256": "688787387b13ad2e717ac8c651424022c510b1f5e0c647541b9ced236a8a4019",
-      "review": "Read both hunks: the simulated camera now adds the flat panel illumination term whether or not the mount is parked, plus matching comment edits on the sim flat panel (wave 17 WP 17.24, #1395); small first-party simulator change with no data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "0d36cd6e6d4e5436790036efba77ecf92777d4f0532df94b6dd8f783737a0af3",
+      "review": "Read the whole diff: the simulator camera gains a sky_brightness_scale knob and a _filter_throughput helper so the sky and flat-panel terms follow the wheel slot and gain, and the sim filter move uses _sim_delay (WP-19-E, #1395 #1428); first-party simulator arithmetic with its own 8 to 22 ADU/s constants, no outside data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/dusk_arm.py",
@@ -267,9 +286,22 @@
       "review": "Read the complete diff from b3ce0f1b: the campaign example drops its stored repeat override, which nothing reads any more, and its docstring is updated (#773, #746). First-party example data."
     },
     {
+      "path": "server/astrodeck/flows/nina_import.py",
+      "sha256": "4c57b58f31c27e1e599394aac790cd8c7e8f99f07d4da6f4d49a36a0d600064f",
+      "review": "New 1514-line module with the project's own Apache-2.0 header, read to its end: a pure reader that turns a NINA Advanced Sequencer JSON file into an AstroFlows draft with warnings (WP-20.9, #766); the NINA sequencer class names, property names and enum integers it matches are file-format interoperability identifiers written from the project's own design doc docs/flows/nina-import.md, with no NINA source copied, no URLs, no embedded catalogue and imports only from sibling first-party modules.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/flows/nina_mosaic.py",
+      "sha256": "7f33ef07695f594ada0aa3462dfd1de7d8b4292a3c34b4707861a9128b22117c",
+      "review": "Read the whole new 247-line file: a pure module that decides whether NINA panel containers form one rigid mosaic grid from the panel centres and position angle, built on the project's own catalog.panel_csv and catalog.framing helpers (#766, design section 5); it carries the project's own two-line Apache-2.0 header, and its mentions of NINA's panel numbering describe behaviour, not copied code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "server/astrodeck/flows/nodes.py",
-      "sha256": "93ade652142b811e9c5066a0524b9b04d09d8ee23b5be7920b4cc8e2ac8e0211",
-      "review": "Read the complete diff from the 0.3.48 reviewed state. Node vocabulary: the AUTOFOCUS When options and autofocus_when (#185), the TARGET panelExposure default (#186), and the fourth TARGET angle Measure at the first solve with MEASURE_ANGLE (#187). First-party data defaults and comments."
+      "sha256": "11f047424c95d0a9ad106d5b7d1dd2dca2c643bb908ed1d9c0b9dc226fa51c69",
+      "review": "Read the whole diff: a comment-only change that adds the NINA sequence importer (#766) as a second writer of the quickAutofocus and quickDitherEvery flow settings; no code change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/flows/progress.py",
@@ -312,15 +344,15 @@
     },
     {
       "path": "server/astrodeck/focus/autofocus.py",
-      "sha256": "419321b1c38407216d6a3a5e69997971693ace95334cc93b68f40f6238c79db8",
-      "review": "Read all 5 hunks: docstring edits on the shrinking sweep and the retry geometry (#1306, WP 14.6) and optional span_memory and span_key arguments forwarded to the native provider so a span learned for a target is reused (#1371, WP 17.16); no data or third-party text.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "7dc806a7cf55b933d6b572612d48da8ab7ae933e8de15c6476f153dcecd9fc40",
+      "review": "Read the whole diff: after a successful native autofocus the result is kept and the hub is told the in-focus position through note_focus_position (WP-20.3b, #1350); a 7-line first-party change, no outside code or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/focus/native.py",
-      "sha256": "d5f0c4deab4b33b13ea9c9bc22e47fca50512b25022ef5ff5fbe91134881e900",
-      "review": "Read the whole diff: the native autofocus gains a capping sweep constructor, a per-target span memory, the validation activity and a skipped restore frame, plus the max_unmeasured_tries key (plan 3 WP 14.6, wave 17 WP 17.14 to 17.16, #1306 #1370 #1371 #1394 #1396); first-party orchestration code with no foreign code or data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "dcffd1d27df513ead5c28a924ffd678341ed6752f963d478f9c75bd524ee1f1e",
+      "review": "Read the whole diff: adds point_context so each autofocus sweep point is classified with the focuser position (#1350, #1364), keeps points_planned in step with the engine's extensions (#1444), and ends a row of drops when a point is measured (#1472); first-party sweep logic.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/focus/span.py",
@@ -341,9 +373,9 @@
     },
     {
       "path": "server/astrodeck/guide/native.py",
-      "sha256": "6ce5df3f733ca4d4d988450f6c58669d8b1bbaaa3b6a7fcdca9ad14b2992cfd2",
-      "review": "Read all 9 hunks: the native guider's image scale becomes per unbinned pixel times binning, is refreshed from the active profile's guide optics through _guide_scale_from_optics and refresh_guide_scale (#1374 #1375, WP 17.18), warns on a refused persisted calibration, and the idle guide_frame serves the full field capped at 512 px wide (#1461); the 206.265 constant is the arcsec-per-radian unit conversion already in the file, no foreign code.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "78500c664f4631d2e0231c8ff4cb1ae0dbbb4b4fa2f7de8e250db5e2a8dcfda3",
+      "review": "Read the whole 409-line diff: the native guider drops satellite and aircraft trail detections before picking a star (#1473, using imaging.registration.without_trails), reopens a dropped guide camera once per start (#1384), scales dither and calibration distance by binning (#1443), refuses to persist a calibration taken far off the pole (#1448), says why it refuses a saved calibration (#1432), and raises GuideStarNotFound (#1488); all project-written code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/guide/phd2.py",
@@ -359,9 +391,15 @@
     },
     {
       "path": "server/astrodeck/hub.py",
-      "sha256": "7b1b39460017a98381021fca13bbddf6672b8ca2d6352d60ea7705dcd4c55bc8",
-      "review": "Read all 429 diff lines to the end: hub wiring for the camera-turn rotator watch (#1333, #1389), a 30 s bound on one reconnect attempt (#1412), clearing the no-light verdict after every good solve (#1363), re-scaling the guider on profile change (#1375), and reading the lit stars of an obstructed frame (#1287, #1350); first-party code and comments with no third-party header, data or dependency.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "b726ab4a6cf7dde244526fbdd3a1ad7a85afce3f7596485e937e14055c9fe8df",
+      "review": "Read the whole 771-line diff: hub changes for abandoned reopen tasks (#1453, #1476), the guide camera reopen (#1384), a plain-goto slewing flag (#1462), probe frames that are measured but not published (#1392), the camera-turn watch acknowledgement (#1387), a far-off-the-pole centring flag (#1448), mount state in a missed-goto log line (#1483), focus position context (#1350, #1364) and a filter wheel moving state (#1469); first-party code, no data or notice change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/imaging/bahtinov.py",
+      "sha256": "24baac848b4fb5a56a3f413cc676cbacfcf23de794a44e8583a4df6651453553",
+      "review": "Read the whole diff: _spike_angles now sorts by negated strength with a stable sort so exact ties resolve to the lowest angle on every numpy build; a one-line code change with an explanatory docstring, W19-D (#1435), first-party.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/imaging/clouds.py",
@@ -371,15 +409,27 @@
     },
     {
       "path": "server/astrodeck/imaging/frame_class.py",
-      "sha256": "c247b3f9eb2d1353c94884e217491532188c704d321cb449fa1b79322413d5d0",
-      "review": "Read the whole diff from the last reviewed state: the local obstruction test and its constants are removed and frame_class reads CloudResult.obstructed from imaging.stars.find_obstruction instead (#1145). Net deletion of first-party code, no dependency or data.",
-      "reviewed_revision": "7ad2deba67ff012fe07d3a99a8dbf689338bc3a4"
+      "sha256": "a4f2147a044ad90a60305c1171a130d0ff0c4bf16bb23177798932c29f8885cf",
+      "review": "Read the whole diff: FrameContext gains focuser_position, focus_position and a defocused property, and classify returns UNKNOWN for a defocused ring instead of STARS (WP-20.3b, #1350); the DEFOCUS_MIN_STEPS of 200 is derived in its own comment from the project's own rig measurement (0.077 px per step, 15 px cutout), not from any publication.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/imaging/livestack.py",
+      "sha256": "c12ef624c0c197a9151cbcb56c7b958cd35b1f44bf67d9116974b1650fb678a2",
+      "review": "Read all 24 diff lines: imports without_trails from the registration module and uses it so the single-brightest-star fallback anchor ignores satellite trail peaks (WP-19-D, #1450); a two-line first-party change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/imaging/mosaic_preview.py",
       "sha256": "bfd7d9a42fae07562b71661af66305e9df747b964bbf8e2f399aa6bd5ea80cd0",
       "review": "Read all 217 diff lines: the mosaic preview now lays a panel on the corners of its own solved saved light (measured placement, #1228) via coverage.solved_footprints, _corners_on_panel, _measured_ring and _laid_out, and reports placement measured or assumed per row; first-party geometry code using the project's own coverage and framing modules, no foreign code or data.",
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+    },
+    {
+      "path": "server/astrodeck/imaging/registration.py",
+      "sha256": "5f33e527047600330ca983621a60698e5362ea5684e3b87b1b3b100871cda7fa",
+      "review": "Read the whole diff: adds without_trails and a numpy line search (_densest_line) with TRAIL_* constants that removes satellite, aircraft and bleed-column detections before registration (#1450); an original voting search, the constants are the project's own tolerances and no source is cited.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/imaging/sessionstack.py",
@@ -393,9 +443,9 @@
     },
     {
       "path": "server/astrodeck/imaging/stars.py",
-      "sha256": "729e5d5c9640e65a8c1417f74488e44a923e82e8930ea823bc9950e503fc7c93",
-      "review": "Read all 110 diff lines: adds OBSTRUCTION_MIN_DROP_SIGMA and a block-by-block lit-star recount stored on Obstruction.lit_stars so a defocused ring is not mistaken for a foreground (#1287), and replaces argsort with a stable np.lexsort so star ordering no longer depends on the CPU (#1359); first-party code, the cited figures are the project's own frame measurements, no external source.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "f5375c575bbd9879e41c806f44a9af63bb3a63926bcb1cc1d53649b2b04f6633",
+      "review": "Read all 67 diff lines: adds OBSTRUCTION_DEDUP_PX and a _sparse_lit_stars helper so a sparse lit side can be made up from compact interior whole-frame stars (WP-20.3b, #1349); first-party numpy logic, and the HFR figures in the new comment are the project's own measured crops.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/locations.py",
@@ -404,15 +454,39 @@
     },
     {
       "path": "server/astrodeck/mount_offset.py",
-      "sha256": "89bd4a04045a19e2a5683a5fd9f1e3f1981b763c65f553be87e49c092066074e",
-      "review": "Read the single hunk: comment-only rewording of the position-unknown 409 note to say /home is no longer refused because the AM5 Home finds its own sensor (#1464); no command strings or reply codes are added in this file.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "2c32aa1b241ae9731457e667791a03c872b9a0fbd6d22064ab6910f6c30a6ecb",
+      "review": "Read the whole diff: rewords the position-unknown messages and the safe-order text to say press Home first, with the AM5 home sensor reasoning (#1464, #888, #792); constant strings and comments only.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/native_engine.py",
+      "sha256": "7bf413d1104f1616d0f596cbdf98e8cb66ef906261ceaeeeea553a75b61d4bfe",
+      "review": "Read the whole file (new since the reviewed base, 133 lines): a small first-party module that compares the engine API level this tree expects with the astrodeck_native wheel in the venv and builds the report and log line shown in the version and update routes (WP-18.5, #1470); it carries the project's own Apache-2.0 header, imports only the standard library, and holds no data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/polar/drift_method.py",
+      "sha256": "0abe47749b54643b208e2b3fd640a3605cfadf7e012029d695ec84353482d383",
+      "review": "Read the whole new file (621 lines, project SPDX header): a two-field declination-drift polar alignment method with its own derivation in the docstring, a least-squares tilt fit, field planning, driver loop and words-only output; first-party, W20 WP-20.12 (#1449), no third-party code, data or URL.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/polar/native.py",
-      "sha256": "11f9c509afd2ffe7b48550ac3d2957ec12d092f9275bc4eeaed77b06f708284a",
-      "review": "Read the one hunk: the polar solve now imports the light module before the failure branch and calls clear_no_light after a successful solve (wave 17 WP 17.19, #1363); a three-line first-party change.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "5b99568704e24c3814dfa6c62d60ad86651ccdb113f6428506e7736ba2a82bdf",
+      "review": "Read the whole diff (674 lines): native three-point polar alignment gains an evidence record for the circle-check refusal with plain-words messages (#1457), a coarse rigid-fit answer (#1449), a far-less-light solver-failure comparison, kept failed polar frames, blind re-solve and live-update logging and stale-age text (#1456), and a tracking read-back; first-party code from W18 WP-18.1 and W20 WP-20.12.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/polar/rigid.py",
+      "sha256": "1cb7c4af7c3c900fc551075357ea02950e632946ee5c976e4aa1b5737c267c00",
+      "review": "Read the whole new 215-line file: a coarse polar-axis fit for a rigid German-equatorial mount (tilt east and up plus two encoder offsets) solved with the project's own Levenberg-Marquardt loop in numpy over the mount's believed against solved positions (#1449); it carries the project's own two-line header, cites only the project's 2026-12-07 data and uses catalog.coords.lst_hours.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/polar/session.py",
+      "sha256": "bd3591dd662ca5c4ec135e3c7ee6b45047583acaefa1b84cca39c0fc0f74aea5",
+      "review": "Read the whole diff: adds PolarSession.start_drift, which starts the drift measurement task (polar/drift_method.py, #1449) in the same single task slot as the three-point run; first-party control code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/profiles.py",
@@ -438,9 +512,9 @@
     },
     {
       "path": "server/astrodeck/rotator_watch.py",
-      "sha256": "b920079a7fcc891aa997a0d94fa29cd8e23606acc8078723ce76d7f5b90a6af9",
-      "review": "Read all 555 diff lines of this new file to its end: a pure first-party watch that anchors the rotator offset and flags a camera turning with no rotator command, with the polar-misalignment allowance derived in its own docstring and checked by the project's own numeric script (#1333, plan 3 WP 14.1); carries the project's own two-line copyright and Apache-2.0 header, constants are tunable estimates from the project's own 2026-11-11 night and measurements, and no outside source, data table or URL appears.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "3055f750c3ad2a623397a8a7f722a7a7f9080af85e77544ec5ca8d1b368c2710",
+      "review": "Read the whole diff: the camera-turn watch now also watches rigs with no rotator on the solved angle alone, adds an acknowledge action, a cleared verdict when a solve agrees with the angle held before the turn, and new stop and cleared wording; first-party, W20 WP-20.1 (#1387, #1333), no outside source.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/sequence/angle_check.py",
@@ -461,9 +535,9 @@
     },
     {
       "path": "server/astrodeck/sequence/engine.py",
-      "sha256": "fb0bf6e398ebf460e43b40f103a1a7a021b9d244bd251a8a669fb57997ddfbf8",
-      "review": "Read all 1616 lines in four parts to the end: wave 17 and plan 3 first-party engine work, namely end_cause and window_end words stored with every ending (#1313 #1302), STOP_* stop kinds and SafetyAbort subclasses for auto-resume (#1354), camera-turn watch and locked-angle gate using rotator_watch (#1333), exposure heal and retake including calibration (#16 #1410), span memory for autofocus (#1371), sweep veto and declined-probe lane word (#1321), frame-clock restarts (#1383 #1411 #1431), per-group set-aside state (#1355), is_present for abort and warm (#1385) and guide-scale hint (#1284); only project-measured facts in comments (the 2026-08-21 sweep incident), no vendored code, URL, data table or licence marker.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "632a8bc9ca10b5a7b7df54af4728dbdd7c4e3425c38695b179dc8fbfa7f0078a",
+      "review": "Read all 2201 diff lines to the end: first-party sequence engine changes from waves 18 to 22, covering the paused-run guard (#1388), refocus request (#1460), foreign-exception words kept out of the state (#1358), ending restated after day darks (#1441 #1440 #1475), transparency gate and suspect-marked lights (#1467), transport-failure camera healing (#1429), dusk-flats rotator anchor (#1220), dawn-stop window (#1482), short-goto retry (#1483), guide-quality recalibration (#1299) and guide-scope-obstructed alert (#1488); the only new import is httpx, which is already declared in server/pyproject.toml, and no data, notice or foreign header was added.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/sequence/group_rules.py",
@@ -500,15 +574,15 @@
     },
     {
       "path": "server/astrodeck/sequence/report.py",
-      "sha256": "55485c881e4457f147c127465d8e1cade3729cdd3352a897a999ff7246d381eb",
-      "review": "Read all 98 diff lines: adds end_cause and window_end fields to SessionReport and finalize, carries them through snapshot, load and attach_existing, and corrects the attach_existing docstring; first-party reporting code from WP 13.1 (#1313, #1302) and WP 17.4 (#1357), no data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "33f36dbd6f3b6e96d663a0268c8d68503794df6d9ac74faf54a5c4a8aa677500",
+      "review": "Read the whole diff: removes the unused SessionReporter.attach_existing helper (no production caller, #1357) and rewrites the module docstring to say a crash-resume starts a new report; deletion plus a docstring only.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/sequence/resume_arm.py",
-      "sha256": "ec27f3ab85a2158d2f0b3fa3a8d24c242874af2f02c09049098bd53d9ed4314e",
-      "review": "Read all 804 diff lines to the end: auto-resume ends tonight's attempts when every target has set below its floor (#1308, #1352, #1353), waits one interval after an unsafe stop except a link stop (#1308, #1354), and defers the recovery autofocus until the mount tracks after re-centring (#1361, #1307); first-party sequencing logic whose only outside names are the project's own schedule helpers and dated operator events, with no copied code, data table, URL or dependency.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "bf16eaf82ab50e34d5d39bc7c9322a4b9d3746e40bf83f6459ca910b0c1fd6f5",
+      "review": "Read all 706 diff lines: first-party resume ladder changes for the automatic Home step (#1464), waiting for the operator's polar or goto lane (#1445), a seven-day stale-arm wait (#1448), floor_outlook for rising targets that never reach their floor (#1455), the never-attempted max_run gating fix (#164, #1454), the dawn-stop window close (#1482) and the panel-returns hold (#1434); words and own constants only, no outside code or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/sequence/roof.py",
@@ -516,10 +590,22 @@
       "review": "Read the complete diff from b3ce0f1b. close_observatory now reopens a dropped mount link once and refuses unless the park state is read and the position is known (owner ruling D-B, #893), and the module adds open_for_the_night, _open_cover and bind_dome for the roof, dust cover and dome binding (#601, #602, #192). First-party code over the existing device roles; no new dependency."
     },
     {
+      "path": "server/astrodeck/sequence/schedule.py",
+      "sha256": "f4be22bc489c99f589439fc75d4e84e3a3f0247215ab6b6f766c8ebc308cb46f",
+      "review": "Read the whole diff: adds next_dusk (the next sunset through the imaging twilight angle, via the existing next_sun_event) for the dawn-stop resume window (#1482), and flip_already_taken (pier side east inside the arm window means the flip is done, #1071); two pure first-party functions with no data or outside source.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "server/astrodeck/sequence/session.py",
-      "sha256": "86a23a7ed9cf34ecb796136ca12ecf2968c9bbd0e6315e8c7b97654b64c00218",
-      "review": "Read all 61 diff lines: adds the STOP_CLOUD_HOLD, STOP_SAFETY, STOP_LINK, STOP_POSITION and STOP_OTHER constants, a last_stop field and Session.note_stop to record how the last run ended (#1354), plus a comment for the new not_judged_in_arcsec guide verdict (#1373); first-party additive session schema code.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "7900e07315e6b382a850e9a1aafee3c6370c217d24238cc1eea668c6809e6c85",
+      "review": "Read the whole diff: SessionFrame gains an optional suspect field (omitted from serialisation when None, #1467, WP-20.2) and the Session gains window_closed_until, the clock time before which a dawn stop keeps the resume window closed (#1482); additive first-party schema fields with comments, no site value or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/sequence/transparency.py",
+      "sha256": "3ca78c68329f8e55662304bf83f67c74a238c9a00ca5f4a099eb166c9ea556cb",
+      "review": "New 220-line module with the project's own Apache-2.0 header, read to its end: a TransparencyBaseline that judges each light against the run's own earlier lights of the same filter using the star count and median star flux the frame already carries (WP-18.3 and the 0.60 flux bar and settle rule, #1467); its calibration and replay tables are the project's own synthetic and astrotown 2026-12-09 measurements, not taken from any publication.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/astrodeck/site_horizon.py",
@@ -546,14 +632,27 @@
     },
     {
       "path": "server/astrodeck/sun_watch.py",
-      "sha256": "0a55584fc69cab08f090e2a5cdef69910d02084c12e9f0e8f26e15c21283b9bc",
-      "review": "Read the complete diff from b3ce0f1b: sun-watch holds can be flagged site_derived, and the blind-in-daylight and position-unknown-in-daylight errors are published with bus.log_with_alert so they still page without carrying the site-derived moment to a viewer (D-H, #748). First-party."
+      "sha256": "f845bfdd83dc67f9ded45924319eafbcfc6801aa313dae0aff6c6a39f1499da2",
+      "review": "Read the whole diff: the sun watch tries the mount's own auto-home once per episode before standing aside on an unknown position (#1464, W18 WP-18.6), appends a failed-home note to its hold lines, and no longer defers to a PAUSED run, parking with an alert instead (#1438, W18 WP-18.4); first-party, one new import from the project's own auto_home module.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/update/state.py",
+      "sha256": "42071383f3ca467ff912237ff07a732f5849ce738d5613674ddba7309d6e84f6",
+      "review": "Read all 20 diff lines: UpdateState snapshot now includes an engine entry from the project's own native_engine.engine_report so the update status can say which native engine the venv holds (WP-18.5, #1470); a three-line first-party change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "server/pyproject.toml",
-      "sha256": "172ecde5da0011ca1b3b9f80b3c8d5667506d0b92d6ff1d5375eff62065feadd",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7",
-      "review": "Carried by version_bump_evidence from the approved copy at 00bdbb7f344d: the version line changed from 0.3.50 to 0.3.51 and nothing else."
+      "sha256": "8e529579de21188be2e2d9946a33727469ce0269733c1a531d8d3672bea05e26",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2",
+      "review": "Carried by version_bump_evidence from the approved copy at 22fd1b9c8bbd: the version line changed from 0.3.51 to 0.3.52 and nothing else."
+    },
+    {
+      "path": "ui/src/App.tsx",
+      "sha256": "4641605b97cdfaf801d613b4d2897ff9888cb8ff5c191a35bc5b7be0abd0080e",
+      "review": "Read the whole diff: one import and one mount of the project's own CameraTurnBanner component in the app header area for the camera-turn stop (#1387, W20 WP-20.1); no data, dependency or notice change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/api/backends.ts",
@@ -567,6 +666,12 @@
       "review": "New file, read in full (46 lines). First-party client types and two calls (getHorizonSuggestion, acceptHorizonSuggestion) for the learned-horizon routes (#599); carries the project header; no data."
     },
     {
+      "path": "ui/src/api/polarDrift.ts",
+      "sha256": "fcdc62f8d447a5492cf800c5676dc1f404042ec604d1c14a556876c678d809fd",
+      "review": "Read the whole file (new since the reviewed base, 54 lines): the shared client for the drift method of polar alignment, with the hold-time choices, a start call to /api/polar/drift/start, copy text and an answer helper (WP-20.12, #1449); first-party code with the project's own header and no outside data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/api/sessionStack.ts",
       "sha256": "ad253f6f9d26b309e53879c90984d033b6d07297750fa0164af58258badac4b7",
       "review": "Read the complete diff from b3ce0f1b. Adds assembledImageUrl for GET /api/sequence/stack/mosaic.jpg (#779). First-party, six lines."
@@ -575,6 +680,12 @@
       "path": "ui/src/api/site.ts",
       "sha256": "386b2e2d16a37159f7e82755192ed0cede3341e5f7efec9245b88beb6363a748",
       "review": "Read the complete diff from b3ce0f1b: LocationInput gains an optional horizon_bins field typed HorizonBinStatus[] with a comment on its three states (#1117). First-party type and comment."
+    },
+    {
+      "path": "ui/src/components/CameraTurnBanner.tsx",
+      "sha256": "bb89372b44e3c7cccb8703d43363f2e473d3bfdcbdb3da1858a13a61f136be6e",
+      "review": "Read the whole file (new since the reviewed base, 65 lines): the banner shown while the camera-turn stop is latched, with one ACKNOWLEDGE CAMERA TURN button gated on control.capture (WP-20.1, #1387); a first-party React component with the project's own header, importing only project modules and react.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/components/GuideScaleNotice.tsx",
@@ -589,9 +700,9 @@
     },
     {
       "path": "ui/src/components/PolarQuickBar.tsx",
-      "sha256": "c9610a7a84132c8e8adcdc7ca71b65612e51541125284ed376102c41b91017fe",
-      "review": "Read all 5 hunks: the solve-frame pickers row is now rendered only when a solveControls prop is passed, so the classic Align screen has one set of controls (the dial) while the #/next Polar sheet keeps the row (#1319, wave 17 WP 17.25); mostly comment trimming and a prop, no assets or data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "ba1c3cbdb6643c27e269e902b44d9d244be6ba80522335d768e6743db8aa8f7e",
+      "review": "Read the whole 59-line diff: the quick bar learns the drift method flag and shows no error number or verdict dot and the words drift measured for a drift run (#1449, WP 20.12); small first-party UI change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/components/atlas/FovOverlay.tsx",
@@ -631,6 +742,12 @@
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
     },
     {
+      "path": "ui/src/components/flows/FlowLibrary.tsx",
+      "sha256": "255bfb6f66297a300354ce8df1cc2462f663cd1509d5e809a89ac973bbbb96e5",
+      "review": "Read the whole diff: adds an import of the NinaImportSheet component and renders it beside QUICK FLOW as the import-a-NINA-sequence-file button (WP-20.9, #766); a 9-line first-party wiring change, with the sheet itself being a separate path.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/components/flows/FlowNodeCard.tsx",
       "sha256": "b1b2442899a4df77982faabc07fdd9970b93062e7bac79297e5052ec2d8dae5b",
       "review": "Read the complete diff from b3ce0f1b. The card reads its stage status through the shared useStageStatus selector instead of its own asStatus and flowRunLive logic (#464, #1125); comments updated to match. First-party code."
@@ -649,6 +766,12 @@
       "path": "ui/src/components/flows/FlowWizard.tsx",
       "sha256": "a18a89d3a4df65a451ba1044924767d665e8a513c20cb64ddb5c1c05c0f46cda",
       "review": "Read the complete diff from the 0.3.48 reviewed state. The max-minutes field is wrapped in a fragment and followed by a paragraph that shows MAX_TIME_HELP (#1207); the label and input are the same markup re-indented. First-party code and copy."
+    },
+    {
+      "path": "ui/src/components/flows/NinaImportSheet.tsx",
+      "sha256": "b2c2b5a9991194ca70d28d3c1c0da7c6e242e005212a76df426831df8b64ad10",
+      "review": "New 157-line React component with the project's own Apache-2.0 header: the classic library's import-NINA-sequence review sheet, file input and button, which sends the file text to the server and lists the returned warnings and saves through POST /api/flows (WP-20.9, #766); first-party UI with no data, asset or dependency change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/components/flows/PoolSetAside.tsx",
@@ -777,9 +900,21 @@
       "review": "Read the complete diff from the 0.3.47 reviewed state. The wizard answers gain maxTime, validated, sent as max_time_min for non-mosaic flows and shown in nightWords (#1094). First-party code."
     },
     {
+      "path": "ui/src/components/monitor.tsx",
+      "sha256": "b7ad3de3d34e7476ef674f6b47a9e35c2d4df3343e730f511a8e0e206309677b",
+      "review": "Read the whole diff: adds an exported RefocusButton component for the Refocus now action with a pending state and test id (WP-18.4, #1460); first-party UI markup using the project's own Icon component, no outside code or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/components/preview/SessionStack.tsx",
       "sha256": "5e021b252cb908e4ae9826324fe3baa64c200a69679a410b673837509bf22730",
       "review": "Read the complete diff from b3ce0f1b. The classic Monitor's session stack takes its panel from the shared pin (usePanelPin), mounts the PanelPicker chip row and requests the pinned panel's picture (#781, #1113). First-party code."
+    },
+    {
+      "path": "ui/src/components/sequence/PlanLibraryPanel.tsx",
+      "sha256": "2e25749cc6b978ef7365c797851dae3175bdac7b2fc05fc29eb414b11b687f22",
+      "review": "Read the whole 24-line diff: plan import now checks isNinaSequence and shows a toast pointing to the NINA flow import instead of posting the file as a plan (#766, WP 20.9); first-party import wiring from lib/planFile, no data or dependency.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/components/sequence/SchedulePanel.tsx",
@@ -815,10 +950,22 @@
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
     },
     {
+      "path": "ui/src/components/settings/UpdatePanel.tsx",
+      "sha256": "6e79763026e1c60414a7c19bb1c55f75bc9b3e13aac746ee739279c3eee74f2b",
+      "review": "Read all 22 diff lines: UpdatePanel imports engineLine from the project's own lib/engineBehind and shows a warn line under Last checked when the installed native engine is behind the tree (WP-20.5, #1470); a small first-party UI change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/components/settings/WcsStampPanel.tsx",
       "sha256": "a908169fd0d2c3a3d3b49661f705ca398154f11956c3ec2ed6369bbe522925b5",
       "review": "Read the whole 56-line diff: the stamping panel stops echoing solve_saved_lights on knob saves, passing undefined, and shows wcsStampState instead of a fixed follows-solver sentence (#1311, plan 3 W13 WP 13.5); first-party edits.",
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+    },
+    {
+      "path": "ui/src/guided/GuidedTrustPosition.tsx",
+      "sha256": "18df7a9b82634208c7c26bc61cb65061705b5c48a14b4fd5e9963e379fd44af3",
+      "review": "Read the whole diff: adds a useFindHome hook and a Home button, offered first when the mount advertises can_find_home, posting to the project's own /api/mount/home route, plus reworded guidance text; first-party, W18 WP-18.6 (#1464).",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/lib/autofocus.ts",
@@ -827,16 +974,28 @@
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
     },
     {
+      "path": "ui/src/lib/cameraTurn.ts",
+      "sha256": "cade12d40f8cdebe48561da8681e14224a6b9aced0750e187403dcb5b9e63e8b",
+      "review": "Read the whole 31-line new file: first-party helper (project's own two-line header) holding the camera-turn stop banner words, the latched-status test and the POST to /api/rotator-watch/acknowledge (#1387, #1333, WP 20.1); no outside source.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/lib/effective.ts",
       "sha256": "95118143b90df34071bd549ccf5076212ca7972d76f6b1da601fb05bf47b48b3",
       "review": "Read the whole 28-line diff: adds guide_pixel_size_um to OPTICS_KEYS and updates two comments from nine optics fields to ten (#1284, plan 3 WP 14.4); a one-key list change, no data.",
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
     },
     {
+      "path": "ui/src/lib/engineBehind.ts",
+      "sha256": "c16efd7e7c9c7901d4b773191a6a87fc5ec22b22ab461aac5f44e8b83291e8e6",
+      "review": "Read the whole new 28-line file (project SPDX header): one sentence constant and an engineLine function that return the update-panel line when the native engine does not match the release; first-party, W20 WP-20.5 (#1470).",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/lib/flowsApi.ts",
-      "sha256": "b5cd940c62e1c8f1c997ecbd88c8cbc0e014ff099910aa9f7217ec037b8e4886",
-      "review": "Read all 45 diff lines: comment-only edits to the FlowProgressSetAside and block group_id and set_aside docs, extending them to pool blocks and pool candidates with a null grid cell (#1245, #1336); first-party, no data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "5b64888e41aa570d10d556ebd05af191d53180a1b504a5ea241d8c46fdc5582a",
+      "review": "Read the whole diff: adds the FLOWS_IMPORT_NINA route constant, NinaWarning, NinaImportResult and NinaOptics types and an importNina client call for the project's own import endpoint; first-party, W20 WP-20.9 (#766), types only.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/lib/guideScaleNotice.ts",
@@ -856,9 +1015,33 @@
       "review": "New file, read in full: one keyboard-binding matcher (matches, actionFor, EDITOR_KEYS, editorKeyAction) in which a binding names the modifiers it needs and any other ctrl, meta or alt makes the event not that binding (#1124, #769). First-party logic of about 80 lines, project header, no imports, no copied code."
     },
     {
+      "path": "ui/src/lib/ninaImport.ts",
+      "sha256": "5caed25598ae39fa5b3a28847010f24a457abb6016ff9427e8e3734d614cbfff",
+      "review": "Read the whole 123-line new file: first-party React hook and helpers (project's own header) for the IMPORT NINA SEQUENCE control that orders warnings, sends the file to the server importer, holds the unsaved draft and saves it (#766, WP 20.9); it names NINA class warnings only as display text, with no NINA code or table copied and the translation left to the server.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/lib/objectShape.ts",
       "sha256": "49c12b0255c010f61753f1296be4eb292af4623ed6bc79f6b642daa9da65be99",
       "review": "New file, read in full (51 lines). First-party pure functions: objectShape (the catalogue row's ellipse), ellipseExtents (the standard projection of an ellipse onto a line) and fitSizeArcmin, over axis and position-angle columns already shipped in ngc_extras.tsv (reviewed under #804) (#181). Carries the project header; no data."
+    },
+    {
+      "path": "ui/src/lib/planFile.ts",
+      "sha256": "16404beaa3eed7af42af9c0824a0929708fad44c8fa95b4470d761dc61920993",
+      "review": "Read the whole diff: adds NINA_FILE_POINTER wording and isNinaSequence, which reads the root type string prefix NINA.Sequencer.Container. to point an imported NINA file at Flows instead of failing as a plan; first-party code, the type prefix is a file-format identifier, W20 WP-20.9 (#766).",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/lib/polarStale.ts",
+      "sha256": "d58fc086b758ae02c6c6e38f9b5b55c1209132530300614d3a788ad76ff4e87e",
+      "review": "Read the whole new 18-line file: staleAgeLabel turns the native engine's stale_age_s into a short label such as 42 s old or 3 min old for the polar panel (sibling of #1474); it carries the project's own two-line header and no outside code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/lib/refusalSentence.ts",
+      "sha256": "7d63e8c394f34e5e3d4fa20ef0613cccb0d9146066af1e37525703f65e1ba94d",
+      "review": "Read the whole 22-line new file: a first-party helper (project's own header) that pulls the server's refusal sentence from either body shape, used by the Refocus control on the monitor view (#1460, WP 18.4); no outside source.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/lib/reportChart.ts",
@@ -873,9 +1056,15 @@
     },
     {
       "path": "ui/src/lib/slewController.ts",
-      "sha256": "f2fe41c47564ed76f7e7e2ae6233c13b816de49ef404c70c8230035ce4277fd5",
-      "review": "Read the whole diff from the base: the position-unknown note no longer says a pad key still moves the tube, so it advises no move while the position is unknown (#829, #850). Copy only, first-party.",
-      "reviewed_revision": "7ad2deba67ff012fe07d3a99a8dbf689338bc3a4"
+      "sha256": "81f27294c763675e1bf821aebada62eb638df49a01b3d5faef0cce2615d7a4af",
+      "review": "Read all 40 diff lines: comment and reason-string wording only, telling the operator to press Home first because the AM5 finds its own home sensor when its position is unknown (WP-18.6, #1464); no logic, data or dependency change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/lib/sunWatch.ts",
+      "sha256": "263cb6723b2bbafc9304adc2903a96c913ac03cd07717819c313001a0069e111",
+      "review": "Read all 12 diff lines: the SUN_WATCH_POSITION_STEP text now starts with press Home because the mount finds its own home sensor, matching the position-unknown wording elsewhere (WP-18.6, #1464); a one-string first-party copy change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/lib/troubleshoot.ts",
@@ -931,15 +1120,27 @@
       "review": "Read the complete diff from b3ce0f1b. The Rig inspect stack sheet shares the pinned panel and mounts the PanelPicker (#781, #1113). First-party code."
     },
     {
+      "path": "ui/src/next/hubs/rig/sheets/mount.tsx",
+      "sha256": "744ecee64de9af39c0447c9384453075cc34f089f40a4953e4abfcd2830d89fd",
+      "review": "Read the whole diff: adds a STOP MOUNT danger button that posts to /api/mount/stop (#1474) and rewords the Home-while-moving reason to name the mount's own go-home command and home sensor (:hC# is an LX200-family protocol string, written from the project's own AM5 work, #1464); first-party UI code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/next/hubs/rig/sheets/polar.tsx",
-      "sha256": "985446aea99025f4ca238219d5bd3ec08fa5463633b7fe05676b4b2abc33e1b1",
-      "review": "Read the whole 11-line diff: one prop added, PolarQuickBar now gets solveControls so the polar sheet shows the single set of solve-frame controls (#1319, wave 17 WP 17.25); first-party.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "162fa91cfb8ad23c6800ed8cf56bdee6f2e54169b22ff4e48beb4bec35795d99",
+      "review": "Read all 242 diff lines: first-party polar sheet changes for the drift measurement card with hold select and result words (#1449), stale-age greying of the old polar number, a STOP MOUNT button (#1474) and the Press FIND HOME note (#1464); all copy and wiring written for this project, no foreign code or data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/rig/sheets/safety.tsx",
       "sha256": "5d3e9394e43e9b79e6229a9fb6db763c72838c45d08de6c0cd0d2324b9a1c4c1",
       "review": "Read the complete diff from b3ce0f1b. The Safety sheet shows a WINDOWS RESTART card with the gate's own sentence and an ACKNOWLEDGE button that posts /api/rig/restart/acknowledge; adds restartSentence (#1076). First-party code and copy."
+    },
+    {
+      "path": "ui/src/next/hubs/session/flows/FlowsScreen.tsx",
+      "sha256": "a3a06c13dca340a4e5f4a7b13129a663ee1a4f59002529ba5cbada6a0d2488a1",
+      "review": "Read all 59 diff lines: the next-UI Flows screen gains an IMPORT NINA SEQUENCE chip, a hidden JSON file input and a NinaImportReview sheet driven by the shared useNinaImport hook (WP-20.9, #766); first-party wiring that imports only project modules.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/session/flows/canvas/FlowCanvasSurface.tsx",
@@ -974,6 +1175,12 @@
       "review": "Read the complete diff from b3ce0f1b. Removes asNodeStatus and its comment, now replaced by the store's useStageStatus (#464, #1125). Deletion only; first-party."
     },
     {
+      "path": "ui/src/next/hubs/session/flows/create/NinaImportReview.tsx",
+      "sha256": "73b5f9c8f1b23a013edf19d08bc17511076f2ee73802abe8009f4fe101002fd7",
+      "review": "Read the whole new 62-line file (project SPDX header): a review card for an imported NINA sequence built from the project's own ui primitives and lib/ninaImport helpers, listing warnings with SAVE FLOW and CANCEL; first-party, W20 WP-20.9 (#766).",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/next/hubs/session/flows/create/quickPayload.ts",
       "sha256": "4472f58a17bb4fb176e25b36f7df9da7d5de8b7eb300b2ab9191f2e28b2e8c71",
       "review": "Read the complete diff from b3ce0f1b. Adds chipAnswers and an optional chips argument that put the sheet's autofocus, watchdog and dither chips into the quick-flow body (#820). First-party code."
@@ -990,9 +1197,9 @@
     },
     {
       "path": "ui/src/next/hubs/session/flows/inspector/FlowFieldRow.tsx",
-      "sha256": "8bd3a2f7b6cfe47d13c9394126f574e6fcf71efac5f90e560389c18465f6be06",
-      "review": "Read all 28 diff lines: the flow inspector dial now passes stopPx computed by dialStopPx(opts) and the control-map comment notes the dial stop width is 64 px or more; three-line first-party UI change importing an existing fieldModel helper.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "a5472041d1149ed8013dab2854e29f369bd49e398f0c102121736d8e96de6e5c",
+      "review": "Read the whole 19-line diff: the flow inspector's dial passes a dragPx computed by dialDragPx beside stopPx, a one-import and one-prop first-party change from WP 20.5 (#1452).",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/session/flows/inspector/FlowNodeEditor.tsx",
@@ -1008,9 +1215,9 @@
     },
     {
       "path": "ui/src/next/hubs/session/flows/inspector/fieldModel.ts",
-      "sha256": "732f704944f7020f47d63fb5d774fd8b0a722aaa689aaf461c0021bc973aa0f9",
-      "review": "Read the whole 22-line diff: adds DIAL_CHAR_PX, DIAL_STOP_GAP_PX, DIAL_STOP_MIN_PX and a dialStopPx function sizing each When dial stop from its longest label (WP 17.26, #1400); small layout constants of the project's own, not third-party data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "d97c967d91f7c691699d2ea7b3e7a8ccd429c728d6e6a6cba933f400e65a0ca7",
+      "review": "Read the whole diff: adds DIAL_DRAG_MAX_PX (80) and dialDragPx so a Dial with wide stops needs at most 80 px of drag per step (WP-20.5, #1452, the owner's ruling); a 12-line first-party helper with no data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/session/flows/tonight/TonightTimelineCard.tsx",
@@ -1060,9 +1267,21 @@
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
     },
     {
+      "path": "ui/src/next/hubs/session/now/RunControls.tsx",
+      "sha256": "e7b082f7580a4aa3825df20049c04981d2e59759063619e19ba009266c9b5b1d",
+      "review": "Read the whole diff: adds a REFOCUS NOW button for a live run that posts to /api/sequence/refocus and shows REFOCUS ASKED while a request is owed (#1460), with its lock reason constant; first-party UI code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/next/hubs/session/now/RunHeader.tsx",
       "sha256": "07fd0b1baf776bcb1a9257cefec1bfae47e39e11cf628516c3de7b77de5254ad",
       "review": "Read the complete diff from b3ce0f1b. The run header says candidates and target pool for a pool group instead of panels and mosaic (#183). One middle dot separator already used by neighbouring lines. First-party copy."
+    },
+    {
+      "path": "ui/src/next/hubs/session/now/sendControl.ts",
+      "sha256": "2445cbfd0c5fd919609980affcb0606baa18ad0cc0d58f600b839c469237115d",
+      "review": "Read all 29 diff lines: sendControl gains an optional refusalDetail flag that shows the server's own refusal sentence through the project's refusalSentence helper in the failure toast (WP-18.4, #1445 #1460 #1438); a small first-party change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/session/now/stackView.ts",
@@ -1167,6 +1386,12 @@
       "reviewed_revision": "e764e172cbb3996c04132f2c83d03ad338c2f8ea"
     },
     {
+      "path": "ui/src/next/hubs/settings/tuning/system/UpdateEditor.tsx",
+      "sha256": "6828ccd9f9e0398552ada849d09f16595cc08194768993610991978a0d73e259",
+      "review": "Read the whole diff: imports engineLine from the project's lib/engineBehind and shows an update-engine-behind warning line under Last checked when the native engine is older than the host expects (#1470 context); one import and one conditional paragraph, first-party UI.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/next/hubs/sky/finder/model.ts",
       "sha256": "4df7009328e242b04cc8d68800cb2172d5cb62654436f3acefd88755e19b87e2",
       "review": "Read the whole diff from the base: one comment block only, restating how long /api/catalog/tonight takes since #1257 and the client's 15 second budget. Comment only, first-party.",
@@ -1215,9 +1440,9 @@
     },
     {
       "path": "ui/src/next/hubs/sky/sheets/pano/focal.ts",
-      "sha256": "5a646a1e2236465e34c01d214a557075f30c22319fbebce17b4ea6ea3503d266",
-      "review": "Read all 6 hunks: the panorama focal estimator gains a lockedAt value, snapshot and restore methods (FocalSnapshot type) so a provisional closure can be withdrawn, and closeLoop works from the locked focal and sets fMeasure to the closed one (#1344, WP 16.2 stage 2a); first-party estimator code, comments cite only internal spec step names.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "5943a56d3c729b045e0286be0fe2ae8a945b7bcdd85a26cdb5a90c974e5ce7a6",
+      "review": "Read the whole 40-line diff: adds the REFOCUS_MAX_FACTOR constant of 1.25 and a refocus method that replaces a locked focal with a refreshed one within that factor, plus a comment update (#1201 stage 2b, #1341, WP 20.6); first-party panorama estimator code.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/sky/sheets/pano/horizon/horizonTrace.ts",
@@ -1226,22 +1451,40 @@
       "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
     },
     {
+      "path": "ui/src/next/hubs/sky/sheets/pano/horizon/profile.ts",
+      "sha256": "9477bd6892e7a84a6f852f2af0af33adc8932dbc90f6dc3c028e00f292081523",
+      "review": "Read the whole diff: adds hedgeProfile, hedgeStripDeg and tallLeanMask to the panorama horizon profile, hedging Measured bins by the scan's azimuth uncertainty and closing the flanks of a wide Tall run (#1058 in WP-20.6, #1492); first-party code whose degree constants are stated in its comments as measurements on the project's own simulator scenes, with no outside data.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/next/hubs/sky/sheets/pano/poseTrack.ts",
+      "sha256": "8251a680fc60168af59e9a9f3d4cbe3a6f9f95fbe037390ef1b495373ea3779d",
+      "review": "Read the whole diff: the pano pose tracker records how long each relative-stream gap lasted (first 64, constant RELATIVE_GAPS_KEPT) and reports count, held count and stats in its sensor facts for the latency recording (#1061); a small first-party change from W20 WP-20.6.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
       "path": "ui/src/next/hubs/sky/sheets/pano/report.ts",
-      "sha256": "f49060b8b698258a56096bcc71721e5a8f78eba75102d381cd9857bd779034c7",
-      "review": "Read the whole 11 line diff: adds two keys (why, matchZncc) to the panorama report loop validation schema for the ring-closure re-measure of WP 16.2 stage 2a (#1344); first-party schema lines, no data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "d5964bb2528c4703455153748946e79fbee0663c6ebeb92022691d40a244c4b8",
+      "review": "Read the whole 20-line diff: adds two schema entries to the panorama report, relativeGaps (n, held, ms stats) and lockRefreshes (turnedDeg, fromF, toF, why, passes, calls), for the lock refresh (WP 20.6, #1341); key names and types only, written for this project.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/next/hubs/sky/sheets/pano/scanner.ts",
+      "sha256": "c7d32d47f169f3e107ba2c83b7a8082d39e6da929b62a13e1b8165b2066b9ce7",
+      "review": "Read all 35 diff lines: the pano scanner reports the tracker's lock refreshes in its diagnostics and hedges the traced horizon profile by a strip scaled to the north estimate's sigma via hedgeProfile and hedgeStripDeg (WP-20.6, #1341 #1201 #1058); first-party code calling project modules.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/sky/sheets/pano/tracker.ts",
-      "sha256": "02fddba95506778b522c07eb4e438b7b48edcf866da8f71cd698b0d77ebbb4eb",
-      "review": "Read all 815 diff lines in 5 parts: the panorama tracker's ring closure becomes an incremental closure solve (ClosureSolve, provisional closure with snapshot and restore, SOLVE_CALLS_PER_TICK 2, SOLVE_MAX_PASSES 6, SOLVE_TOL 0.001, loop.why and matchZncc, measureEdge and readClosure) replacing refinedClosedFocal and closeByImage, plus a measured note on why keyframe 0 is not a closure partner (#1344 WP 16.2, #1420 WP 17.28, #1415 WP 17.29); first-party code throughout, the only external term is the Horn rotation method name already used by the existing resolveAt code, no URL, header or data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "1967693f865b81f6fd4302f728f797141ee0137ed72f34dc7d3ec316c9f18c81",
+      "review": "Read all 290 diff lines: first-party tracker code for the lock refresh while the ring turns (maybeStartRefresh, refreshStep, refreshDecide, refreshAdopt, a PassState interface shared with the closure solve) at 90, 180 and 270 degrees, with a refreshLock option (#1201 stage 2b, #1341, #1344, WP 20.6); the figures in its comments are the project's own simulator and bench measurements.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/sky/sheets/pano/types.ts",
-      "sha256": "50e62457f110d952decee248701f4a8dd824ed35e03d877481af8649a47101af",
-      "review": "Read the whole 35-line diff: type declarations only for the panorama closure, namely optional snapshot and restore on the focal tracker, a FocalSnapshot interface, a LoopWhy union and why and matchZncc fields on LoopState (WP 16.2 stage 2a, #1344, commits 13005199 and 4eaa58dd); no runtime code or data.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "864a44daf503a1397eb92738b61a5dfc58b6c26dcdfe79019ae3c17fa043b55a",
+      "review": "Read all 64 diff lines: type additions only for the pano work, namely relativeGaps stats, an optional refocus on the focal estimator, a LockRefreshRecord interface, a refreshLock option, hedgeDeg on the horizon result and lockRefreshes in the report (WP-20.6, #1341 #1201 #1058 #1061); no data or dependency change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/next/hubs/sky/sheets/photosphere.ts",
@@ -1271,9 +1514,21 @@
     },
     {
       "path": "ui/src/next/next.css",
-      "sha256": "630cc727c2b7c6d13830e30dd30d0e26a674e783a1f98cac825ba953eae3614a",
-      "review": "Read the whole 16-line diff: one new rule block, .nx-guidescale-note, a warning-coloured sentence style for the no-guide-scale notice (#1284, plan 3 WP 14.4); plain CSS using existing variables, no font, image or asset.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "2f198962aef1c58b6f1e268d5fe8e45ca1ade04513988312942ba0ee3d23d7fd",
+      "review": "Read the whole diff: the dial marker becomes two short accent ticks on the track edges via ::before and ::after so it no longer crosses the selected label, plus a 16px line-height on the stop label; CSS only, no font or asset added, W19-H (#1451).",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/next/shell/Banners.tsx",
+      "sha256": "a66f15a1d1528169df10dfd1ef4681402f28fce4efdd54eeb69e3115a3eefc05",
+      "review": "Read all 47 diff lines: the shell banners add a standing camera-turn warning (camera turned with no rotator command, imaging stopped for the night) with an acknowledge button for principals who may control capture, from the project's own lib/cameraTurn and lib/caps (WP-20.1, #1387); first-party UI change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/next/ui/Dial.tsx",
+      "sha256": "b2c8ec40585a4d26919df6f7d92002049e3195f70ccaaff8847d70334e7f15de",
+      "review": "Read the whole 35-line diff: the shared Dial gains an optional dragPx prop (default stopPx) so a dial with wide stops needs less horizontal drag per stop (#1452, WP 20.5); small first-party UI change.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/store.ts",
@@ -1300,15 +1555,21 @@
     },
     {
       "path": "ui/src/views/MonitorView.tsx",
-      "sha256": "07628f2c969db86b981e5bf5b80e9a685a8c3eeb61db23301c4806aa968743af",
-      "review": "Read all 55 diff lines: the classic monitor passes seq.end_cause into the end diagnosis and the readiness inputs, filters log lines that only repeat the cause with withoutCause, and adds an end-cause test id (#1313); first-party view wiring.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "f9a49e352e8f5969374c186047d09a2a91d1bbbb36005638a2128d9751c68a2f",
+      "review": "Read the whole 63-line diff: the monitor view adds a REFOCUS button (RefocusButton) that posts to /api/sequence/refocus and shows the server's refusal sentence through refusalSentence, shown only with a focuser and not during abort (#1460, WP 18.4); first-party UI wiring.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "ui/src/views/MountView.tsx",
+      "sha256": "1ce5354900315ce9774edd926c84b373aa68f08a9a4369136e9dbd1e5db72f5b",
+      "review": "Read the whole 65-line diff: the mount view adds a Stop button posting to /api/mount/stop (#1474, WP 20.5) and rewrites the Home tooltip and comment to say it sends the mount's own go-home (:hC#) and waits for its home sensor (#1464, WP 18.6); the :hC# string is a protocol fact from the project's own AM5 work, first-party text.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/views/PolarView.tsx",
-      "sha256": "0d907afc0b3ca30264cdf40525802f976405daeeaf62c5265a5c19b139816c32",
-      "review": "Read all hunks: the classic Align view passes the camera max_bin into the solve dial, drops the elsewhere hint, and rewords three comments to say the dial is the one set of solve-frame controls (wave 17 WP 17.25, #1319); first-party UI change.",
-      "reviewed_revision": "00bdbb7f344dc541aa16b2a72b16bd4b03e3ccf7"
+      "sha256": "8d302140ec9123470e46ad804fc225f27ba0cc2dc280303e18e35142581f9bdf",
+      "review": "Read the whole diff: the Polar view gains the drift-method block (Measure by drift, hold selector, per-axis result words), stale-reading age and greying (#1456), a Stop mount button (#1474), and guards so a drift run is never read as aligned; imports only project modules (lib/polarStale, api/polarDrift); first-party, W20 WP-20.12 and WP-20.5.",
+      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
       "path": "ui/src/views/ReportView.tsx",
