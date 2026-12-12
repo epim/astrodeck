@@ -533,6 +533,101 @@ no code sends it (HARDWARE-PENDING, #857: read the ZWO ASIMount driver's trace l
 app's zero-position function runs over Bluetooth/Wi-Fi and has not been seen on this
 serial port. Sync acceptance above 5 deg away from the pole is unmeasured.
 
+## Custom park (firmware 1.8.8+) (#1495)
+
+Firmware 1.8.8 (our AM5N's) is the release that added a user-set park position. The
+mount keeps it in its own flash, so every park after it goes there: a manual Park, the
+dawn park, a safety park, and a bare `:hP#`. Sources: ZWO's own serial protocol document
+v2.1 (2026-02-06) for the commands marked ZWO; a Ghidra analysis of the 1.8.8 firmware
+(github.com/YugnatD/eq-satrack, static analysis, its author did not live-test the
+setters) for the commands marked HARDWARE-PENDING. INDI's `lx200am5` and INDIGO's
+`indigo_mount_asi` use the ZWO commands the same way.
+
+| Command | Reply | What it does | Status |
+|---|---|---|---|
+| `:Sp01#` | one bare digit (below), or `e3#` | Store the CURRENT pose as a park point. Needs a prior successful homing, equatorial mode and a still mount | ZWO |
+| `:Gh#` | `1` a homing has succeeded, `0` never | Precondition for `:Sp01#` | ZWO |
+| `:Gps#` | `0` not parked, `1` park in progress, `2` park complete, `3` park error | Park state (already used by the driver) | ZWO |
+| `:hP#` | none (fire-and-forget) | Go to the park position | ZWO |
+| `:Spu#` | `1` / `0` | Unpark | ZWO |
+| `:Gpa#` | `<count>:[<id>,<name>,<ra_counts>,<dec_counts>]...#` | List the stored park points, in raw motor counts | HARDWARE-PENDING (firmware analysis; one example shows a factory record named `default`) |
+| `:Gp#` | `<ra_counts>:<dec_counts>#` | Read the selected park target in motor counts | HARDWARE-PENDING; not used by the driver |
+| `:Sp02<id><name>#`, `:Sp03<id>#`, `:Sp04<id>#` | bare digit | Rename, replace, delete a park point | HARDWARE-PENDING; the driver never sends them |
+
+`:Sp01#` reply codes (ZWO v2.1): `1` stored, `2` this position is already stored
+(duplicate), `3` the park table is full, `4` not in equatorial mode, `5` homing never
+performed, `6` invalid name, `7` invalid id, `8` invalid parameter, `9` the mount is
+moving. `6` to `8` cannot come from a bare `:Sp01#`. ZWO and the firmware analysis
+say a table of up to four records; INDI and INDIGO word code `3` as "only one park
+position can be set". Nobody has published a reading that settles it, so the contract
+here is one custom park position.
+
+**Which stored record `:hP#` goes to when there are several is not documented anywhere.**
+INDI's flow (`:Sp01#`, then `:hP#`) implies the custom one, and its author watched an AM3
+do so twice. There is no "select park point" command, and no documented way back to the
+factory park. ZWO says the factory park on 1.8.8 is horizontal (Dec turned 90 deg from
+home), which is not what this project recorded `:hP#` doing (it arrived at the home
+pose, #1464): that difference is unexplained and stays open until the stored table is
+read on the rig (see the read-only check below).
+
+### What AstroDeck does
+
+`ZwoAm5Telescope.set_park_here()` NEVER commands motion. In order, each refusal with a
+plain reason and before `:Sp01#` is sent:
+
+1. a guide pulse on the wire, or this driver mid-goto or just halted: refused;
+2. `:Gps#` says parked: refused (the mount is already at its park pose and refuses
+   commands);
+3. `:Gh#` is not `1`: refused ("press Home first"); an unreadable reply is refused too;
+4. tracking is stopped and read back (the document says the mount must be still; reply
+   `9` means moving). It is left OFF, and the answer says so;
+5. `:Sp01#` is sent ONCE. It is never re-sent after a relink: if the link dies after the
+   write the mount may or may not have stored it, and the error says that;
+6. reply `1` or `2` is success (`2` says "already stored; nothing changed"); `3`, `4`,
+   `5` and `9` are refused in the document's words; anything else is an error quoting the
+   reply only when it has the short shape of a code.
+
+The `:GU#` status word is deliberately NOT consulted for equatorial mode or for "at rest":
+its flags are unconfirmed (this document's own idle example, `nGM000000005`, has no `N`), so
+the mount's reply codes `4` (not equatorial) and `9` (moving) are the authority.
+
+After a success the table is read back with `:Gpa#`. That command is HARDWARE-PENDING,
+so a timeout, an empty reply or an unparseable one leaves the success a success and the
+read-back flagged `verified: false`; the raw reply is returned as the mount sent it.
+`park_info()` is the read-only readout: `:Gh#`, `:Gps#` and `:Gpa#`, each as the mount
+said it plus a parsed value where ZWO documents the meaning (`:Gps#` and `:Gh#`; the
+table is parsed best-effort); a command that fails gives `None` for its fields.
+
+API: `POST /api/mount/set_park` needs BOTH `control.mount` and `config.safety` (it
+changes where every safety park goes) and is refused with 409 while a sequence runs
+(paused too), the recovery ladder runs, an armed session's window is open, or any lane
+(a slew, autofocus, a solve, polar alignment, the roof) is live. `GET /api/mount/park_info`
+needs `view.status`; the table in motor counts goes only to a caller with
+`view.site_derived`. The night log gets one info line saying the stored park position
+was replaced (never the table) or one warning saying why it was refused.
+
+### Commands the transport refuses to send
+
+`SerialLink._raw_exchange`, the one function that writes to the port, raises
+`ForbiddenCommand` for these five whoever asks (`lx200.FORBIDDEN_COMMANDS`):
+
+| Command | Why |
+|---|---|
+| `:NC#` | Erases the mount's flash: site, limits, home offsets and park points (firmware analysis). Distinct from `:NSC#` |
+| `:SOa#` | Turns the current position into persisted home offsets; a stray one shifts where every later `:hC#` lands. Not in ZWO's document |
+| `:SOf#` | Clears the persisted home offsets |
+| `:hS#`, `:hF#` | Meade's "search home and SAVE" and "search home, set to saved values": a set-home on some firmware. No ZWO handler is known |
+
+Nothing in `server/astrodeck` sends any of them. The 2026-07-19 sweep that sent `:hS#` and
+`:hF#` while the mount was parked (all refused with `e14#`) was a bench probe, not code.
+
+### Still owed on the rig (read-only, no motion)
+
+`:Gh#`, `:Gps#`, `:Gpa#`, `:Gp#`, `:GOr#`, `:GOd#`, `:GU#`, read once and recorded here.
+A non-zero home offset or an extra park record answers the open point above. Until then
+`:Gpa#`, `:Gp#`, `:GOr#` and `:GOd#` are HARDWARE-PENDING and the first use of Set park
+here should be supervised, with the read-back compared by eye.
+
 ## The reported RA/Dec walks during a run (measured 2026-08-21 and 2026-09-06)
 
 The coordinates the AM5N reports (`:GR#`/`:GD#`, and the alt/az it derives from

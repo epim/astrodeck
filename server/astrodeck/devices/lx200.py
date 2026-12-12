@@ -50,6 +50,51 @@ def is_error_reply(reply: str | None) -> bool:
         (reply or "").strip().rstrip("#").strip()) is not None
 
 
+#: Commands this transport will NEVER write to an AM5, whoever asks (#1495).
+#: Each is named for what it does to the mount. They are matched as PREFIXES of
+#: the unframed command, case-folded, so a parameter or a stray case cannot
+#: walk past (``:NC#`` and ``:NSC#`` are different commands; only the first is
+#: here).
+#:
+#: * ``NC``  erases the mount's flash: site, limits, home offsets, park points
+#:           (firmware 1.8.8 analysis, HARDWARE-PENDING but the cost of being
+#:           right is the whole stored state).
+#: * ``SOa`` turns the current position into persisted home offsets, and
+#:   ``SOf`` clears them. Neither is in ZWO's document; a stray ``SOa``
+#:   silently shifts where every later ``:hC#`` lands (#1464's recovery path
+#:   depends on the sensor-true home).
+#: * ``hS``/``hF`` are Meade's "search home, SAVE the position" / "search home,
+#:   set to the saved values". No ZWO handler is known; the Meade meaning is a
+#:   set-home, so nothing sends them.
+FORBIDDEN_COMMANDS: tuple[str, ...] = ("NC", "SOa", "SOf", "hS", "hF")
+
+
+class ForbiddenCommand(RuntimeError):
+    """A command that must never reach the mount was handed to the transport.
+    Not a ``LinkError`` and not a ``DeviceError``: no recovery path, relink or
+    refusal handler may treat it as a link fault and retry it."""
+
+
+def check_sendable(cmd: str) -> None:
+    """Raise ``ForbiddenCommand`` when ``cmd`` (unframed, as ``"GR"``) is one of
+    ``FORBIDDEN_COMMANDS``. Called at the one place bytes are written."""
+    bare = cmd.strip().strip(":#").strip().casefold()
+    for bad in FORBIDDEN_COMMANDS:
+        if bare.startswith(bad.casefold()):
+            raise ForbiddenCommand(
+                f"the command :{bad}# is never sent to the mount: it "
+                f"{_FORBIDDEN_WHY[bad]}")
+
+
+_FORBIDDEN_WHY = {
+    "NC": "erases the mount's flash (site, limits, home offsets, park points)",
+    "SOa": "rewrites the mount's persisted home offsets",
+    "SOf": "clears the mount's persisted home offsets",
+    "hS": "is Meade's search-home-and-save, a set-home on some firmware",
+    "hF": "is Meade's search-home-to-saved-values, a set-home on some firmware",
+}
+
+
 def build(cmd: str) -> bytes:
     """Frame ``cmd`` for the wire: ``"GR"`` -> ``b":GR#"``."""
     return f":{cmd}#".encode("ascii")

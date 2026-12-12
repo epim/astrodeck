@@ -114,7 +114,8 @@ from ..sun_watch import SunWatch
 from ..catalog.ephemeris.elements import ephemeris_store
 from ..dew import DewController
 from ..devices import alpaca as alpaca_backend
-from ..devices.base import (DeviceError, SyncRefused, SyncUnverified,
+from ..devices.base import (DeviceError, SetParkRefused, SyncRefused,
+                            SyncUnverified,
                             TRACKING_RATES, forget_rig_position_doubt,
                             is_present, position_known_for_motion,
                             rig_position_known)
@@ -213,7 +214,7 @@ from ..sequence.bundle import (CalibrationLibraryAdapter, NullMasterLibrary,
                                build_bundle, bundle_materialize_plan,
                                bundle_summary, build_script, externalize_bundle,
                                manifest_json, readme_text, weights_csv)
-from ..sequence.resume_arm import ResumeArm
+from ..sequence.resume_arm import ResumeArm, resume_expected_tonight
 from ..plans import migrate_plan_policy_fields
 from ..sequence.session import (LiveSessionReadable, Session, SessionUnreadable,
                                 migrate_legacy_resume, session_store)
@@ -10423,6 +10424,141 @@ def create_app(*, bind_host: str | None = None,
             return {"ok": True}
         except DeviceError as e:
             raise _err(e)
+
+    # ------------------------------------------------- stored park position (#1495)
+
+    def _set_park_refusal_now(tel) -> str | None:
+        """Why "set park here" must not run right now, or None. Fixed words,
+        no position. It stops tracking and rewrites where EVERY park goes
+        (the dawn park and the safety park included), so it is held off by
+        anything that owns or is about to own the mount, not only by a move
+        in flight: a run (paused too: it resumes expecting its tracking), the
+        recovery ladder, an armed session whose window is open (the next tick
+        would unpark and slew), a capture loop, polar alignment, and any live
+        lane (a slew, an autofocus, a solve, the roof)."""
+        if engine.running:
+            return ("a sequence is running; stop or abort it first, because "
+                    "storing a park position switches tracking off and "
+                    "changes where its safety park goes")
+        if resume_arm.recovering:
+            return ("auto-resume is recovering the mount after a restart; "
+                    "wait for it to finish or stop it")
+        try:
+            expected = resume_expected_tonight(hub)
+        except Exception:      # noqa: BLE001 - bookkeeping must not block this
+            expected = None
+        if expected is not None:
+            return ("a session is armed for auto-resume and tonight's window "
+                    "is open, so the mount would be unparked and slewed within "
+                    "minutes; disarm it first")
+        if hub.looping or hub.polar.running:
+            return ("a capture loop or a polar alignment is running; stop it "
+                    "first")
+        if hub.plain_goto_in_flight():
+            return "the mount is slewing; wait for it to settle"
+        # The park route's own cross-lane guard: a closing roof, an
+        # alignment that is measuring, the dusk preparation.
+        blocker = _lane_conflict("goto")
+        if blocker is not None:
+            return _LANE_BLOCK_REASON.get(
+                blocker, f"'{blocker}' is running and the mount cannot be "
+                         "touched with it")
+        lanes = [n for n in hub.busy_lanes() if n != "looping"]
+        if lanes:
+            return (f"the rig is busy ({', '.join(lanes)}); wait for it to "
+                    "finish")
+        if hub._motion_lock.locked():
+            return "another mount move is in progress; wait for it to finish"
+        return None
+
+    @app.post("/api/mount/set_park",
+              dependencies=[Depends(require(CAP_CONTROL_MOUNT))])
+    @declare(CAP_CONTROL_MOUNT, CAP_CONFIG_SAFETY,
+             reaches={"Telescope.set_park_here", "Telescope.set_tracking"})
+    async def set_park(
+            request: Request,
+            principal: Principal = Depends(require(CAP_CONFIG_SAFETY))):
+        """Store the mount's CURRENT pose as its park position (#1495), so
+        every later park goes there.
+
+        BOTH CAPABILITIES. ``control.mount`` because it stops tracking, and
+        ``config.safety`` because it changes where every safety park goes: the
+        dawn park, the sun watchdog's park, a roof close. An operator who can
+        slew must not be able to move the pose the rig stows in. NO MOTION is
+        commanded, here or in the driver. Refused (409 with the reason, one
+        warning in the night log) while anything else owns the mount; see
+        ``_set_park_refusal_now``. The log line says the stored position was
+        replaced and carries no pose: the mount's table is returned to the
+        caller, never logged."""
+        def _refuse(reason: str, code: str = "set_park_refused"):
+            bus.log("warning", f"set park refused: {reason}", "mount")
+            return HTTPException(409, detail={"detail": reason, "code": code})
+
+        try:
+            tel = hub.require("telescope")
+        except DeviceError as e:
+            raise _refuse(str(e))
+        if not getattr(tel, "can_set_park", False):
+            # The client gates on the same flag; this is a stale client or a
+            # direct call. 400 as Home answers for a mount with no home.
+            raise HTTPException(
+                400, detail=f"{getattr(tel, 'name', 'this mount')} cannot "
+                            "store a park position")
+        blocked = _set_park_refusal_now(tel)
+        if blocked is not None:
+            raise _refuse(blocked)
+        try:
+            async with hub._motion_lock:
+                result = await tel.set_park_here()
+        except SetParkRefused as e:
+            raise _refuse(e.reason or str(e), "set_park_refused")
+        except DeviceError as e:
+            bus.log("warning", f"set park failed: {e}", "mount")
+            raise _err(e)
+        if result.get("status") == "already_stored":
+            bus.log("info", "mount park position unchanged: the mount already "
+                            "held its current pose as its park position",
+                    "mount")
+        else:
+            bus.log("info", "mount park position set: the mount's stored park "
+                            "position was replaced by its current pose",
+                    "mount")
+        from ..auth import audit as auth_audit   # lazy, as auth/deps.py does
+        auth_audit.record("set_park", ok=True, request=request,
+                          user=principal.email or principal.role,
+                          category="attest")
+        return {"ok": True, **result}
+
+    @app.get("/api/mount/park_info")
+    @declare(CAP_VIEW_STATUS)
+    async def park_info(
+            principal: Principal = Depends(require(CAP_VIEW_STATUS))):
+        """What the mount says about its stored park (#1495), READ ONLY: no
+        motion and nothing written. ``can_set_park`` first; for a mount that
+        cannot, that is all. A command that failed is None in its field, not
+        a 5xx. The table as the mount sent it holds the park pose in motor
+        counts, so only a caller who may see the site-derived readings
+        (``view.site_derived``) gets it; a viewer gets the state and the
+        count."""
+        try:
+            tel = hub.require("telescope")
+        except DeviceError as e:
+            raise _err(e)
+        if not getattr(tel, "can_set_park", False):
+            return {"can_set_park": False}
+        try:
+            info = await tel.park_info()
+        except DeviceError as e:
+            raise _err(e)
+        info = {"can_set_park": True, **info}
+        if not principal.has(CAP_VIEW_SITE_DERIVED):
+            info["park_table_raw"] = None
+            table = info.get("park_table")
+            if isinstance(table, dict):
+                info["park_table"] = {"count": table.get("count"),
+                                      "records": None}
+            info["redacted"] = True
+        return info
 
     # -------------------------------------------------------------- dome / roof
 

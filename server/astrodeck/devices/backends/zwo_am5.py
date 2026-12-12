@@ -29,8 +29,9 @@ from ...config import config_store
 from ...events import bus
 from .. import lx200
 from ..base import (SYNC_POLE_BLIND_DEG, DeviceError, GotoNotArrived,
-                    GotoRefused, PierSide, SyncRefused, SyncUnverified,
-                    Telescope, TRACKING_RATES, quotable_sync_reply)
+                    GotoRefused, PierSide, SetParkRefused, SyncRefused,
+                    SyncUnverified, Telescope, TRACKING_RATES,
+                    quotable_sync_reply)
 from ..serial_link import LinkError, SerialLink
 
 #: Seam for tests: the link factory used by ZwoAm5Session.
@@ -665,6 +666,54 @@ def _site_latlon() -> tuple[float, float] | None:
     return site_lat_lon(config_store.cfg().site)
 
 
+#: ``:Sp01#`` replies, ZWO's own table (protocol v2.1 p.21, PRIMARY), for the
+#: refusals worth a plain sentence. ``1`` and ``2`` are successes (``2`` is "this
+#: position is already stored"); ``6``/``7``/``8`` are name, id and parameter
+#: errors a bare ``:Sp01#`` cannot produce and fall through to the raw-reply
+#: error, as does anything unlisted (``e3`` busy, ``e14`` refused).
+SET_PARK_REFUSALS = {
+    "3": "the mount's park table is full",
+    "4": "the mount is not in equatorial mode",
+    "5": "the mount has not been homed since it was powered; press Home first",
+    "9": "the mount is moving; wait for it to stop",
+}
+#: The ``:Gps#`` park state, ZWO v2.1 p.22 (PRIMARY).
+PARK_STATE_WORDS = {"0": "not parked", "1": "park in progress",
+                    "2": "park complete", "3": "park error"}
+#: Said whenever the table read-back is returned. ``:Gpa#`` is from the
+#: firmware 1.8.8 reverse engineering (eq-satrack), never read on a live mount.
+GPA_UNVERIFIED_NOTE = (
+    "the read-back (:Gpa#) is not documented by ZWO and has not been read on a "
+    "live mount, so it is shown as the mount sent it and not interpreted")
+#: ``:Gpa#`` as the firmware analysis documents it: ``<count>:[id,name,ra,dec]...``
+_GPA_RE = re.compile(r"(\d{1,3}):((?:\[[^\[\]]*\])*)")
+_GPA_RECORD_RE = re.compile(r"\[([^\[\]]*)\]")
+
+
+def _parse_park_table(raw: str | None) -> dict | None:
+    """``{"count", "records": [{"id", "name", "ra_counts", "dec_counts"}]}``
+    from a ``:Gpa#`` reply, or None when it does not have the documented shape.
+    Best effort and HARDWARE-PENDING: a None here never fails anything."""
+    if not raw:
+        return None
+    m = _GPA_RE.fullmatch(raw.strip())
+    if m is None:
+        return None
+    records: list[dict] = []
+    try:
+        for rec in _GPA_RECORD_RE.findall(m.group(2)):
+            parts = rec.split(",")
+            if len(parts) < 4:
+                return None
+            records.append({"id": int(parts[0]),
+                            "name": ",".join(parts[1:-2]),
+                            "ra_counts": int(parts[-2]),
+                            "dec_counts": int(parts[-1])})
+        return {"count": int(m.group(1)), "records": records}
+    except ValueError:
+        return None
+
+
 class ZwoAm5Telescope(Telescope):
     """The AM5 as an AstroDeck Telescope: LX200 over one SerialLink."""
 
@@ -679,6 +728,9 @@ class ZwoAm5Telescope(Telescope):
     #: ``measure_model_step`` below (#1071).
     can_measure_model_step = True
     can_set_tracking_rate = True
+    #: :Sp01# stores the current pose as the mount's park position, in the
+    #: mount's own flash (firmware 1.8.8+; ZWO protocol v2.1, #1495).
+    can_set_park = True
     can_find_home = True      # :hC# is the mount's own go-home (home sensor, 2026-12-09); :hP# only parks
     #: This mount can lose its frame with nothing on the wire to say so: after
     #: a power cycle it reports home wherever the tube is, and its park goes
@@ -1413,6 +1465,159 @@ class ZwoAm5Telescope(Telescope):
             return
         self._note_model_change("unpark")
         await self._cmd_ack("Spu", "unpark")
+
+    # ----------------------------------------------------- stored park (#1495)
+
+    def _refuse_set_park(self, why: str, *, code: str = "") -> SetParkRefused:
+        """``SetParkRefused`` with FIXED words: no position, no raw reply."""
+        return SetParkRefused(f"{self.name}: park position not set: {why}",
+                              code=code, reason=why)
+
+    async def set_park_here(self) -> dict:
+        """Store the mount's CURRENT pose as its park position (``:Sp01#``).
+
+        NEVER COMMANDS MOTION. The only things sent are reads, a tracking-off
+        if the drive is running (the document says the mount must be still),
+        and ``:Sp01#`` itself. The mount keeps the record in its own flash, so
+        every later park (manual, dawn, safety) goes to it.
+
+        REFUSED, each with its reason and before ``:Sp01#``: a guide pulse on
+        the wire or this driver mid-move; a parked mount (it is AT its park
+        pose, and refuses commands); no successful homing since power-up
+        (``:Gh#`` not ``1``); a tracking drive that will not stop. The
+        mount then has the last word through the reply codes: ``4`` is not
+        equatorial and ``9`` is moving. The ``:GU#`` status word is
+        deliberately NOT consulted for either: its flags are unconfirmed (the
+        protocol document's own idle example, ``nGM000000005``, has no ``N``),
+        and a guess there refuses a still mount.
+
+        ``:Sp01#`` is sent ONCE, never re-sent after a relink: if the link
+        dies after the write the mount may or may not have stored it, and the
+        error says so.
+
+        After a success the table is read back with ``:Gpa#``, which is
+        HARDWARE-PENDING (firmware analysis only): a timeout or an
+        unparseable reply leaves the success a success and the read-back
+        flagged unverified."""
+        if await self._pulses_outlast_the_wait():
+            raise self._refuse_set_park(PULSE_OUTSTANDING_WORDS)
+        if self._slewing or self._halting:
+            raise self._refuse_set_park(
+                "the mount is moving or was just told to stop; wait for it to "
+                "come to rest")
+        async with self._park_lock():
+            try:
+                parked = await self.is_parked()
+            except DeviceError as exc:
+                raise self._refuse_set_park(
+                    f"the mount's park state could not be read ({exc})") from exc
+            if parked:
+                raise self._refuse_set_park(
+                    "the mount is parked, so it is already at its park pose; "
+                    "unpark it and put the tube where the park should be")
+            await self._require_homed_for_park()
+            await self._drain_halt()
+            was_tracking = False
+            try:
+                was_tracking = await self.get_tracking()
+            except DeviceError:
+                pass
+            if not await self._tracking_off_verified():
+                raise self._refuse_set_park(
+                    "tracking would not stop, and the mount must be still to "
+                    "store a park position")
+            try:
+                reply = await self._request("Sp01", reply="ack", timeout=3.0,
+                                            retry=False)
+            except LinkError as exc:
+                raise DeviceError(
+                    f"{self.name}: the mount did not answer :Sp01#, so it is "
+                    "NOT known whether the park position was stored; read the "
+                    f"stored park with Park info before trying again ({exc})"
+                ) from exc
+            self._halting = False
+            code, words = _reply_words(reply)
+            if reply in SET_PARK_REFUSALS:
+                raise self._refuse_set_park(SET_PARK_REFUSALS[reply],
+                                            code=reply)
+            if reply not in ("1", "2"):
+                raise self._refuse_set_park(
+                    f"the mount answered {words}", code=code)
+        stored = reply == "1"
+        raw, note = await self._park_readback()
+        return {
+            "status": "stored" if stored else "already_stored",
+            "code": reply,
+            "message": ("Park position stored by the mount." if stored else
+                        "The mount already holds this position as its park "
+                        "position; nothing changed."),
+            "tracking_stopped": was_tracking,
+            "readback": {"raw": raw, "parsed": _parse_park_table(raw),
+                         "verified": False, "note": note},
+        }
+
+    async def _require_homed_for_park(self) -> None:
+        """Refuse unless ``:Gh#`` says a homing has succeeded (ZWO v2.1). Read
+        in ack mode: one byte answers it whether or not the mount also sends
+        the ``#``; a stray ``#`` is dropped by the next exchange's input
+        flush."""
+        try:
+            reply = await self._request("Gh", reply="ack")
+        except LinkError as exc:
+            raise self._link_error("set park", exc) from exc
+        if reply == "1":
+            return
+        if reply == "0":
+            raise self._refuse_set_park(
+                "the mount has not been homed since it was powered; press "
+                "Home first")
+        raise self._refuse_set_park(
+            f"whether the mount has homed could not be read (:Gh# answered "
+            f"{_reply_words(reply)[1]})")
+
+    async def _park_readback(self) -> tuple[str | None, str]:
+        """``(raw :Gpa# reply or None, note)``. Never raises: the write has
+        already happened and a read-back that fails must not undo it."""
+        try:
+            raw = await self._request("Gpa", reply="hash", timeout=2.0,
+                                      retry=False)
+        except Exception:  # noqa: BLE001 - read-back is advisory only
+            return None, ("the mount did not answer the read-back (:Gpa#); "
+                          "the park position was stored but is unverified")
+        if not raw:
+            return None, ("the mount's read-back (:Gpa#) was empty; the park "
+                          "position was stored but is unverified")
+        return raw, GPA_UNVERIFIED_NOTE
+
+    async def park_info(self) -> dict:
+        """Read-only: ``:Gh#``, ``:Gps#`` and ``:Gpa#``, each as the mount said
+        it plus a parsed value where ZWO documents the meaning. Nothing is
+        sent that moves or writes. A command that fails gives None for its
+        fields, never an exception, and the raw replies are returned and never
+        logged (``:Gpa#`` can carry the park position in motor counts)."""
+        async def _ask(cmd: str, reply: str) -> str | None:
+            try:
+                out = await self._request(cmd, reply=reply, timeout=2.0,
+                                          retry=False)
+            except Exception:  # noqa: BLE001 - one field, not the call
+                return None
+            return out if out else None
+
+        gh = await _ask("Gh", "ack")
+        gps = await _ask("Gps", "hash")
+        gpa = await _ask("Gpa", "hash")
+        state = gps[:1] if gps else None
+        return {
+            "can_set_park": True,
+            "homed_raw": gh,
+            "homed": {"1": True, "0": False}.get(gh) if gh else None,
+            "park_state_raw": gps,
+            "park_state": (int(state) if state in PARK_STATE_WORDS else None),
+            "park_state_words": PARK_STATE_WORDS.get(state) if state else None,
+            "park_table_raw": gpa,
+            "park_table": _parse_park_table(gpa),
+            "park_table_note": GPA_UNVERIFIED_NOTE,
+        }
 
     async def find_home(self) -> None:
         """Send the mount's OWN go-home command (``:hC#``), wait for its home
