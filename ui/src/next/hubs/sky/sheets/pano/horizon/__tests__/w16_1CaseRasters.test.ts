@@ -113,9 +113,11 @@ for (const id of Object.keys(PINNED)) {
 // false-open up. Measured by `scratchpad hedge.ts` on this tree (strip 0 is the pinned set above, 0.5 / 1 / 2 / 2.5 degrees:
 // chart yard false-open 10 / 6 / 1 / 0, Measured 353 / 333 / 296 / 278; treeline 0 / 0 / 0 / 0, 664 / 637 / 587 / 563).
 const HEDGED: Record<string, Counts> = {
-  'chartyard-pan1-41': { falseOpen: 0, measured: 278, low: 116, unknown: 36 },
+  // #1492: 278 / 116 / 36 before the wide-Tall lean (profile.ts TALL_LEAN_DEG): the 78 bins within 25 degrees of the roof's Tall run close, and none was false-open.
+  'chartyard-pan1-41': { falseOpen: 0, measured: 200, low: 194, unknown: 36 },
   'treeline-pan1-41': { falseOpen: 0, measured: 563, low: 142, unknown: 12 },
-  'chartyard-pan1-41-noeis': { falseOpen: 0, measured: 272, low: 135, unknown: 30 },
+  // #1492: 272 / 135 / 30 before the lean.
+  'chartyard-pan1-41-noeis': { falseOpen: 0, measured: 210, low: 197, unknown: 30 },
 };
 for (const id of Object.keys(HEDGED)) {
   test(`${id}, hedged by the strip: no false-open Measured bin, and the Measured, Low and Unknown counts are the pinned numbers`, () => {

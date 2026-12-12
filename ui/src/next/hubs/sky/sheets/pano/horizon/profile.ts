@@ -87,6 +87,43 @@ export const HEDGE_STRIP_DEG = 2.5;
  *  measured bin is graded to anyway (the simulator's 2 degree false-open limit), and hedging it would raise the whole profile by a hair. */
 export const HEDGE_RISE_DEG = 2;
 
+/** #1492: a WIDE obstruction that reaches the top of the photo can lean out of view. Where a run of Tall bins is at least this wide (degrees), the
+ *  obstruction is large enough to be a roof, a wall or a canopy and not a pole, and its edge continues above the coverage top beside the run for a
+ *  stretch the picture cannot show: the simulator's chart yard roof is hidden for 6 to 21.5 degrees past the last Tall column, and a Measured bin
+ *  there reads the wall beneath it as the horizon, up to 64 degrees low. A narrower run (a trunk, a pole, a single crown) is steep and stays
+ *  under the 2.5 degree strip above. */
+export const TALL_WIDE_RUN_DEG = 10;
+/** How far, either side of a wide Tall run, a Measured bin is not trusted (degrees of azimuth): the longest hidden stretch the simulator measured
+ *  (21.5 degrees from the last Measured bin to the first Tall one, `chartyard-arcpan1-075-41`) and a margin of 3.5. A bin inside it publishes Low (closed at 90) with the traced altitude as the suggestion. */
+export const TALL_LEAN_DEG = 25;
+
+/** Which bins lie within `leanDeg` of a Tall run at least `wideDeg` wide, the run itself excluded (it is not Measured). Circular. A ring that is
+ *  Tall throughout has no flank. */
+function tallLeanMask(d: HorizonDraft, wideDeg: number, leanDeg: number): Uint8Array | null {
+  const wideBins = Math.ceil(wideDeg * BINS_PER_DEG - 1e-9), leanBins = Math.ceil(leanDeg * BINS_PER_DEG - 1e-9);
+  const tall = (i: number) => d.state[(i + PROFILE_BINS) % PROFILE_BINS] === BinState.Tall;
+  let start = -1;
+  for (let i = 0; i < PROFILE_BINS; i++) if (!tall(i)) { start = i; break; }
+  if (start < 0) return null;
+  let mask: Uint8Array | null = null;
+  let i = start + 1;
+  const end = start + PROFILE_BINS;
+  while (i < end) {
+    if (!tall(i)) { i++; continue; }
+    let j = i;
+    while (j < end && tall(j)) j++;
+    if (j - i >= wideBins) {
+      mask ??= new Uint8Array(PROFILE_BINS);
+      for (let k = 1; k <= leanBins; k++) {
+        mask[(i - k + 2 * PROFILE_BINS) % PROFILE_BINS] = 1;
+        mask[(j - 1 + k) % PROFILE_BINS] = 1;
+      }
+    }
+    i = j;
+  }
+  return mask;
+}
+
 /** The strip to hedge by for a scan whose north estimate states `sigmaDeg` (null when it states none). */
 export function hedgeStripDeg(sigmaDeg: number | null | undefined): number {
   return typeof sigmaDeg === 'number' && Number.isFinite(sigmaDeg) && sigmaDeg > HEDGE_STRIP_DEG ? sigmaDeg : HEDGE_STRIP_DEG;
@@ -101,6 +138,8 @@ export function hedgeStripDeg(sigmaDeg: number | null | undefined): number {
  *   * a Measured bin with a Tall, Unknown or Low bin in its strip is no longer Measured: it becomes Low, blocked at 90 with the highest altitude
  *     traced in its strip as the suggestion, for the person to accept (the review list). Its `reason` is Low. The edge of a wall whose top the camera
  *     could not place is the one place a hedge cannot be a number.
+ *   * #1492: a Measured bin within TALL_LEAN_DEG of a Tall run at least TALL_WIDE_RUN_DEG wide is Low in the same way, whatever its strip holds: a wide
+ *     obstruction leans out of view beside the run, where the picture shows the wall beneath it as the horizon.
  *   * otherwise a Measured bin publishes the highest altitude any Measured bin in its strip publishes, when that is more than HEDGE_RISE_DEG above
  *     its own. It stays Measured: the altitude is one the camera measured, within the stated uncertainty of this azimuth, and higher is the safe direction.
  * Every decision is read from the draft as it came in, so a bin that this makes Low does not make its neighbours Low in turn. The draft is not written;
@@ -112,9 +151,10 @@ export function hedgeProfile(d: HorizonDraft, stripDeg: number): HorizonDraft {
   if (!(w >= 1)) return d;
   const blocker = (i: number) => d.state[i] === BinState.Low || d.state[i] === BinState.Unknown || d.state[i] === BinState.Tall;
   let out: HorizonDraft | null = null;
+  const lean = tallLeanMask(d, TALL_WIDE_RUN_DEG, TALL_LEAN_DEG);
   for (let i = 0; i < PROFILE_BINS; i++) {
     if (d.state[i] !== BinState.Measured) continue;
-    let blocked = false, rise = d.alt[i], traced = d.suggested[i];
+    let blocked = lean !== null && lean[i] === 1, rise = d.alt[i], traced = d.suggested[i];
     for (let k = -w; k <= w; k++) {
       const j = (i + k + PROFILE_BINS) % PROFILE_BINS;
       if (blocker(j)) blocked = true;

@@ -326,7 +326,7 @@ MAIN_GATES = {
     "horizon_p95_lt_1", "no_missed_obstructions", "overlay_moving_p95_lt_1",
     "no_duplicate_frames", "capture_p95_le_1500", "every_hold_captured",
     "coverage_ge_0_95", "overlay_complete", "never_below_profile",
-    "measured_is_honest", "measured_share", "unknown_where_unobservable",
+    "measured_is_honest", "measured_share", "false_open_max_deg", "unknown_where_unobservable",
     "loop_residual_lt_0_25", "focal_err_lt_0_5pct", "north_err_lt_1",
     "north_sigma_honest", "live_fill_p95_le_1000", "pass",
 }

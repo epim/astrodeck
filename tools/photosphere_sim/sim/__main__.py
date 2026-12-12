@@ -118,6 +118,11 @@ def _score(args: argparse.Namespace) -> int:
           f"false_blocked_sr {horizon['false_blocked_sr']} "
           f"unresolved_sr {horizon['unresolved_sr']} "
           f"north_offset_deg {horizon['north_offset_deg']}")
+    false_open = horizon.get("false_open")
+    if false_open is not None:
+        print(f"          false_open max_deg {false_open['max_deg']} bins over {false_open['limit_deg']} deg "
+              f"{false_open['bins_over_limit']} of {false_open['measured_bins']} Measured "
+              f"(over 0: {false_open['bins_gt_0']}, over 1: {false_open['bins_gt_1']}, over 2: {false_open['bins_gt_2']})")
     print(f"          missed_obstructions {json.dumps(horizon['missed_obstructions'])}")
     for obstacle in horizon["obstacles"]:
         print(f"          {json.dumps(obstacle)}")
