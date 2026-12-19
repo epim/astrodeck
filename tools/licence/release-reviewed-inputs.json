@@ -84,9 +84,9 @@
     },
     {
       "path": "server/astrodeck/__init__.py",
-      "sha256": "ed505b8696ee752ee99c3d15a099a435d9daa0033afd14b3e2fc11686c5e8e48",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2",
-      "review": "Carried by version_bump_evidence from the approved copy at 22fd1b9c8bbd: the version line changed from 0.3.51 to 0.3.52 and nothing else."
+      "sha256": "d14bc4643024676707ce9e9c560a70302bd3229723c7f5d9330ecb49af282bf9",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67",
+      "review": "Carried by version_bump_evidence from the approved copy at 0fefde97cfd6: the version line changed from 0.3.52 to 0.3.53 and nothing else."
     },
     {
       "path": "server/astrodeck/alerting.py",
@@ -102,9 +102,9 @@
     },
     {
       "path": "server/astrodeck/api/app.py",
-      "sha256": "0670422a74f46754384f30f91f343200c561c27f5c0f22c9efadf169a4653eb3",
-      "review": "Read all 599 diff lines: first-party routes and helpers for the NINA sequence import endpoint (#766), a shared horizon verdict that sets aside down targets whose plan says advance (#1465), run-owns-mount refusals with override_run (#1445), refocus a running plan (#1460), the rotator-watch acknowledge route (#1387), the drift polar start (#1449) and a native engine identity log line (#1470); no third-party code or data.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "15286cb3f2d49de70699d15f7869f2798b6a9df53e6957933e0ddbbdb77b40f3",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "server/astrodeck/api/redact.py",
@@ -203,9 +203,9 @@
     },
     {
       "path": "server/astrodeck/devices/alpaca.py",
-      "sha256": "de63b98d51bd686d4962c7e7bbdc94007c71a97e9684ff16e989f88c89753560",
-      "review": "Read all 129 diff lines: adds _heard and _silence_bound_passed hooks, a LinkSilence mixin on AlpacaCamera, and an expose wrapper that turns httpx transport errors into a single DeviceError so the in-exposure heal sees them (WP-19-A #1429, WP-20.3a #1385 #1436 #1476 #1384); first-party device-client logic using standard Alpaca method names, no third-party code.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "9e2f0d698c3bff79db2693296420c56dbfe4b02373a3e560ab54b95c8bdf86ea",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "server/astrodeck/devices/backends/asiair_backend.py",
@@ -215,15 +215,15 @@
     },
     {
       "path": "server/astrodeck/devices/backends/zwo_am5.py",
-      "sha256": "253b8ec3f62e598616c0f6cf091e69cc17edba150522804d8c922daec0efe27f",
-      "review": "Read the whole diff: AM5 driver changes from W18 WP-18.6 (#1464), W19-C and W20 WP-20.3b (#1446): press-Home wording, an outstanding-guide-pulse counter that makes goto, unpark and home wait then refuse, the mount's status word logged beside a refusal, and reply words for e1 to e13 and a sync e12 reason. These are protocol facts (reply codes and status letters) written as the project's own paraphrased words; the comments name the INDIGO driver table (indigo_mount_asi.c, asi_error_string) as the published reading and the project's own rig sightings of e3, e6, e11, e12; no INDIGO code was copied.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "46754b8ddf5c47b76e883e2f8cbbee37d2763e2bbdb3eb030c699de1789b2457",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "server/astrodeck/devices/base.py",
-      "sha256": "3e5b4300f2b067895ea9a986434f7d9c0667b6680ad5bfffd6eaae8558e5599e",
-      "review": "Read all 147 diff lines: a GuideStarNotFound error subtype (#1488), the camera link-silence bound and LinkSilence mixin (#1385, WP 20.3a) and filter wheel move tracking through an __init_subclass__ wrapper for the status poll (#1469, WP 19-C); original code, no foreign headers or data.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "20e3dc24e60395f0837ac3537acc0aaeb646c72870ae5d2209985468e7d4d8fd",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "server/astrodeck/devices/fingerprint.py",
@@ -232,10 +232,22 @@
       "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
     },
     {
+      "path": "server/astrodeck/devices/lx200.py",
+      "sha256": "b576a728fd011fe0e53845e7e1d07e9891dccc573e45bc173366e61fa0e50a54",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
+    },
+    {
       "path": "server/astrodeck/devices/nina.py",
       "sha256": "13775caa904185c76c20da05c62290d893ee9eb259580aa24f290b75451e769f",
       "review": "Read the whole 151-line diff: NinaCamera adopts LinkSilence (#1385) so a transport failure only marks the link lost after the silence bound, expose now raises a DeviceError in the camera's own words (#1476), abort_exposure catches transport errors (#1436), and the filter wheel drops its cached info after a move; all first-party code.",
       "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+    },
+    {
+      "path": "server/astrodeck/devices/serial_link.py",
+      "sha256": "f87f545d7536711823be2afb015652c83d497e8fbcde0e7a4dee922a46e6e56f",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "server/astrodeck/devices/sim.py",
@@ -391,9 +403,9 @@
     },
     {
       "path": "server/astrodeck/hub.py",
-      "sha256": "b726ab4a6cf7dde244526fbdd3a1ad7a85afce3f7596485e937e14055c9fe8df",
-      "review": "Read the whole 771-line diff: hub changes for abandoned reopen tasks (#1453, #1476), the guide camera reopen (#1384), a plain-goto slewing flag (#1462), probe frames that are measured but not published (#1392), the camera-turn watch acknowledgement (#1387), a far-off-the-pole centring flag (#1448), mount state in a missed-goto log line (#1483), focus position context (#1350, #1364) and a filter wheel moving state (#1469); first-party code, no data or notice change.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "0d01b3ad884c70db6e15537415d68ac3ceb35cddb7632abce6f501db2f86163c",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "server/astrodeck/imaging/bahtinov.py",
@@ -644,9 +656,9 @@
     },
     {
       "path": "server/pyproject.toml",
-      "sha256": "8e529579de21188be2e2d9946a33727469ce0269733c1a531d8d3672bea05e26",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2",
-      "review": "Carried by version_bump_evidence from the approved copy at 22fd1b9c8bbd: the version line changed from 0.3.51 to 0.3.52 and nothing else."
+      "sha256": "28e548eb0ebe4a13d774498593a1a21de396426796e285ec69d9dbad4a9a1580",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67",
+      "review": "Carried by version_bump_evidence from the approved copy at 0fefde97cfd6: the version line changed from 0.3.52 to 0.3.53 and nothing else."
     },
     {
       "path": "ui/src/App.tsx",
@@ -1055,6 +1067,12 @@
       "review": "Read the complete diff from b3ce0f1b. mosaicGroupsOf skips plan groups of kind pool and their members, as the server's mosaics_of does (#183). First-party."
     },
     {
+      "path": "ui/src/lib/setPark.ts",
+      "sha256": "67c17e32430771a71e71a0b68089272322b5d99186cab89d6687729a33c3d9b0",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
+    },
+    {
       "path": "ui/src/lib/slewController.ts",
       "sha256": "81f27294c763675e1bf821aebada62eb638df49a01b3d5faef0cce2615d7a4af",
       "review": "Read all 40 diff lines: comment and reason-string wording only, telling the operator to press Home first because the AM5 finds its own home sensor when its position is unknown (WP-18.6, #1464); no logic, data or dependency change.",
@@ -1121,9 +1139,9 @@
     },
     {
       "path": "ui/src/next/hubs/rig/sheets/mount.tsx",
-      "sha256": "744ecee64de9af39c0447c9384453075cc34f089f40a4953e4abfcd2830d89fd",
-      "review": "Read the whole diff: adds a STOP MOUNT danger button that posts to /api/mount/stop (#1474) and rewords the Home-while-moving reason to name the mount's own go-home command and home sensor (:hC# is an LX200-family protocol string, written from the project's own AM5 work, #1464); first-party UI code.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "c55f427b268fe8d7b15c2fb8dfb9cfdf8a15db408fafd61be6b0088c6a95ab8d",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "ui/src/next/hubs/rig/sheets/polar.tsx",
@@ -1561,9 +1579,9 @@
     },
     {
       "path": "ui/src/views/MountView.tsx",
-      "sha256": "1ce5354900315ce9774edd926c84b373aa68f08a9a4369136e9dbd1e5db72f5b",
-      "review": "Read the whole 65-line diff: the mount view adds a Stop button posting to /api/mount/stop (#1474, WP 20.5) and rewrites the Home tooltip and comment to say it sends the mount's own go-home (:hC#) and waits for its home sensor (#1464, WP 18.6); the :hC# string is a protocol fact from the project's own AM5 work, first-party text.",
-      "reviewed_revision": "22fd1b9c8bbd3df7111594a2efff613b743c40c2"
+      "sha256": "ecce68fd3f3226220ab0f959fa36db609d03f8aebdad3f99ccfae258e144c429",
+      "review": "First-party AstroDeck code for #1495 Set park here (PR #1496), written in this repo; cites the ZWO protocol v2.1 command names only, copies no third-party text or code, adds no dependency or asset.",
+      "reviewed_revision": "0fefde97cfd664d4da1a71b054945c2bcdb6ea67"
     },
     {
       "path": "ui/src/views/PolarView.tsx",
