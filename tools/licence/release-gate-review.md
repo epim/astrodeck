@@ -227,3 +227,9 @@ Evidence written, using the mechanism the gate already reads and nothing new:
 - `artifact-registry.json` needed no change.
 
 Result. A source tarball built from this tree passes `audit_release.py --kind source-tar` with 601 members and 0 blockers.
+
+## Delta review for release 0.3.53
+
+Scope: the ten shipped paths changed by PR #1496 (#1495, Set park here) since release 0.3.52: server/astrodeck/api/app.py, devices/alpaca.py, devices/backends/zwo_am5.py, devices/base.py, devices/lx200.py, devices/serial_link.py, hub.py, ui/src/lib/setPark.ts, ui/src/next/hubs/rig/sheets/mount.tsx and ui/src/views/MountView.tsx. Each diff was read: first-party code that names ZWO protocol v2.1 commands, with no copied third-party text or code, no new dependency and no new asset. All ten are approved in the reviewed-inputs ledger; nothing is withheld.
+
+Result. A source tarball built from this tree passes `audit_release.py --kind source-tar` with 601 members and 0 blockers.
