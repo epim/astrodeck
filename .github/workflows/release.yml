@@ -100,7 +100,7 @@ jobs:
       # built with the compiler its pull requests passed on. To bump it, see the
       # comment at that pin; tools/ci/test_wp15_1_ci_gates.py holds all three
       # `toolchain:` lines to one version.
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
       - name: Resolve the release version from the package
@@ -196,7 +196,7 @@ jobs:
         with:
           python-version: '3.12'
       # Same pin as the `release` job above and ci.yml's native job (#1338).
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
       - name: Install build and inventory dependencies
